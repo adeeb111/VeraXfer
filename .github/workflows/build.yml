@@ -1,0 +1,33 @@
+name: Build test exe
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish app (single self-contained exe)
+        run: dotnet publish src/Veraxfer.App/Veraxfer.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o out/VeraXfer
+
+      - name: Publish CLI
+        run: dotnet publish src/Veraxfer.Cli/Veraxfer.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o out/VeraXfer
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path out/VeraXfer/*.exe -DestinationPath VeraXfer-test-win-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeraXfer-test-win-x64
+          path: VeraXfer-test-win-x64.zip
+          retention-days: 14

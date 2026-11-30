@@ -1,0 +1,102 @@
+using System.Drawing;
+
+namespace Veraxfer.App.Controls;
+
+/// <summary>
+/// The file as a strip of a fixed number of cells (cost does not grow with file size).
+/// Each cell shows how much of its byte range is done and which link carried it.
+/// Only cells whose state changed are invalidated; nothing loops or pulses.
+/// </summary>
+internal sealed class SegmentMapControl : Control
+{
+    public const int CellCount = 96;
+
+    private readonly float[] _fill = new float[CellCount];
+    private readonly int[] _link = new int[CellCount];
+    private readonly bool[] _live = new bool[CellCount];
+
+    public SegmentMapControl()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                 | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        Height = 12;
+        BackColor = Theme.Surface;
+        Array.Fill(_link, -1);
+    }
+
+    /// <summary>
+    /// Update from a segment snapshot. linkIndexOf maps a link id to 0,1,2 for its shade.
+    /// </summary>
+    public void SetSegments(long length, IReadOnlyList<(int id, long start, long next, long end, string? link, bool active)> segments,
+        Func<string?, int> linkIndexOf)
+    {
+        if (length <= 0) return;
+        var cellBytes = length / (double)CellCount;
+        var fill = new float[CellCount];
+        var link = new int[CellCount];
+        var live = new bool[CellCount];
+        Array.Fill(link, -1);
+
+        foreach (var s in segments)
+        {
+            // Bytes [start, next) are done; add them to every cell they overlap.
+            if (s.next > s.start) AddDone(fill, cellBytes, s.start, s.next);
+            var li = linkIndexOf(s.link);
+            var firstCell = (int)Math.Min(CellCount - 1, s.start / cellBytes);
+            var lastCell = (int)Math.Min(CellCount - 1, Math.Max(s.start, s.next - 1) / cellBytes);
+            for (var c = firstCell; c <= lastCell; c++) if (li >= 0) link[c] = li;
+            if (s.active && s.next < s.end)
+            {
+                var liveCell = (int)Math.Min(CellCount - 1, s.next / cellBytes);
+                live[liveCell] = true;
+                if (li >= 0) link[liveCell] = li;
+            }
+        }
+
+        var cellWidth = Width / (float)CellCount;
+        for (var c = 0; c < CellCount; c++)
+        {
+            var f = Math.Clamp(fill[c] / (float)cellBytes, 0f, 1f);
+            if (Math.Abs(f - _fill[c]) < 0.01f && link[c] == _link[c] && live[c] == _live[c]) continue;
+            _fill[c] = f; _link[c] = link[c]; _live[c] = live[c];
+            Invalidate(new Rectangle((int)(c * cellWidth), 0, (int)Math.Ceiling(cellWidth) + 1, Height)); // narrow redraw
+        }
+    }
+
+    private static void AddDone(float[] fill, double cellBytes, long from, long to)
+    {
+        var c = (int)(from / cellBytes);
+        while (from < to && c < CellCount)
+        {
+            var cellEnd = (long)((c + 1) * cellBytes);
+            var chunk = Math.Min(to, cellEnd) - from;
+            if (chunk > 0) fill[c] += chunk;
+            from = Math.Max(from, cellEnd);
+            c++;
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        var cellWidth = Width / (float)CellCount;
+        using var empty = new SolidBrush(Theme.CellEmpty);
+        for (var c = 0; c < CellCount; c++)
+        {
+            var x = c * cellWidth;
+            var rect = new RectangleF(x, 0, cellWidth - 1, Height);
+            if (!rect.IntersectsWith(e.ClipRectangle)) continue;
+            g.FillRectangle(empty, rect);
+            if (_fill[c] > 0)
+            {
+                using var b = new SolidBrush(Theme.LinkShade(Math.Max(0, _link[c])));
+                g.FillRectangle(b, x, 0, (cellWidth - 1) * _fill[c], Height);
+            }
+            if (_live[c])
+            {
+                using var p = new Pen(Theme.Text, 1f);
+                g.DrawLine(p, x + (cellWidth - 1) * _fill[c], 0, x + (cellWidth - 1) * _fill[c], Height);
+            }
+        }
+    }
+}
