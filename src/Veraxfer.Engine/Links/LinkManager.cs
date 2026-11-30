@@ -17,6 +17,9 @@ public sealed record LinkInfo(
     IPAddress? LocalV6,
     bool LooksMetered)
 {
+    /// <summary>The adapter's reported speed in bits per second (for Wi-Fi the radio rate, an upper bound).</summary>
+    public long SpeedBps { get; init; }
+
     public override string ToString() => $"{Name} ({Kind}{(LooksMetered ? ", metered" : "")})";
 }
 
@@ -100,7 +103,9 @@ public sealed class LinkManager
 
             // TODO(spike): replace the heuristic with Windows ConnectionCost (NetworkCostType) per interface.
             var metered = kind == LinkKind.Cellular;
-            result.Add(new LinkInfo(nic.Id, name, kind, idx4, idx6, v4, v6, metered));
+            long speed;
+            try { speed = nic.Speed; } catch (Exception ex) when (ex is NetworkInformationException or PlatformNotSupportedException) { speed = 0; }
+            result.Add(new LinkInfo(nic.Id, name, kind, idx4, idx6, v4, v6, metered) { SpeedBps = Math.Max(0, speed) });
         }
         return result;
     }

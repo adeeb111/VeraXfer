@@ -60,6 +60,7 @@ public sealed class SegmentedDownloader
     public PhaseTimings? FirstConnection { get; private set; }
     public TimeSpan? FirstByte { get; private set; }
     public double RetransmitRatio { get; private set; }
+    public double? LinkCapacityBytesPerSecond { get; private set; }
     public double AverageBytesPerSecond => _wall.Elapsed.TotalSeconds > 0 ? Interlocked.Read(ref _totalBytes) / _wall.Elapsed.TotalSeconds : 0;
     public Dictionary<string, SpeedMeter> PerLinkSpeed { get; } = new();
     /// <summary>Written by the download, read by the UI on another thread: a concurrent map.</summary>
@@ -140,6 +141,8 @@ public sealed class SegmentedDownloader
             var links = ChooseLinks();
             foreach (var l in links) LinkNames[l?.Id ?? "default"] = l?.Name ?? "Default route";
             _primaryKey = links.FirstOrDefault()?.Id ?? "default";
+            /* Bytes per second the one link in use can carry at most, for the Doctor's "link full" rule. */
+            LinkCapacityBytesPerSecond = links.Count == 1 && links[0] is { SpeedBps: > 0 } only ? only.SpeedBps / 8.0 : null;
             var primary = links.FirstOrDefault();
 
             SetState(DownloadState.Probing);
@@ -267,7 +270,9 @@ public sealed class SegmentedDownloader
         }
         // Downloads mostly receive; retransmits are only visible on our sending side, so
         // the ratio is a weak signal and the Doctor marks loss verdicts as suspected.
-        RetransmitRatio = sent > 0 ? (double)retrans / sent : 0;
+        /* With only acknowledgements sent (a download), a handful of retransmits would look like
+           heavy loss: the ratio is only taken once at least 1 MB has been sent. */
+        RetransmitRatio = sent >= 1_000_000 ? (double)retrans / sent : 0;
     }
 
     private List<LinkInfo?> ChooseLinks()

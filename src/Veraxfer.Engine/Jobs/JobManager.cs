@@ -51,7 +51,7 @@ public sealed class TransferJob
         ?? (RemoteSource != null ? RemoteSource : Request?.Url.AbsolutePath) ?? "transfer");
 
     public Verdict? CurrentVerdict() => Downloader == null ? null :
-        TransferDoctor.Evaluate(Downloader.Ramp.Samples, null, Downloader.DiskShare, Downloader.RetransmitRatio, Downloader.DroppedLinks.Count);
+        TransferDoctor.Evaluate(Downloader.Ramp.Samples, Downloader.LinkCapacityBytesPerSecond, Downloader.DiskShare, Downloader.RetransmitRatio, Downloader.DroppedLinks.Count);
 
     public void Pause() => Cts?.Cancel();
 }
@@ -133,6 +133,16 @@ public sealed class JobManager : IDisposable
         foreach (var d in job.Deliveries.Where(d => !d.Succeeded)) { d.Step = DeliveryStep.Waiting; d.Attempts = 0; d.Message = ""; }
         Changed(job);
         Pump();
+    }
+
+    /// <summary>Pauses a job; one still waiting in the queue is simply held back.</summary>
+    public void Pause(TransferJob job)
+    {
+        lock (_lock)
+        {
+            if (job.State == JobState.Queued && !job.Active) { job.State = JobState.Paused; Changed(job); return; }
+        }
+        job.Pause();
     }
 
     public void Remove(TransferJob job)

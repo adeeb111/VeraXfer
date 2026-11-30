@@ -82,7 +82,7 @@ internal sealed class TransferRow : CardPanel
 
     private void TogglePause()
     {
-        if (_job.State is JobState.Running or JobState.Delivering or JobState.Queued) _job.Pause();
+        if (_job.State is JobState.Running or JobState.Delivering or JobState.Queued) _manager.Pause(_job);
         else _manager.Resume(_job);
         UpdateFromJob(force: true);
     }
@@ -113,15 +113,23 @@ internal sealed class TransferRow : CardPanel
 
         long done, total;
         if (d != null) { done = d.BytesDone; total = d.Length ?? 0; }
+        else if (_job.State == JobState.Delivering && _job.Deliveries.Count > 0)
+        {
+            /* Uploading: the slowest destination's progress (they run side by side). */
+            done = _job.Deliveries.Min(r => r.Succeeded ? _job.TotalBytes ?? 0 : r.BytesSent);
+            total = _job.TotalBytes ?? 0;
+        }
         else { done = _job.ProgressBytes; total = _job.TotalBytes ?? 0; }
 
         _detail.Text = _job.State switch
         {
             JobState.Running when d?.State == DownloadState.Verifying => "Checking the file's SHA-256",
             JobState.Running when total > 0 => $"{Format(done)} of {Format(total)}{Eta(done, total, d?.Speed.Current ?? 0)}",
-            JobState.Running when _job.Kind == JobKind.Upload => "Hashing the file before sending",
+            JobState.Running when _job.Kind == JobKind.Upload => "Checking the file before sending",
+            JobState.Running when d?.State == DownloadState.Downloading => $"{Format(done)} so far (size unknown)",
             JobState.Running => "Connecting",
             JobState.Queued => "Waiting in queue",
+            JobState.Delivering when total > 0 => $"Sending: {Format(done)} of {Format(total)}",
             JobState.Delivering => $"Delivering to {_job.Deliveries.Count} destination{(_job.Deliveries.Count == 1 ? "" : "s")}",
             JobState.Paused when _job.Downloader?.CanResume == false => "Paused - this server cannot continue part-way, so Resume starts again",
             JobState.Paused => total > 0 ? $"Paused at {Format(done)} of {Format(total)}" : "Paused",
@@ -176,7 +184,8 @@ internal sealed class TransferRow : CardPanel
             DeliveryStep.Waiting => "·",
             _ => "›",
         };
-        var check = r.Step == DeliveryStep.Done && !r.Skipped
+        /* A skipped delivery was skipped because the hash matched: it is verified too. */
+        var check = r.Step == DeliveryStep.Done
             ? r.Check switch { RemoteCheckLevel.Verified => " · verified", RemoteCheckLevel.SizeOnly => " · size only", _ => "" }
             : "";
         var plain = r.Destination.Protocol == DeliveryProtocol.Ftp ? " · unencrypted FTP" : "";
@@ -221,11 +230,15 @@ internal sealed class TransferRow : CardPanel
         };
     }
 
+    /// <summary>
+    /// Decimal units everywhere (1 MB = 1,000,000 bytes), the same as speeds (MB/s) and the
+    /// website, so sizes and speeds always add up. Rounds up to the next unit at 999.5.
+    /// </summary>
     public static string Format(long bytes) => bytes switch
     {
-        >= 1L << 30 => $"{bytes / (double)(1L << 30):0.0} GB",
-        >= 1L << 20 => $"{bytes / (double)(1L << 20):0.0} MB",
-        >= 1L << 10 => $"{bytes / 1024.0:0} KB",
+        >= 999_500_000 => $"{bytes / 1e9:0.0} GB",
+        >= 999_500 => $"{bytes / 1e6:0.0} MB",
+        >= 1000 => $"{bytes / 1e3:0} KB",
         _ => $"{bytes} B",
     };
 }
