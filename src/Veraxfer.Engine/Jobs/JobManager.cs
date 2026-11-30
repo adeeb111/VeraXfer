@@ -51,9 +51,17 @@ public sealed class TransferJob
         ?? (RemoteSource != null ? RemoteSource : Request?.Url.AbsolutePath) ?? "transfer");
 
     public Verdict? CurrentVerdict() => Downloader == null ? null :
-        TransferDoctor.Evaluate(Downloader.Ramp.Samples, Downloader.LinkCapacityBytesPerSecond, Downloader.DiskShare, Downloader.RetransmitRatio, Downloader.DroppedLinks.Count);
+        TransferDoctor.Evaluate(Downloader.Ramp.Samples, Downloader.LinkCapacityBytesPerSecond, Downloader.DiskShare, Downloader.RetransmitRatio,
+            Downloader.DroppedLinks.Count, Downloader.CanResume,
+            Downloader.LinkLatencyMs.Values.DefaultIfEmpty().Min() is var rtt and > 0 ? (double?)rtt : null, Downloader.DiskBytesPerSecond);
 
     public void Pause() => Cts?.Cancel();
+
+    /// <summary>Automatic retries after the network came back (reset when you resume it yourself).</summary>
+    public int AutoRetries { get; internal set; }
+
+    /// <summary>Why a policy paused it (shown on the row), or null.</summary>
+    public string? PausedFor { get; internal set; }
 
     /// <summary>Stopped because its time-limited link ran out.</summary>
     public bool LinkExpired => State == JobState.Failed && Downloader?.LinkExpired == true;
@@ -87,7 +95,61 @@ public sealed class JobManager : IDisposable
         foreach (var id in Settings.MeteredAllowed) Links.AllowMetered(id, true);
         Limiter.LimitMbps = Settings.SpeedLimitMbps;
         UploadLimiter.LimitMbps = Settings.UploadLimitMbps;
+        Links.PreferWired = Settings.PreferWired;
         ApplyProxy();
+        Links.LinksChanged += (_, _) => NetworkChanged();
+    }
+
+    // ---- policies ---------------------------------------------------------------------
+
+    private readonly HashSet<Guid> _pausedForBattery = new();
+    private int _networkChange;
+
+    /// <summary>Retries in a row a download gets from "the network is back"; after that it waits for you.</summary>
+    public const int MaxAutoRetries = 3;
+
+    /// <summary>
+    /// The network changed: after it has settled (5 s, so a flapping Wi-Fi does not trigger a storm),
+    /// downloads that stopped only because the network went away are continued.
+    /// </summary>
+    private void NetworkChanged()
+    {
+        if (!Settings.ResumeWhenOnline) return;
+        var mine = Interlocked.Increment(ref _networkChange);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            if (mine != Volatile.Read(ref _networkChange) || !System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable()) return;
+            foreach (var job in Jobs.Where(j => j.State == JobState.Failed && j.Downloader?.FailedOnNetwork == true && j.AutoRetries < MaxAutoRetries))
+            {
+                job.AutoRetries++;
+                ResumeCore(job);
+            }
+        });
+    }
+
+    /// <summary>On battery: pause what is running or waiting, and remember which ones to continue.</summary>
+    public void PowerChanged(bool onBattery)
+    {
+        if (onBattery && Settings.PauseOnBattery)
+        {
+            foreach (var job in Jobs.Where(j => j.State is JobState.Queued or JobState.Running or JobState.Delivering))
+            {
+                lock (_lock) _pausedForBattery.Add(job.Id);
+                job.PausedFor = "Paused on battery · continues on power";
+                Pause(job);
+            }
+        }
+        else if (!onBattery)
+        {
+            List<Guid> ids;
+            lock (_lock) { ids = _pausedForBattery.ToList(); _pausedForBattery.Clear(); }
+            foreach (var job in Jobs.Where(j => ids.Contains(j.Id) && j.State == JobState.Paused && j.PausedFor != null))
+            {
+                job.PausedFor = null;
+                ResumeCore(job);
+            }
+        }
     }
 
     public IReadOnlyList<TransferJob> Jobs
@@ -135,7 +197,15 @@ public sealed class JobManager : IDisposable
         Pump();
     }
 
+    /// <summary>Continues a job you chose to continue (resets the automatic-retry count and any policy pause).</summary>
     public void Resume(TransferJob job)
+    {
+        job.AutoRetries = 0;
+        job.PausedFor = null;
+        ResumeCore(job);
+    }
+
+    private void ResumeCore(TransferJob job)
     {
         if (job.State is not (JobState.Paused or JobState.Failed or JobState.PartlyDelivered
             or JobState.VerificationFailed)) return;
@@ -499,6 +569,7 @@ public sealed class JobManager : IDisposable
         Settings.MeteredAllowed = new HashSet<string>(Links.AllowedMetered, StringComparer.OrdinalIgnoreCase);
         Settings.SpeedLimitMbps = Limiter.LimitMbps;
         Settings.UploadLimitMbps = UploadLimiter.LimitMbps;
+        Links.PreferWired = Settings.PreferWired;
         Settings.Save();
         /* A higher "transfers at once" starts waiting jobs straight away. */
         Pump();

@@ -53,6 +53,20 @@ public sealed partial class SegmentedDownloader
     public string? PartPath { get; private set; }
     public long? Length => _probe?.Length;
 
+    /// <summary>The run stopped because the network went away (no answer at all), not because of the server or the file.</summary>
+    public bool FailedOnNetwork { get; private set; }
+
+    internal static bool IsNetworkLoss(Exception ex)
+    {
+        for (var e = ex; e != null; e = e.InnerException)
+        {
+            if (e is System.Net.Sockets.SocketException) return true;
+            if (e is HttpRequestException { StatusCode: null, HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError }) return true;
+            if (e is IOException && e.Message.StartsWith("All links failed", StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
     /// <summary>The run stopped because a time-limited link ran out; a fresh link continues it.</summary>
     public bool LinkExpired { get; private set; }
     public bool Segmented => _probe?.CanSegment == true;
@@ -68,6 +82,12 @@ public sealed partial class SegmentedDownloader
     public Dictionary<string, SpeedMeter> PerLinkSpeed { get; } = new();
     /// <summary>Written by the download, read by the UI on another thread: a concurrent map.</summary>
     public System.Collections.Concurrent.ConcurrentDictionary<string, string> LinkNames { get; } = new();
+
+    /// <summary>
+    /// Round-trip time per link in milliseconds: the TCP handshake time at first, then the
+    /// smoothed RTT Windows measures on the open connections.
+    /// </summary>
+    public System.Collections.Concurrent.ConcurrentDictionary<string, double> LinkLatencyMs { get; } = new();
     private string? _primaryKey;
 
     /// <summary>
@@ -131,12 +151,22 @@ public sealed partial class SegmentedDownloader
     public long BytesDone => _plan?.Completed ?? 0;
 
     /// <summary>Fraction of wall time spent writing to disk; feeds the Doctor's disk rule.</summary>
+    /// <summary>Bytes written per second of time spent writing (a rough disk speed; overlapping writes make it read low).</summary>
+    public double? DiskBytesPerSecond
+    {
+        get
+        {
+            var seconds = Interlocked.Read(ref _writeTicks) / (double)Stopwatch.Frequency;
+            return seconds > 0.5 ? Interlocked.Read(ref _totalBytes) / seconds : null;
+        }
+    }
+
     public double DiskShare => _wall.ElapsedTicks == 0 ? 0 : (double)Interlocked.Read(ref _writeTicks) / _wall.ElapsedTicks;
 
     public async Task RunAsync(CancellationToken ct)
     {
         Started = DateTime.Now;
-        _clients = new LinkHttpClientFactory();
+        _clients = new LinkHttpClientFactory { HandlerOverride = LabHandler };
         _clients.ConnectionOpened += OnConnectionOpened;
         using var tickCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
@@ -200,7 +230,12 @@ public sealed partial class SegmentedDownloader
         {
             FlushAndCheckpoint();
             LinkExpired = ex is HttpRequestException { StatusCode: { } status } && LinkExpiry.MeansExpired(status, _request.Url, BytesDone > 0);
-            Error = LinkExpired
+            FailedOnNetwork = !LinkExpired && IsNetworkLoss(ex);
+            /* A refused secure connection gets its reason in words (expired, wrong name, an inspecting proxy...). */
+            var tls = TlsCheck.IsTlsFailure(ex) ? await TlsCheck.ExplainAsync(_probe?.FinalUri ?? _request.Url, CancellationToken.None).ConfigureAwait(false) : null;
+            if (tls != null) Tell("Secure connection check: " + tls);
+            Error = tls != null ? "Secure connection refused: " + tls
+                : LinkExpired
                     ? $"The download link has run out (server answered {(int)((HttpRequestException)ex).StatusCode!}). Copy a fresh link from the page and choose Continue with copied link: {Bytes(BytesDone)} already saved is kept."
                 : ex is HttpRequestException { StatusCode: HttpStatusCode.ProxyAuthenticationRequired }
                     ? "The proxy refused VeraXfer's sign-in (407). Check Settings › Proxy, or ask IT whether downloads need another sign-in."
@@ -229,6 +264,8 @@ public sealed partial class SegmentedDownloader
     {
         _sockets[socket] = link.Id;
         FirstConnection ??= timings;
+        if (timings.TcpConnect is { } handshake)
+            LinkLatencyMs.AddOrUpdate(link.Id, handshake.TotalMilliseconds, (_, was) => Math.Min(was, handshake.TotalMilliseconds));
         var n = Interlocked.Increment(ref _connections);
         var parts = new List<string>();
         if (timings.Dns is { } dns) parts.Add($"DNS {dns.TotalMilliseconds:0} ms");
@@ -270,7 +307,8 @@ public sealed partial class SegmentedDownloader
     private void SampleTcp()
     {
         ulong retrans = 0, sent = 0, received = 0;
-        foreach (var socket in _sockets.Keys)
+        var rtt = new Dictionary<string, (double Sum, int N)>();
+        foreach (var (socket, linkId) in _sockets.ToArray())
         {
             TcpInfoSnapshot? info;
             try
@@ -280,6 +318,11 @@ public sealed partial class SegmentedDownloader
             }
             catch (ObjectDisposedException) { _sockets.TryRemove(socket, out _); continue; }
             if (info == null) continue;
+            if (info.RttMicroseconds > 0)
+            {
+                var (sum, count) = rtt.GetValueOrDefault(linkId);
+                rtt[linkId] = (sum + info.RttMicroseconds / 1000.0, count + 1);
+            }
             retrans += info.BytesRetransmitted;
             sent += info.BytesOut;
             received += info.BytesIn;
@@ -289,14 +332,24 @@ public sealed partial class SegmentedDownloader
         /* With only acknowledgements sent (a download), a handful of retransmits would look like
            heavy loss: the ratio is only taken once at least 1 MB has been sent. */
         RetransmitRatio = sent >= 1_000_000 ? (double)retrans / sent : 0;
+        foreach (var (linkId, (sum, count)) in rtt) LinkLatencyMs[linkId] = sum / count;
     }
+
+    /// <summary>Transfer Lab (tests only): links to use instead of the PC's own, and the handler that stands in for each.</summary>
+    internal IReadOnlyList<LinkInfo>? LabLinks { get; init; }
+    internal Func<LinkInfo?, HttpMessageHandler>? LabHandler { get; init; }
 
     private List<LinkInfo?> ChooseLinks()
     {
+        if (LabLinks != null) return LabLinks.Cast<LinkInfo?>().ToList();
         // Local sources (this PC) never go through link binding.
         if (_request.Url.IsLoopback) return new List<LinkInfo?> { null };
 
         var allowed = _links.AllowedLinks();
+        /* Wired first, mobile last: the ramp starts on the first and adds the others only if they help. */
+        allowed = allowed.OrderBy(l => l.Kind switch { LinkKind.Ethernet => 0, LinkKind.WiFi => 1, LinkKind.Other => 2, _ => 3 }).ToList();
+        if (_links.PreferWired && _request.PinnedLinks is not { Count: > 0 } && allowed.Any(l => l.Kind == LinkKind.Ethernet))
+            allowed = allowed.Where(l => l.Kind == LinkKind.Ethernet).ToList();
         if (_request.PinnedLinks is { Count: > 0 } pins)
         {
             allowed = allowed.Where(l => pins.Contains(l.Id, StringComparer.OrdinalIgnoreCase)).ToList();

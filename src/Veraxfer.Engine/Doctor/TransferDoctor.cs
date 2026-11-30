@@ -48,10 +48,20 @@ public sealed class RampRecorder
 /// </summary>
 public static class TransferDoctor
 {
-    public static Verdict? Evaluate(IReadOnlyList<RampSample> ramp, double? linkCapacityBps, double diskShare, double retransmitRatio, int droppedLinks = 0)
+    /// <param name="canSplit">From the probe: false = the server sends the file in one piece (one connection only).</param>
+    /// <param name="rttMs">Round trip of the main link, when measured.</param>
+    /// <param name="diskBps">Rough write speed of the disk while busy, when measured.</param>
+    public static Verdict? Evaluate(IReadOnlyList<RampSample> ramp, double? linkCapacityBps, double diskShare, double retransmitRatio, int droppedLinks = 0,
+        bool? canSplit = null, double? rttMs = null, double? diskBps = null)
     {
         if (diskShare > 0.5)
-            return new Verdict("Disk writes are limiting speed", Confidence.Inferred);
+            return new Verdict(diskBps is > 0 ? $"Disk writes are limiting speed (the disk takes about {diskBps.Value / 1e6:0} MB/s)" : "Disk writes are limiting speed",
+                Confidence.Inferred);
+
+        /* One piece only: the server decided, measured by the probe. On a far server one TCP
+           connection is limited by the round trip, which is why splitting would have helped. */
+        if (canSplit == false && rttMs is >= 100)
+            return new Verdict($"The server sends the file in one piece, and at {rttMs.Value:0} ms round trip one connection can't fill your line", Confidence.Inferred);
 
         // A link that added nothing measurable was dropped by the ramp.
         if (droppedLinks > 0)

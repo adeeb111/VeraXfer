@@ -25,8 +25,13 @@ public sealed class LinkHttpClientFactory : IDisposable
     public HttpClient For(LinkInfo? link) =>
         _clients.GetOrAdd(link?.Id ?? "default", _ => Create(link));
 
+    /// <summary>Transfer Lab (tests only): a stand-in handler per link, to cut a link or a connection on purpose.</summary>
+    internal Func<LinkInfo?, HttpMessageHandler>? HandlerOverride { get; init; }
+
     private HttpClient Create(LinkInfo? link)
     {
+        if (HandlerOverride != null)
+            return new HttpClient(HandlerOverride(link)) { DefaultRequestVersion = HttpVersion.Version11, Timeout = Timeout.InfiniteTimeSpan };
         var handler = new SocketsHttpHandler
         {
             MaxConnectionsPerServer = 32,

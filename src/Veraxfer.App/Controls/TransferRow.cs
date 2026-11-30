@@ -148,6 +148,7 @@ internal sealed class TransferRow : CardPanel
             JobState.Queued => "Waiting in queue",
             JobState.Delivering when total > 0 => $"Sending: {Format(done)} of {Format(total)}",
             JobState.Delivering => $"Delivering to {_job.Deliveries.Count} destination{(_job.Deliveries.Count == 1 ? "" : "s")}",
+            JobState.Paused when _job.PausedFor != null => _job.PausedFor,
             JobState.Paused when _job.Downloader?.CanResume == false => "Paused · Resume starts over (server can't continue)",
             JobState.Paused => total > 0 ? $"Paused at {Format(done)} of {Format(total)}" : "Paused",
             JobState.Completed => total > 0 ? $"{Format(total)} · done" : "Done",

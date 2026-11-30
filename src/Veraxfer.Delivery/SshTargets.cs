@@ -275,8 +275,10 @@ public class SftpTarget : IDeliveryTarget
                 || ex.Message.Contains("Key exchange", StringComparison.OrdinalIgnoreCase)
                 || ex.Message.Contains("negotiat", StringComparison.OrdinalIgnoreCase)))
         {
+            /* Name the part with nothing in common, read from the server's own offer (direct connections only). */
+            var gaps = string.IsNullOrEmpty(Profile.JumpHost) ? SshOffer.TryRead(Profile.Host, Profile.Port, TimeSpan.FromSeconds(8))?.Explain() : null;
             throw new System.Security.Authentication.AuthenticationException(
-                $"{Profile.Name} only offers older, weaker SSH algorithms ({ex.Message}). Ask for the server to be updated, " +
+                $"{Profile.Name} only offers older, weaker SSH algorithms ({gaps ?? ex.Message}). Ask for the server to be updated, " +
                 "or edit the server and allow older algorithms for it.", ex);
         }
 

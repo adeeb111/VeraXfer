@@ -71,6 +71,8 @@ public sealed partial class SegmentedDownloader
         LinkInfo? probation = null;
         var probationWindows = 0;
         var speedBeforeProbation = 0.0;
+        var droppedAtProbation = 0;
+        var droppedSeen = 0;
         try
         {
         while (!_plan.AllDone)
@@ -108,9 +110,18 @@ public sealed partial class SegmentedDownloader
             // a new link may still be connecting.
             if (probation != null && ++probationWindows >= 3)
             {
-                if (total < speedBeforeProbation * 1.05)
+                /* A link that failed during the trial makes the before/after comparison meaningless,
+                   and the link on trial may now be the one carrying the download: keep it. */
+                var othersAlive = links.Any(l => l != probation && !IsDropped(l));
+                if (!othersAlive || DroppedLinks.Count > droppedAtProbation)
+                {
+                    LinksThatHelped.Add(probation.Id);
+                    Tell($"{probation.Name} stays: another link failed while it was on trial, so it is carrying the download.");
+                }
+                else if (total < speedBeforeProbation * 1.05)
                 {
                     DropLink(probation.Id);
+                    droppedSeen = DroppedLinks.Count;
                     Tell($"{probation.Name} added less than 5% speed (it likely shares the same uplink), so it was dropped.");
                 }
                 else
@@ -122,6 +133,13 @@ public sealed partial class SegmentedDownloader
             }
             if (probation != null) continue;
 
+            /* A link failed: grow connections again on the links that are left (failover). */
+            if (DroppedLinks.Count != droppedSeen)
+            {
+                droppedSeen = DroppedLinks.Count;
+                lastTotal = 0;
+                if (links.Any(l => !IsDropped(l))) Tell("A link dropped out, so the remaining links take over its part of the file.");
+            }
             var rising = lastTotal == 0 || total > lastTotal * 1.10;
             lastTotal = total;
             if (!rising) continue;
@@ -132,6 +150,7 @@ public sealed partial class SegmentedDownloader
                 pendingLinks.Dequeue();
                 probation = next;
                 probationWindows = 0;
+                droppedAtProbation = DroppedLinks.Count;
                 speedBeforeProbation = total;
                 Tell($"Speed was still rising, so {LinkName(next)} joined on trial.");
                 continue;
