@@ -553,6 +553,9 @@ internal sealed class HistoryView : Panel
         new ToolTip().SetToolTip(timeline, "Speed over time and what happened, with a diagnostic report to send.");
         timeline.Click += (_, _) => { if (Selected() is { } t) { using var dlg = new TimelineDialog(t); dlg.ShowDialog(this); } };
         _list.DoubleClick += (_, _) => { if (Selected() is { } t) { using var dlg = new TimelineDialog(t); dlg.ShowDialog(this); } };
+        var check = Ui.Button("Check for update", width: 150, icon: Glyph.Shield);
+        new ToolTip().SetToolTip(check, "Newer version and known security issues. Runs only when you click; GitHub release files get both checks.");
+        check.Click += (_, _) => { if (Selected() is { } c) { using var dlg = new SoftwareCheckDialog(_manager, c); dlg.ShowDialog(this); } };
         var copy = Ui.Button("Copy SHA-256", width: 120);
         var open = Ui.Button("Show file", width: 100);
         receipt.Click += (_, _) => ExportReceipt();
@@ -561,13 +564,14 @@ internal sealed class HistoryView : Panel
         {
             if (Selected()?.LocalPath is { } p && File.Exists(p)) Shell.Reveal(p);
         };
-        buttons.Controls.AddRange(new Control[] { receipt, timeline, copy, open, _count });
+        buttons.Controls.AddRange(new Control[] { receipt, timeline, check, copy, open, _count });
         /* Buttons work on the selected row: off until one is chosen. */
         void Enable()
         {
             var r = Selected();
             receipt.Enabled = r != null;
             timeline.Enabled = r != null;
+            check.Enabled = r != null && r.Source.StartsWith("http", StringComparison.OrdinalIgnoreCase);
             copy.Enabled = r?.Sha256 != null;
             open.Enabled = r?.LocalPath is { } lp && File.Exists(lp);
         }
