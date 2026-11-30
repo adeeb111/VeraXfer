@@ -83,8 +83,15 @@ public sealed class SecretBroker : ISecretStore
         return _saved.Get(key);
     }
 
-    /// <summary>Saved stays saved; Set without remember keeps it for this session only.</summary>
-    public void Set(string key, string? value) => Keep(key, value, remember: true);
+    /// <summary>
+    /// A value is kept for this session only and never written to disk (only Keep with
+    /// remember does that); a saved copy is left as it is. Null removes it everywhere.
+    /// </summary>
+    public void Set(string key, string? value)
+    {
+        if (value == null) { Forget(key); return; }
+        lock (_lock) _session[key] = value;
+    }
 
     public void Keep(string key, string? value, bool remember)
     {
@@ -111,10 +118,11 @@ public sealed class SecretBroker : ISecretStore
         return answer;
     }
 
-    public void Reject(string key)
-    {
-        lock (_lock) _session.Remove(key);
-    }
+    /// <summary>
+    /// The server refused it: removed from memory and from the encrypted store, so the next
+    /// attempt asks the person instead of offering the same wrong password forever.
+    /// </summary>
+    public void Reject(string key) => Forget(key);
 }
 
 public sealed class MemorySecretStore : ISecretStore

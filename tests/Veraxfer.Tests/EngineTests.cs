@@ -319,6 +319,30 @@ public class SecretBrokerTests
         var unattended = new SecretBroker(new MemorySecretStore());
         Assert.Null(unattended.Obtain("dest:b", "Password"));
     }
+
+    [Fact]
+    public void Rejected_remembered_secret_is_removed_from_disk_and_asked_again()
+    {
+        var saved = new MemorySecretStore();
+        var broker = new SecretBroker(saved);
+        broker.Keep("dest:a", "old", remember: true);
+        broker.Reject("dest:a");
+        Assert.Null(saved.Get("dest:a"));
+        broker.Ask = (_, _) => "new";
+        Assert.Equal("new", broker.Obtain("dest:a", "Password"));
+    }
+
+    [Fact]
+    public void Plain_set_never_writes_to_disk()
+    {
+        var saved = new MemorySecretStore();
+        var broker = new SecretBroker(saved);
+        broker.Set("dest:a", "session-only");
+        Assert.Null(saved.Get("dest:a"));
+        Assert.Equal("session-only", broker.Get("dest:a"));
+        broker.Set("dest:a", null);
+        Assert.Null(broker.Get("dest:a"));
+    }
 }
 
 public class RateLimiterTests
