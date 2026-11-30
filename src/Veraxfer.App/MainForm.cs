@@ -34,6 +34,7 @@ internal sealed partial class MainForm : Form
     {
         Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, BackColor = Theme.Background,
     };
+    private readonly CategoryTabs _tabs = new() { Dock = DockStyle.Top };
     private readonly Label _empty = new()
     {
         Text = "No transfers yet. Add a download, drop a file here to upload it, or copy a link.",
@@ -260,7 +261,9 @@ internal sealed partial class MainForm : Form
 
         _transfers.Controls.Add(_empty);
         _transfersHost.Controls.Add(_transfers);
+        _transfersHost.Controls.Add(_tabs);
         _transfersHost.Controls.Add(_banner);
+        _tabs.FilterChanged += (_, _) => ApplyFilter();
 
         _sections["Transfers"] = _transfersHost;
         _sections["Explorer"] = _explorer;
@@ -448,7 +451,7 @@ internal sealed partial class MainForm : Form
         row.Removed += (_, _) => BeginInvoke(new Action(UpdateEmpty));
         _transfers.Controls.Add(row);
         _transfers.Controls.SetChildIndex(row, 0); /* newest first */
-        UpdateEmpty();
+        ApplyFilter();
     }
 
     private readonly Dictionary<Guid, InspectorForm> _inspectors = new();
@@ -463,7 +466,56 @@ internal sealed partial class MainForm : Form
         f.Show(this);
     }
 
-    private void UpdateEmpty() => _empty.Visible = !_transfers.Controls.OfType<TransferRow>().Any();
+    private void UpdateEmpty()
+    {
+        var rows = _transfers.Controls.OfType<TransferRow>().ToList();
+        _empty.Visible = !rows.Any(r => r.Visible);
+        _empty.Text = rows.Count == 0
+            ? "No transfers yet. Add a download, drop a file here to upload it, or copy a link."
+            : "Nothing here with this filter.";
+    }
+
+    private static bool IsActive(TransferJob j) => j.State is JobState.Running or JobState.Delivering or JobState.Queued or JobState.Paused;
+    private static bool IsFailed(TransferJob j) => j.State is JobState.Failed or JobState.VerificationFailed or JobState.PartlyDelivered;
+
+    /// <summary>Shows the rows of the chosen tab and state; updates the counts on the tabs.</summary>
+    private void ApplyFilter()
+    {
+        var rows = _transfers.Controls.OfType<TransferRow>().ToList();
+        var jobs = rows.Select(r => r.Job).ToList();
+        _tabs.SetCounts(jobs.GroupBy(j => j.Category).ToDictionary(g => g.Key, g => g.Count()), jobs.Count,
+            jobs.Count(IsActive), jobs.Count(j => j.State == JobState.Completed), jobs.Count(IsFailed));
+        _transfers.SuspendLayout();
+        foreach (var row in rows)
+        {
+            var j = row.Job;
+            var show = (_tabs.Category == null || j.Category == _tabs.Category) && _tabs.State switch
+            {
+                CategoryTabs.StateFilter.Active => IsActive(j),
+                CategoryTabs.StateFilter.Done => j.State == JobState.Completed,
+                CategoryTabs.StateFilter.Failed => IsFailed(j),
+                _ => true,
+            };
+            if (row.Visible != show) row.Visible = show;
+        }
+        _transfers.ResumeLayout();
+        UpdateEmpty();
+    }
+
+    /// <summary>Finished transfers leave the list after the time set in Settings; History keeps them.</summary>
+    private void ClearFinished()
+    {
+        if (_manager.Settings.ClearFinishedAfterHours is not { } hours) return;
+        var cutoff = DateTime.Now.AddHours(-hours);
+        foreach (var row in _transfers.Controls.OfType<TransferRow>().ToList())
+        {
+            if (row.Job.State != JobState.Completed || row.Job.FinishedAt is not { } at || at > cutoff) continue;
+            _manager.Remove(row.Job);
+            _transfers.Controls.Remove(row);
+            row.Dispose();
+        }
+        UpdateEmpty();
+    }
 
     // ---- clipboard banner --------------------------------------------------------------
 
@@ -549,7 +601,10 @@ internal sealed partial class MainForm : Form
                 var active = row.Job.State is JobState.Running or JobState.Delivering or JobState.Queued;
                 if (active || _tick % 10 == 0) row.UpdateFromJob();
             }
+            /* Counts and filters twice a second: a finished file may move tab once its content is read. */
+            if (_tick % 5 == 0) ApplyFilter();
         }
+        if (_tick % 600 == 0) ClearFinished();
 
         if (_tick % 5 == 0)
         {

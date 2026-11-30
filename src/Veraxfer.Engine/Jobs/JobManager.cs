@@ -67,6 +67,22 @@ public sealed class TransferJob
     /// <summary>Why a policy paused it (shown on the row), or null.</summary>
     public string? PausedFor { get; internal set; }
 
+    /// <summary>When the last run ended (finished, failed or paused); null while it runs or waits.</summary>
+    public DateTime? FinishedAt { get; internal set; }
+
+    private FileCategory? _category;
+
+    /// <summary>The tab it belongs in: by name while it transfers, by content once it is a finished file here.</summary>
+    public FileCategory Category
+    {
+        get
+        {
+            if (_category is { } known) return known;
+            if (State == JobState.Completed && LocalPath != null && File.Exists(LocalPath)) return (_category = FileTypes.FromFile(LocalPath)).Value;
+            return FileTypes.FromName(DisplayName);
+        }
+    }
+
     /// <summary>Stopped because its time-limited link ran out.</summary>
     public bool LinkExpired => State == JobState.Failed && Downloader?.LinkExpired == true;
 }
@@ -198,8 +214,18 @@ public sealed class JobManager : IDisposable
     public Recipe? FindRecipe(string? name) => string.IsNullOrWhiteSpace(name) ? null :
         Settings.Recipes.FirstOrDefault(r => string.Equals(r.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Apply each category's default recipe (Settings) to new downloads; the command line turns it off.</summary>
+    public bool ApplyCategoryRecipes { get; set; } = true;
+
     public TransferJob AddDownload(DownloadRequest request)
     {
+        /* A download with no recipe of its own gets its category's default one (Software → its folder, SHA-256 rule...). */
+        if (ApplyCategoryRecipes && request.Recipe == null)
+        {
+            var name = request.FileName ?? Path.GetFileName(Uri.UnescapeDataString(request.Url.AbsolutePath));
+            if (Settings.CategoryRecipes.TryGetValue(FileTypes.FromName(name).ToString(), out var recipeName) && FindRecipe(recipeName) is { } recipe)
+                request = recipe.ApplyTo(request);
+        }
         var job = new TransferJob { Kind = JobKind.Download, Request = request };
         Track(job);
         return job;
@@ -245,6 +271,7 @@ public sealed class JobManager : IDisposable
         if (job.State is not (JobState.Paused or JobState.Failed or JobState.PartlyDelivered
             or JobState.VerificationFailed)) return;
         job.State = JobState.Queued;
+        job.FinishedAt = null;
         job.Error = null;
         foreach (var d in job.Deliveries.Where(d => !d.Succeeded)) { d.Step = DeliveryStep.Waiting; d.Attempts = 0; d.Message = ""; }
         Changed(job);
@@ -353,7 +380,7 @@ public sealed class JobManager : IDisposable
             try { if (!job.Removed) Record(job); }
             finally
             {
-                lock (_lock) { job.Running = null; job.Active = false; }
+                lock (_lock) { job.Running = null; job.Active = false; job.FinishedAt = DateTime.Now; }
                 try { Changed(job); }
                 finally { Pump(); }
             }
