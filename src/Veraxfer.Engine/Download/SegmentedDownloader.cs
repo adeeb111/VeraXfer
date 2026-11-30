@@ -407,6 +407,7 @@ public sealed class SegmentedDownloader
         var client = _clients!.For(link);
         var buffer = new byte[128 * 1024];
         var stalls = 0;   /* timeouts in a row that brought no new bytes */
+        var errors = 0;   /* network errors in a row that brought no new bytes */
 
         while (!ct.IsCancellationRequested && !IsDropped(link))
         {
@@ -476,10 +477,21 @@ public sealed class SegmentedDownloader
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException)
             {
-                // Link trouble: give the range back so another link can pick it up.
+                /* A network blip (a reset connection, a dropped response) is retried like a timeout,
+                   with a growing pause, before the link is given up: one reset must not end a
+                   download that has only one link. Errors that keep coming without progress still drop it. */
                 _lastLinkError = ex.Message;
-                DropLink(key);
-                return;
+                errors = seg.Next == startedAt ? errors + 1 : 1;
+                if (errors >= MaxStalledTimeouts)
+                {
+                    Tell($"{LinkName(link)} failed {errors} times in a row ({ex.Message}), so it was dropped.");
+                    DropLink(key);
+                    return;
+                }
+                /* Give the range back before pausing, so another link can carry on with it. */
+                _plan.Release(seg);
+                Tell($"{LinkName(link)} hit a network error ({ex.Message}); trying again.");
+                await Task.Delay(TimeSpan.FromSeconds(Math.Min(8, 1 << (errors - 1))), ct).ConfigureAwait(false);
             }
             finally
             {

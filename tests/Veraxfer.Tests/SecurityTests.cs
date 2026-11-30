@@ -381,6 +381,7 @@ public sealed class DownloadSecurityTests : IDisposable
     private readonly byte[] _file = RandomNumberGenerator.GetBytes(6_000_000);
     private readonly string _out = Path.Combine(Path.GetTempPath(), "vxdlsec-" + Guid.NewGuid().ToString("N"));
     private string _mode = "normal";
+    private int _blipped;
 
     public DownloadSecurityTests()
     {
@@ -451,8 +452,11 @@ public sealed class DownloadSecurityTests : IDisposable
                         res.Headers["Content-Range"] = $"bytes {claimedFrom}-{to}/{_file.Length}";
                     }
                     res.ContentLength64 = to - from + 1;
+                    /* "blip": the very first data request is cut off part-way, like a reset connection. */
+                    var cutOff = _mode == "blip" && to > from && Interlocked.Exchange(ref _blipped, 1) == 0;
                     for (var p = from; p <= to; p += 65536)
                     {
+                        if (cutOff && p > from) { res.Abort(); return; }
                         await res.OutputStream.WriteAsync(_file.AsMemory((int)p, (int)Math.Min(65536, to - p + 1)));
                         if (_mode == "slow") await Task.Delay(3);
                     }
@@ -536,6 +540,16 @@ public sealed class DownloadSecurityTests : IDisposable
         Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(20))));
         Assert.Equal(DownloadState.Failed, d.State);
         Assert.Contains("stopped sending", d.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task One_reset_connection_does_not_end_a_single_link_download()
+    {
+        _mode = "blip";
+        var d = New("blip.bin");
+        await d.RunAsync(CancellationToken.None);
+        Assert.Equal(DownloadState.Completed, d.State);
+        Assert.Equal(_file, File.ReadAllBytes(Path.Combine(_out, "blip.bin")));
     }
 
     [Fact]
