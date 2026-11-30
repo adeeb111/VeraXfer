@@ -55,7 +55,7 @@ internal sealed class InspectorForm : Form
         MinimumSize = new Size(600, 560);
         Padding = new Padding(24, 18, 24, 20);
         AutoScroll = true;
-        Theme.ApplyChrome(this, Theme.Background);                              // short screens scroll instead of cutting the story off
+        Theme.ApplyChrome(this, Theme.Background);                              /* short screens scroll instead of cutting the story off */
         AutoScrollMinSize = new Size(0, 780);
 
         _stats = new[] { Stat("connections"), Stat("links helping"), Stat("checkpoints"), Stat("done"), Stat("left") };
@@ -134,7 +134,7 @@ internal sealed class InspectorForm : Form
     private static Label Title(string t) => new() { AutoSize = false, Font = Theme.Title, ForeColor = Theme.Text, BackColor = Theme.Surface, Text = t };
     private static (Label, Label) Stat(string caption) => (Num(Theme.NumbersBig), Cap(caption));
 
-    private static void Set(Label l, string text) { if (l.Text != text) l.Text = text; }   // unchanged text never repaints
+    private static void Set(Label l, string text) { if (l.Text != text) l.Text = text; }   /* unchanged text never repaints */
 
     private void Refresh2Hz()
     {

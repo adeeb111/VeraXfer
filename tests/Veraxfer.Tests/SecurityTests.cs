@@ -106,7 +106,7 @@ public class PathSecurityTests : IDisposable
     [Fact]
     public void Shell_quoting_survives_a_real_shell()
     {
-        if (OperatingSystem.IsWindows()) return;   // the remote side is a POSIX shell; Linux CI runs this
+        if (OperatingSystem.IsWindows()) return;   /* the remote side is a POSIX shell; Linux CI runs this */
         var fuzz = new Fuzz(42);
         for (var i = 0; i < 150; i++)
         {
@@ -200,11 +200,11 @@ public class InputBoundsTests
     }
 
     [Theory]
-    [InlineData("[[0,5,10],[5,8,20]]", 20)]   // overlapping ranges
-    [InlineData("[[0,30,40]]", 20)]          // past the end of the file
-    [InlineData("[[10,5,20]]", 20)]          // next before start
-    [InlineData("[[0,1]]", 20)]              // malformed
-    [InlineData("[]", 20)]                   // nothing
+    [InlineData("[[0,5,10],[5,8,20]]", 20)]   /* overlapping ranges */
+    [InlineData("[[0,30,40]]", 20)]          /* past the end of the file */
+    [InlineData("[[10,5,20]]", 20)]          /* next before start */
+    [InlineData("[[0,1]]", 20)]              /* malformed */
+    [InlineData("[]", 20)]                   /* nothing */
     public void Forged_or_damaged_checkpoint_is_ignored(string segments, long length)
     {
         var dir = Path.Combine(Path.GetTempPath(), "vxcp-" + Guid.NewGuid().ToString("N"));
@@ -256,7 +256,7 @@ public class InputBoundsTests
 [Trait("Category", "Security")]
 public class CredentialLeakTests
 {
-    private const string Password = "S3cret-Canary-7f3a9"; // gitleaks:allow (a test canary, not a credential)
+    private const string Password = "S3cret-Canary-7f3a9"; /* gitleaks:allow (a test canary, not a credential) */
 
     [Fact]
     public void Saved_settings_never_hold_a_password()
@@ -418,7 +418,7 @@ public sealed class DownloadSecurityTests : IDisposable
                     var range = ctx.Request.Headers["Range"];
                     if (_mode == "silent" && range != null && !range.EndsWith("=0-0", StringComparison.Ordinal))
                     {
-                        await Task.Delay(TimeSpan.FromSeconds(30));   // accepts, never answers (the probe is answered)
+                        await Task.Delay(TimeSpan.FromSeconds(30));   /* accepts, never answers (the probe is answered) */
                         res.Abort();
                         return;
                     }
@@ -558,7 +558,7 @@ public sealed class ServerSecurityTests
     {
         var secrets = new MemorySecretStore();
         if (Sftp(secrets) is not { } p) return;
-        var unattended = new HostKeyStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json"));   // no ApproveNewHost
+        var unattended = new HostKeyStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json"));   /* no ApproveNewHost */
         await using var target = DeliveryTargets.Factory(secrets, unattended)(p);
         await Assert.ThrowsAsync<HostKeyRejectedException>(() => target.PreflightAsync(1, CancellationToken.None));
     }

@@ -83,7 +83,7 @@ public static class HashVerifier
                 {
                     var parts = line.Trim().Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
                     if (parts.Length == 0 || parts[0].Length != 64 || !parts[0].All(Uri.IsHexDigit)) continue;
-                    if (parts.Length == 1) return parts[0]; // single-hash .sha256 file
+                    if (parts.Length == 1) return parts[0]; /* single-hash .sha256 file */
                     if (parts[1].TrimStart('*').Trim() == fileName) return parts[0];
                 }
             }

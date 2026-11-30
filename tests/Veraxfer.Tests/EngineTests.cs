@@ -30,7 +30,7 @@ public class SegmentPlanTests
         var plan = new SegmentPlan(4_000_000) { MinSplit = 64 * 1024 };
         var first = plan.Acquire("a")!;
         plan.Advance(first, 1_000_000);
-        var second = plan.Acquire("b")!; // splits the rest of the first range
+        var second = plan.Acquire("b")!; /* splits the rest of the first range */
         Assert.True(plan.Allowance(first) > 0);
         Assert.Equal(second.Start, first.End);
         Assert.Equal(first.End - first.Next, plan.Allowance(first));
@@ -132,7 +132,7 @@ public sealed class DownloadTests : IDisposable
             _ = Task.Run(async () =>
             {
                 var n = Interlocked.Increment(ref _requests);
-                if (_slow && n == 3) _etag = "\"v2\""; // the source changes in the middle (only for the change test)
+                if (_slow && n == 3) _etag = "\"v2\""; /* the source changes in the middle (only for the change test) */
                 var res = ctx.Response;
                 var path = ctx.Request.Url!.AbsolutePath;
                 if (path.EndsWith(".sha256"))

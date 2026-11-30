@@ -182,7 +182,7 @@ internal sealed class MainForm : Form
         var compact = _header.Width - 20 - full - 16 - _units.Width < titleW;
         foreach (var b in _actions.Controls.OfType<PillButton>()) b.Compact = compact;
         _actions.PerformLayout();
-        _actions.Size = _actions.PreferredSize;          // sized from its buttons now, never a stale wider box
+        _actions.Size = _actions.PreferredSize;          /* sized from its buttons now, never a stale wider box */
         _actions.Location = new Point(_header.Width - _actions.Width - 20, 22);
         var titleRight = _title.Left + TextRenderer.MeasureText(_title.Text, _title.Font).Width + 20;
         _units.Location = new Point(Math.Max(titleRight, _actions.Left - _units.Width - 16), 23);
@@ -229,7 +229,7 @@ internal sealed class MainForm : Form
         _section = section;
         _title.Text = section;
         foreach (var (name, b) in _navButtons) b.Selected = name == section;
-        foreach (var (name, c) in _sections) c.Visible = name == section; // instant switch, no animation
+        foreach (var (name, c) in _sections) c.Visible = name == section; /* instant switch, no animation */
         _actions.Visible = section == "Transfers";
         _totals.Visible = section == "Transfers";
         _units.Visible = section is "Transfers" or "Network";
@@ -324,7 +324,7 @@ internal sealed class MainForm : Form
         };
         row.InspectRequested += (_, _) => OpenInspector(job);
         _transfers.Controls.Add(row);
-        _transfers.Controls.SetChildIndex(row, 0); // newest first
+        _transfers.Controls.SetChildIndex(row, 0); /* newest first */
         UpdateEmpty();
     }
 
@@ -454,7 +454,7 @@ internal sealed class MainForm : Form
             _pausedBySleep.Clear();
             _ = Task.Run(async () =>
             {
-                await Task.Delay(TimeSpan.FromSeconds(5)); // let the network come back
+                await Task.Delay(TimeSpan.FromSeconds(5)); /* let the network come back */
                 foreach (var j in jobs) _manager.Resume(j);
             });
         }

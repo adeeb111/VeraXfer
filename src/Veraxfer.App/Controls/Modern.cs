@@ -94,8 +94,8 @@ internal class PillButton : Button
         if (!Enabled) { fill = Theme.Background; border = Theme.Border; text = Theme.Muted; }
 
         var raised = Kind is PillKind.Primary or PillKind.Secondary or PillKind.Danger && Enabled;
-        var r = new RectangleF(1.5f, Down ? 1.5f : 0.5f, Width - 3.5f, Height - 3.5f);   // pressed: sinks 1 px, shadow tightens
-        var radius = r.Height / 2f;                                                         // fully round ends
+        var r = new RectangleF(1.5f, Down ? 1.5f : 0.5f, Width - 3.5f, Height - 3.5f);   /* pressed: sinks 1 px, shadow tightens */
+        var radius = r.Height / 2f;                                                         /* fully round ends */
         if (raised && !Down)
         {
             using var sh = Theme.Rounded(new RectangleF(r.X + 1, r.Y + 2, r.Width - 2, r.Height), radius);

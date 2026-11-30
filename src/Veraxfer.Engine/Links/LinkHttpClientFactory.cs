@@ -14,8 +14,8 @@ namespace Veraxfer.Engine.Links;
 /// </summary>
 public sealed class LinkHttpClientFactory : IDisposable
 {
-    private const int IpUnicastIf = 31;   // IP_UNICAST_IF (IPPROTO_IP)
-    private const int Ipv6UnicastIf = 31; // IPV6_UNICAST_IF (IPPROTO_IPV6)
+    private const int IpUnicastIf = 31;   /* IP_UNICAST_IF (IPPROTO_IP) */
+    private const int Ipv6UnicastIf = 31; /* IPV6_UNICAST_IF (IPPROTO_IPV6) */
 
     private readonly ConcurrentDictionary<string, HttpClient> _clients = new();
 
@@ -31,8 +31,8 @@ public sealed class LinkHttpClientFactory : IDisposable
         {
             MaxConnectionsPerServer = 32,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            AutomaticDecompression = DecompressionMethods.None, // byte ranges must stay raw
-            AllowAutoRedirect = false, // redirects are followed by hand so auth headers never leak across origins
+            AutomaticDecompression = DecompressionMethods.None, /* byte ranges must stay raw */
+            AllowAutoRedirect = false, /* redirects are followed by hand so auth headers never leak across origins */
             UseCookies = false,
         };
         if (link != null)
@@ -42,7 +42,7 @@ public sealed class LinkHttpClientFactory : IDisposable
         {
             DefaultRequestVersion = HttpVersion.Version11,
             DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-            Timeout = Timeout.InfiniteTimeSpan, // per-request timeouts are set by callers
+            Timeout = Timeout.InfiniteTimeSpan, /* per-request timeouts are set by callers */
         };
     }
 
@@ -58,7 +58,7 @@ public sealed class LinkHttpClientFactory : IDisposable
         {
             var isV4 = address.AddressFamily == AddressFamily.InterNetwork;
             var local = isV4 ? link.LocalV4 : link.LocalV6;
-            if (local == null) continue; // this link has no address in that family
+            if (local == null) continue; /* this link has no address in that family */
 
             var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             try

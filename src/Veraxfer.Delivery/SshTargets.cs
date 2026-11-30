@@ -278,7 +278,7 @@ public class SftpTarget : IDeliveryTarget
     {
         try
         {
-            Session.Sftp.RenameFile(stagedPath, finalPath, isPosix: true); // atomic overwrite
+            Session.Sftp.RenameFile(stagedPath, finalPath, isPosix: true); /* atomic overwrite */
             return true;
         }
         catch (Exception ex) when (ex is NotSupportedException or SshException)
@@ -301,7 +301,7 @@ public class SftpTarget : IDeliveryTarget
         Session.Sftp.ListDirectory(folder)
             .Where(f => f.Name is not "." and not "..")
             .Select(f => new RemoteEntry(f.Name, f.FullName, f.IsDirectory, f.Length, f.LastWriteTime))
-            .Take(RemoteLimits.MaxListing)   // a hostile server cannot make the list unbounded
+            .Take(RemoteLimits.MaxListing)   /* a hostile server cannot make the list unbounded */
             .OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
             .ToList(), ct);
 

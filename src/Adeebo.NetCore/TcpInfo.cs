@@ -57,7 +57,7 @@ namespace Adeebo.NetCore
             if (socket == null || !RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return null;
             try
             {
-                var input = BitConverter.GetBytes(0); // request version 0
+                var input = BitConverter.GetBytes(0); /* request version 0 */
                 var output = new byte[Marshal.SizeOf<TcpInfoV0>()];
                 socket.IOControl(SioTcpInfo, input, output);
                 var handle = GCHandle.Alloc(output, GCHandleType.Pinned);
