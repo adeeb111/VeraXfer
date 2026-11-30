@@ -1,5 +1,6 @@
 name: CodeQL
-# SAST with every security query (security-extended): C#, JavaScript (extension, website) and Python (CI tools).
+# SAST with every security query (security-extended): C#, JavaScript (extension, website), Python (CI tools) and
+# the GitHub Actions workflows themselves (script injection, excessive permissions, untrusted checkouts).
 # Any finding fails the run. Details stay in the Security tab (write access only); the public log shows counts only,
 # so an unreviewed weakness in our own code is never disclosed by CI.
 on:
@@ -21,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [csharp, javascript-typescript, python]
+        language: [csharp, javascript-typescript, python, actions]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
@@ -41,11 +42,13 @@ jobs:
           output: sarif-results
       - name: Fail on any finding (counts only in this public log)
         shell: pwsh
+        env:
+          LANG_NAME: ${{ matrix.language }}
         run: |
           $n = 0
           foreach ($f in Get-ChildItem sarif-results -Filter *.sarif) {
             $sarif = Get-Content $f.FullName -Raw | ConvertFrom-Json
             foreach ($run in $sarif.runs) { $n += @($run.results).Count }
           }
-          Write-Host "CodeQL findings (${{ matrix.language }}): $n - details in the repository's Security tab"
+          Write-Host "CodeQL findings ($env:LANG_NAME): $n - details in the repository's Security tab"
           if ($n -gt 0) { exit 1 }

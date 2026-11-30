@@ -19,6 +19,8 @@ jobs:
     uses: ./.github/workflows/vuln-scan.yml
     with:
       label: ${{ github.ref_name }}
+      # the scan must see the bundled runtimes and the protocol libraries, or it fails
+      require-components: "Microsoft.NETCore.App|coreclr|System.Private.CoreLib,WindowsDesktop|System.Windows.Forms,SSH.NET,FluentFTP"
       rescan-releases: true
       enforce: true
 
@@ -39,6 +41,8 @@ jobs:
           name: vuln-results
           path: ${{ runner.temp }}/results
       - name: Commit the status to the security-status branch
+        env:
+          LABEL: ${{ github.ref_name }}
         run: |
           r="$RUNNER_TEMP/results"
           test -f "$r/SECURITY-STATUS.md" && test -f "$r/findings.json"
@@ -49,5 +53,5 @@ jobs:
           cp "$r"/sbom-*.cdx.json sboms/
           git add SECURITY-STATUS.md findings.json sboms
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -qm "Security status $(date -u +%Y-%m-%dT%H:%MZ) (${{ github.ref_name }})" || echo "no change"
+            commit -qm "Security status $(date -u +%Y-%m-%dT%H:%MZ) ($LABEL)" || echo "no change"
           git push -q origin security-status

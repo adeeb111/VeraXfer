@@ -101,7 +101,7 @@ jobs:
       - name: Secret scan (gitleaks, full history, verified binary)
         run: |
           bash security/install-scanners.sh "$RUNNER_TEMP/bin"
-          "$RUNNER_TEMP/bin/gitleaks" git . --config .gitleaks.toml --redact --exit-code 1
+          "$RUNNER_TEMP/bin/gitleaks" git . --config .gitleaks.toml --redact --verbose --exit-code 1
 
   scan-input:
     uses: ./.github/workflows/scan-input.yml
@@ -111,6 +111,8 @@ jobs:
     uses: ./.github/workflows/vuln-scan.yml
     with:
       label: ${{ github.ref_name }}
+      # the scan must see the bundled runtimes and the protocol libraries, or it fails
+      require-components: "Microsoft.NETCore.App|coreclr|System.Private.CoreLib,WindowsDesktop|System.Windows.Forms,SSH.NET,FluentFTP"
       # everyday pushes report (a scanner error still fails); releases and the schedule enforce
       enforce: ${{ inputs.enforce == true }}
       rescan-releases: ${{ inputs.rescan-releases == true }}

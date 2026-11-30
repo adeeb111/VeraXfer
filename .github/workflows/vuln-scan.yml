@@ -17,6 +17,10 @@ on:
         description: Also rescan the SBOM attached to every published GitHub release
         type: boolean
         default: false
+      require-components:
+        description: Comma-separated regexes (case-insensitive) that must each match a component of the merged SBOM (proves coverage)
+        type: string
+        default: ''
       enforce:
         description: Fail the run when the gate blocks (releases, schedule). Off = report only.
         type: boolean
@@ -57,17 +61,21 @@ jobs:
           grype db update
           grype db status -o json > out/grype-db-status.json || grype db status > out/grype-db-status.json
           python3 security/vulnmgmt/vulnmgmt.py db-check out/grype-db-status.json --max-age-hours 48 -o out/db.json
+          python3 security/vulnmgmt/vulnmgmt.py feeds-check
       - name: SBOM of the shipped build (source graph + scanned release output)
         id: sbom
+        env:
+          REQUIRE: ${{ inputs.require-components }}
         run: |
-          safe="$(echo "$LABEL" | tr -c 'A-Za-z0-9._-' '_')"
+          safe="$(printf '%s' "$LABEL" | tr -c 'A-Za-z0-9._-' '_')"
           parts=$(ls scan/*.cdx.json)
           for d in scan/*/; do
             n="$(basename "$d")"
             syft scan "dir:$d" -o "cyclonedx-json=out/artifact-$n.cdx.json" -q
             parts="$parts out/artifact-$n.cdx.json"
           done
-          python3 security/vulnmgmt/vulnmgmt.py merge-sbom $parts -o "out/sbom-$safe.cdx.json" --release "$LABEL"
+          req=(); IFS=',' read -ra pats <<< "$REQUIRE"; for r in "${pats[@]}"; do [ -n "$r" ] && req+=(--require-component "$r"); done
+          python3 security/vulnmgmt/vulnmgmt.py merge-sbom $parts -o "out/sbom-$safe.cdx.json" --release "$LABEL" "${req[@]}"
           echo "file=sbom-$safe.cdx.json" >> "$GITHUB_OUTPUT"
           echo "SAFE=$safe" >> "$GITHUB_ENV"
       - name: Scan this build (Grype + OSV-Scanner)
@@ -93,7 +101,7 @@ jobs:
           echo "published releases: $(wc -l < out/releases.txt)"
           while read -r tag; do
             [ -z "$tag" ] && continue
-            t="$(echo "$tag" | tr -c 'A-Za-z0-9._-' '_')"
+            t="$(printf '%s' "$tag" | tr -c 'A-Za-z0-9._-' '_')"
             mkdir -p "rel/$t"
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p 'sbom-*.cdx.json' -p 'nuget-inventory.json' -D "rel/$t"
             sbom=$(ls rel/$t/sbom-*.cdx.json 2>/dev/null | head -1)
@@ -117,12 +125,14 @@ jobs:
           path: out
           retention-days: 90
       - name: Gate
+        env:
+          ENFORCE: ${{ inputs.enforce }}
         run: |
           set +e
           python3 security/vulnmgmt/vulnmgmt.py gate out/findings.json --config "$CONFIG" --previous out/previous.json --require "out/sbom-$SAFE.cdx.json"
           rc=$?
           set -e
           if [ $rc -eq 2 ]; then exit 2; fi                       # could not check = never a pass, even in report-only mode
-          if [ $rc -eq 1 ] && [ "${{ inputs.enforce }}" = "true" ]; then exit 1; fi
+          if [ $rc -eq 1 ] && [ "$ENFORCE" = "true" ]; then exit 1; fi
           if [ $rc -eq 1 ]; then echo "::warning::vulnerability gate would block a release (report-only run)"; fi
 

@@ -36,7 +36,7 @@ jobs:
         run: |
           bash security/install-scanners.sh "$RUNNER_TEMP/bin"
           mkdir -p unpacked && cd unpacked && unzip -q ../dist/*.zip && cd ..
-          "$RUNNER_TEMP/bin/gitleaks" dir unpacked --config .gitleaks.toml --redact --exit-code 1
+          "$RUNNER_TEMP/bin/gitleaks" dir unpacked --config .gitleaks.toml --redact --verbose --exit-code 1
       - name: Release assets (immutable SBOM for this release, inventory, checksums)
         run: |
           sbom="results/${{ needs.ci.outputs.sbom }}"

@@ -269,6 +269,8 @@ public sealed class SegmentedDownloader
         Tell($"Started with one connection on {LinkName(links[0])} to measure what each extra step adds.");
         var pendingLinks = new Queue<LinkInfo?>(links.Skip(1));
         var lastTotal = 0.0;
+        var roundsWithoutProgress = 0;
+        var progressAtLastRetry = -1L;
         LinkInfo? probation = null;
         var speedBeforeProbation = 0.0;
         while (!_plan.AllDone)
@@ -281,6 +283,16 @@ public sealed class SegmentedDownloader
                 if (_plan.AllDone) break;
                 var alive = links.Where(l => !IsDropped(l)).ToList();
                 if (alive.Count == 0) throw faulted?.Exception?.InnerException ?? new IOException("All links failed.");
+                // Bounded retry: a server that keeps failing (or lying about ranges) cannot keep VeraXfer looping.
+                if (_plan.Completed == progressAtLastRetry)
+                {
+                    if (++roundsWithoutProgress >= MaxRoundsWithoutProgress)
+                        throw new IOException("The server kept failing without sending usable data. " +
+                                              (faulted?.Exception?.InnerException?.Message ?? ""), faulted?.Exception?.InnerException);
+                }
+                else roundsWithoutProgress = 0;
+                progressAtLastRetry = _plan.Completed;
+                await Task.Delay(TimeSpan.FromSeconds(Math.Min(8, 1 << roundsWithoutProgress)), ct).ConfigureAwait(false);
                 workers.Clear();
                 foreach (var k in perLink.Keys.ToList()) perLink[k] = 0;
                 foreach (var l in alive) Spawn(l);
@@ -338,6 +350,9 @@ public sealed class SegmentedDownloader
         if (!_plan.AllDone) throw new IOException("Download stopped before all segments finished.");
         FlushAndCheckpoint();
     }
+
+    /// <summary>Rounds of retries in a row that brought no new bytes before the download gives up.</summary>
+    public const int MaxRoundsWithoutProgress = 5;
 
     private bool IsDropped(LinkInfo? l)
     {
