@@ -156,7 +156,7 @@ public sealed class SegmentedDownloader
                     ? "The server accepts ranges but gave no strong ETag or safe date, so pieces could come from two different versions. One connection carries the whole file."
                     : "The server does not accept byte ranges, so one connection carries the whole file.");
             if (!_probe.CanSegment)
-                Tell("This server cannot continue a download part-way, so pausing it means starting again from the beginning.");
+                Tell("This server can't continue part-way: a pause means starting over.");
 
             Directory.CreateDirectory(_request.OutputFolder);
             if (FinalPath == null)
@@ -184,7 +184,7 @@ public sealed class SegmentedDownloader
             FlushAndCheckpoint();
             Tell(CanResume != false
                 ? $"Paused. {Bytes(BytesDone)} is flushed to disk and the checkpoint saved, so Resume continues exactly where it stopped."
-                : "Paused. This server cannot continue part-way, so Resume downloads the file again from the beginning.");
+                : "Paused. This server can't continue part-way, so Resume starts over.");
             SetState(DownloadState.Paused);
         }
         catch (Exception ex)
@@ -724,10 +724,11 @@ public sealed class SegmentedDownloader
         Verification = await HashVerifier.VerifyAsync(PartPath!, expected, ct, source).ConfigureAwait(false);
         Tell(Verification.State switch
         {
-            VerificationState.Verified when Verification.FromSameServer => "The fingerprint matches the one the server published next to the file: the copy arrived intact. (Only a fingerprint you paste from the publisher proves it is their file.)",
-            VerificationState.Verified => "The fingerprint matches the one you gave: this is exactly the file the publisher released.",
-            VerificationState.VerificationFailed => "The fingerprint does NOT match the publisher's. The file is kept as .part and never shown as finished. Download again fetches it fresh.",
-            _ => "No published fingerprint was found, so the hash is recorded for you but nothing could be compared.",
+            VerificationState.Verified when Verification.FromSameServer => "Matches the server's own hash: the copy arrived intact. Paste the publisher's hash to prove it is theirs.",
+            VerificationState.Verified => "Matches the hash you gave: exactly the publisher's file.",
+            VerificationState.VerificationFailed => "Hash does NOT match. Kept as .part, never shown as finished.",
+            VerificationState.WeakMatch => "Matches the MD5/SHA-1 you gave (a weaker check than SHA-256).",
+            _ => "No published hash found. The SHA-256 is recorded, nothing to compare.",
         });
         if (Verification.State == VerificationState.VerificationFailed)
         {

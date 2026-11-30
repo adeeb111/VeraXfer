@@ -235,6 +235,16 @@ public sealed class DownloadTests : IDisposable
     }
 
     [Fact]
+    public async Task Pasted_sha1_is_a_weaker_match_not_a_failure()
+    {
+        using var sha1 = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+        sha1.AppendData(_file);
+        var job = await Run(Convert.ToHexString(sha1.GetHashAndReset()));
+        Assert.Equal(VerificationState.WeakMatch, job.Verification!.State);
+        Assert.Equal(JobState.Completed, job.State);
+    }
+
+    [Fact]
     public async Task Wrong_hash_keeps_part_file()
     {
         var job = await Run(new string('0', 64));
