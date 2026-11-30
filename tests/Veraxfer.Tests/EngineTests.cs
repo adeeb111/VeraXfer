@@ -116,7 +116,7 @@ public sealed class DownloadTests : IDisposable
     public DownloadTests()
     {
         Environment.SetEnvironmentVariable("VERAXFER_DATA", Path.Combine(_out, "data"));
-        var port = Random.Shared.Next(20000, 40000);
+        var port = RandomNumberGenerator.GetInt32(20000, 40000);
         _prefix = $"http://localhost:{port}/";
         _listener.Prefixes.Add(_prefix);
         _listener.Start();
