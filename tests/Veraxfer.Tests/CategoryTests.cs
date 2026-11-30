@@ -129,3 +129,43 @@ public class UpdateSpoofingTests
         Assert.Throws<InvalidOperationException>(() => GitHubReleases.ParseRelease("o", "r", moved));
     }
 }
+
+public class OnlineCheckTests
+{
+    private static System.Text.Json.JsonElement J(string json) => System.Text.Json.JsonDocument.Parse(json).RootElement;
+    private static readonly string Sha = new('a', 64);
+
+    [Fact]
+    public void Answers_are_read_and_never_turned_into_safe()
+    {
+        Assert.Equal(Veraxfer.Engine.Verify.CheckVerdict.KnownBad,
+            Veraxfer.Engine.Verify.OnlineChecks.ParseMalwareBazaar("x.exe", Sha, J("""{"query_status":"ok","data":[{"signature":"AgentTesla"}]}""")).Verdict);
+        var notFound = Veraxfer.Engine.Verify.OnlineChecks.ParseMalwareBazaar("x.exe", Sha, J("""{"query_status":"hash_not_found"}"""));
+        Assert.Equal(Veraxfer.Engine.Verify.CheckVerdict.NotFound, notFound.Verdict);
+        Assert.Contains("Not a guarantee", notFound.Text);
+
+        var vt = Veraxfer.Engine.Verify.OnlineChecks.ParseVirusTotal("x.exe", Sha,
+            J("""{"data":{"attributes":{"last_analysis_stats":{"malicious":3,"suspicious":1,"harmless":0,"undetected":60}}}}"""));
+        Assert.Equal(Veraxfer.Engine.Verify.CheckVerdict.KnownBad, vt.Verdict);
+        Assert.Contains("3 of 64", vt.Text);
+
+        var cve = Veraxfer.Engine.Verify.OnlineChecks.ParseNvd("7z.exe", "7-Zip 23.01",
+            J("""{"totalResults":2,"vulnerabilities":[{"cve":{"id":"CVE-2024-11477"}},{"cve":{"id":"CVE-2023-31102"}}]}"""));
+        Assert.Equal(Veraxfer.Engine.Verify.CheckVerdict.Possible, cve.Verdict);
+        Assert.Contains("CVE-2024-11477", cve.Text);
+
+        Assert.Equal(Veraxfer.Engine.Verify.CheckVerdict.KnownGood,
+            Veraxfer.Engine.Verify.OnlineChecks.ParseCircl("x.exe", J("""{"ProductName":"Windows 11","hashlookup:trust":90}""")).Verdict);
+    }
+
+    [Fact]
+    public void Own_sites_get_the_values_encoded_and_https_only()
+    {
+        var facts = new Veraxfer.Engine.Verify.FileFacts("a b&c.exe", Sha, "Tool", "1.0", null, null, null);
+        var site = new Veraxfer.Engine.Verify.CheckSite { Name = "Mine", Template = "https://portal.example/check?h={sha256}&n={name}" };
+        Assert.Equal($"https://portal.example/check?h={Sha}&n=a%20b%26c.exe", site.For(facts)!.AbsoluteUri);
+        Assert.Null(new Veraxfer.Engine.Verify.CheckSite { Template = "http://portal.example/{sha256}" }.For(facts));
+        Assert.Null(new Veraxfer.Engine.Verify.CheckSite { Template = "javascript:alert({sha256})" }.For(facts));
+        Assert.False(Veraxfer.Engine.Verify.CheckSite.Valid("file:///c:/x?{sha256}"));
+    }
+}
