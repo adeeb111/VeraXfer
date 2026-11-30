@@ -16,7 +16,8 @@ public static partial class Diagnostics
     [GeneratedRegex(@"\b(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b")]
     private static partial Regex PrivateV4();
 
-    [GeneratedRegex(@"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b")]
+    /* Also the short forms with "::" (fe80::1); a time like 10:15:22 has no "::" and fewer than 4 colons, so it stays. */
+    [GeneratedRegex(@"(?<![\w:])[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}(?![\w:])")]
     private static partial Regex V6();
 
     [GeneratedRegex(@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")]
@@ -33,7 +34,7 @@ public static partial class Diagnostics
         if (profile.Length > 3) t = t.Replace(profile, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
         t = Email().Replace(t, "<e-mail>");
         t = PrivateV4().Replace(t, "<private IP>");
-        t = V6().Replace(t, m => m.Value.Contains("::", StringComparison.Ordinal) || m.Value.Count(c => c == ':') >= 4 ? "<IPv6>" : m.Value);
+        t = V6().Replace(t, m => m.Value.Any(Uri.IsHexDigit) && (m.Value.Contains("::", StringComparison.Ordinal) || m.Value.Count(c => c == ':') >= 4) ? "<IPv6>" : m.Value);
         t = Token().Replace(t, m => m.Value.Length == 64 && m.Value.All(Uri.IsHexDigit) ? m.Value : "<token>");
         return t;
     }
