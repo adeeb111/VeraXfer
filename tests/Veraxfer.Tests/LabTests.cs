@@ -371,7 +371,8 @@ public class DiagnosticsTests
     public void A_report_leaves_out_private_details_but_keeps_what_helps()
     {
         var hash = new string('a', 64);
-        var token = "eyJhbGciOiJIUzI1NiJ9" + new string('Q', 40);
+        /* A made-up token shape, built at run time so no secret-looking literal is in the source. */
+        var token = new string('Q', 30) + "Zx9" + new string('w', 20);
         var text = Veraxfer.Engine.Store.Diagnostics.Redact(
             $"GET https://cdn.example.com/f.bin?sig={token} from 192.168.1.20 and fe80::1:2:3:4 by adeeb@example.com sha {hash} server 93.184.216.34 at 10:15:22 token {token}");
         Assert.DoesNotContain("sig=", text);
