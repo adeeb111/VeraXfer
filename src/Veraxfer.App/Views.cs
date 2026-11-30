@@ -260,7 +260,7 @@ internal sealed class DestinationsView : Panel
         test.Click += async (_, _) => await DryRun();
         var recipes = Ui.Button("Recipes", width: 110, icon: Glyph.List);
         new ToolTip().SetToolTip(recipes, "Saved ways to handle a download: folder, SHA-256 rule, servers, backup.");
-        recipes.Click += (_, _) => { using var dlg = new RecipesDialog(_manager); dlg.ShowDialog(this); };
+        recipes.Click += (_, _) => { using (var dlg = new RecipesDialog(_manager)) dlg.ShowDialog(this); Reload(); };
         buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget, recipes });
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
@@ -530,7 +530,7 @@ internal sealed class HistoryView : Panel
         BackColor = Theme.Background;
         var buttons = Ui.Row();
         buttons.Dock = DockStyle.Top;
-        var receipt = Ui.Button("Signed receipt", width: 140, icon: Glyph.Shield);
+        var receipt = Ui.Button("File Passport", width: 140, icon: Glyph.Shield);
         new ToolTip().SetToolTip(receipt, "Save a receipt signed with this PC's key. Anyone can check it with vxcli verify-receipt.");
         var copy = Ui.Button("Copy SHA-256", width: 120);
         var open = Ui.Button("Show file", width: 100);
@@ -581,12 +581,20 @@ internal sealed class HistoryView : Panel
     private void ExportReceipt()
     {
         if (Selected() is not { } r) return;
-        using var dlg = new SaveFileDialog { FileName = $"{r.FileName}.receipt.json", Filter = "Receipt (*.json)|*.json" };
+        using var dlg = new SaveFileDialog
+        {
+            FileName = $"{r.FileName}.passport",
+            Filter = "File Passport, readable page (*.html)|*.html|Signed receipt, data only (*.json)|*.json",
+        };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         try
         {
-            /* Signed with this PC's key, so anyone can check nothing in it was changed. */
-            File.WriteAllText(dlg.FileName, Receipts.Sign(r, SigningKey.Get()));
+            /* Signed with this PC's key, so anyone can check nothing in it was changed. The page
+               carries the signed data inside it, so it checks the same way. */
+            var signed = Receipts.Sign(r, SigningKey.Get());
+            var html = dlg.FilterIndex == 1;
+            File.WriteAllText(dlg.FileName, html ? Receipts.PassportHtml(signed) : signed);
+            if (html) Shell.Open(dlg.FileName);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         {

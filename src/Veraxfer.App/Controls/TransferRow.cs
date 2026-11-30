@@ -90,6 +90,21 @@ internal sealed class TransferRow : CardPanel
     /// <summary>The row was removed from the list (the form shows the empty state when needed).</summary>
     public event EventHandler? Removed;
 
+    /// <summary>A fresh link from the clipboard; the part already saved is kept when the server shows it is the same file.</summary>
+    private void ContinueWithCopiedLink()
+    {
+        var text = Ui.TryClipboardText()?.Trim();
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var url) || (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps))
+        {
+            MessageBox.Show(this, "Copy the new download link first (right-click the link on the page › Copy link), then choose this again.", "VeraXfer");
+            return;
+        }
+        if (_job.Request is { } old && !string.Equals(old.Url.AbsolutePath, url.AbsolutePath, StringComparison.Ordinal)
+            && MessageBox.Show(this, "The copied link points to a different file name. Use it anyway? If the server's file is not the same, the download starts again.",
+                "VeraXfer", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        _manager.UseNewLink(_job, url);
+    }
+
     private void ShowMenu()
     {
         var menu = new ContextMenuStrip();
@@ -98,6 +113,8 @@ internal sealed class TransferRow : CardPanel
                 Shell.Reveal(_job.LocalPath));
         if (_job.LocalSha256 != null)
             menu.Items.Add("Copy SHA-256", null, (_, _) => Ui.TrySetClipboard(_job.LocalSha256));
+        if (_job.Kind == JobKind.Download && _job.State is JobState.Failed or JobState.Paused)
+            menu.Items.Add(_job.LinkExpired ? "Continue with copied link" : "Continue with a new link (copied)", null, (_, _) => ContinueWithCopiedLink());
         if (_job.Downloader != null)
             menu.Items.Add("Transfer Doctor…", null, (_, _) => DoctorRequested?.Invoke(this, EventArgs.Empty));
         menu.Items.Add("Remove from list", null, (_, _) => { _manager.Remove(_job); Removed?.Invoke(this, EventArgs.Empty); Parent?.Controls.Remove(this); Dispose(); });

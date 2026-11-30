@@ -21,6 +21,9 @@ var commands = new Dictionary<string, (string[] Values, string[] Flags, string H
         "vxcli get <url> [--out <folder>] [--sha256 <hash>] [--recipe <name>] [--link <id>]... [--allow-metered <id>]... [--limit <Mbps>] [--quiet] [--bits]\n" +
         "  Download one file. --limit leaves the rest of the line free (e.g. 1.5 = 1.5 Mbps). --bits shows Mbps instead of MB/s.\n" +
         "  --recipe uses a recipe's folder and SHA-256 rule (delivery to servers happens in the app)."),
+    ["sums"] = (new[] { "--out" }, new[] { "--quiet" },
+        "vxcli sums make <folder> [--out <file>]  |  vxcli sums check <SHA256SUMS>\n" +
+        "  Make a SHA256SUMS list for every file in a folder, or check one. check exits 0 only if every file matches."),
     ["verify-receipt"] = (new[] { "--key" }, new[] { "--quiet" },
         "vxcli verify-receipt <receipt.json> [--key <public key or key ID>]\n" +
         "  Check a signed receipt. Exit 0 if the signature is good (and from --key, when given), 1 if not."),
@@ -71,6 +74,40 @@ string Speed(double bytesPerSecond) => bits
     ? (bytesPerSecond * 8 / 1_000_000).ToString("0.00", CultureInfo.InvariantCulture) + " Mbps"
     : (bytesPerSecond / 1_000_000).ToString("0.00", CultureInfo.InvariantCulture) + " MB/s";
 string Size(long b) => b >= 1_000_000_000 ? $"{b / 1e9:0.00} GB" : b >= 1_000_000 ? $"{b / 1e6:0.0} MB" : b >= 1000 ? $"{b / 1e3:0} KB" : $"{b} B";
+
+if (command == "sums")
+{
+    if (positional.Count != 2 || positional[0] is not ("make" or "check")) return Fail("Use: vxcli sums make <folder>  or  vxcli sums check <list>.");
+    using var cancel = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
+    var progress = new Progress<string>(f => { if (!quiet) Console.Error.WriteLine("hashing " + f); });
+    try
+    {
+        if (positional[0] == "make")
+        {
+            if (!Directory.Exists(positional[1])) return Fail($"No folder {positional[1]}.");
+            var outFile = Last("--out");
+            var list = await Veraxfer.Engine.Verify.ChecksumList.MakeAsync(positional[1], progress, cancel.Token, outFile);
+            if (outFile == null) Console.Write(list);
+            else Veraxfer.Engine.Store.SafeFile.WriteAllBytesAtomic(outFile, System.Text.Encoding.UTF8.GetBytes(list));
+            return Ok;
+        }
+        if (!File.Exists(positional[1])) return Fail($"No file {positional[1]}.");
+        var problems = new List<string>();
+        var results = await Veraxfer.Engine.Verify.ChecksumList.CheckAsync(positional[1], progress, cancel.Token, problems);
+        foreach (var r in results) Console.WriteLine($"{r.State,-10} {r.Path}");
+        foreach (var p in problems) Console.Error.WriteLine("vxcli: skipped " + p);
+        var bad = results.Count(r => r.State != Veraxfer.Engine.Verify.SumState.Match);
+        Console.Error.WriteLine(bad == 0 ? $"All {results.Count} files match." : $"{bad} of {results.Count} files do not match.");
+        return bad == 0 && problems.Count == 0 && results.Count > 0 ? Ok : Mismatch;
+    }
+    catch (OperationCanceledException) { return Paused; }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+    {
+        Console.Error.WriteLine("vxcli: " + ex.Message);
+        return Failed;
+    }
+}
 
 if (command == "verify-receipt")
 {

@@ -68,6 +68,8 @@ public static class Receipts
     public static ReceiptCheck Verify(string json, string? trusted = null)
     {
         if (Encoding.UTF8.GetByteCount(json) > MaxBytes) return new(false, "This file is too large to be a receipt.");
+        /* A readable (HTML) passport carries the signed receipt inside it. */
+        if (Embedded(json) is { } inner) json = inner;
         JsonDocument doc;
         try { doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 16 }); }
         catch (JsonException) { return new(false, "This is not a receipt: the file is not valid JSON."); }
@@ -108,6 +110,86 @@ public static class Receipts
                 return new(false, $"Signed, but by a different key ({id}).", id, fileName, sha);
             return new(true, $"Signature is good and the key ({id}) is the one you gave.", id, fileName, sha);
         }
+    }
+
+    private const string EmbedStart = "<script type=\"application/json\" id=\"vx-receipt\">";
+
+    private static string? Embedded(string text)
+    {
+        var start = text.IndexOf(EmbedStart, StringComparison.Ordinal);
+        if (start < 0) return null;
+        start += EmbedStart.Length;
+        var end = text.IndexOf("</script>", start, StringComparison.Ordinal);
+        return end < 0 ? null : text[start..end];
+    }
+
+    /// <summary>
+    /// The File Passport: the signed receipt as a page anyone can read, with the signed JSON inside
+    /// it, so the same file can still be checked with vxcli verify-receipt.
+    /// </summary>
+    public static string PassportHtml(string signedJson)
+    {
+        using var doc = JsonDocument.Parse(signedJson);
+        var r = doc.RootElement.GetProperty("receipt");
+        var sig = doc.RootElement.GetProperty("signature");
+        string E(string? s) => System.Net.WebUtility.HtmlEncode(s ?? "");
+        string V(JsonElement e, string name) => e.TryGetProperty(name, out var v) ? v.ValueKind switch
+        {
+            JsonValueKind.String => v.GetString() ?? "",
+            JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => v.GetRawText(),
+            _ => "",
+        } : "";
+        string Size(string raw) => long.TryParse(raw, out var b)
+            ? b >= 1_000_000_000 ? $"{b / 1e9:0.00} GB" : b >= 1_000_000 ? $"{b / 1e6:0.0} MB" : $"{b:N0} bytes" : raw;
+        string Duration(string raw) => int.TryParse(raw, out var sec) ? (sec >= 60 ? $"{sec / 60}m {sec % 60}s" : $"{sec}s") : raw;
+        var outcome = V(r, "outcome");
+        var ok = outcome is "Completed";
+        var rows = new List<(string, string)>
+        {
+            ("File", V(r, "FileName")),
+            ("Size", Size(V(r, "Size"))),
+            ("Transport", V(r, "Transport")),
+            ("SHA-256", V(r, "Sha256")),
+            ("Check", V(r, "Verification")),
+            ("What it proves", V(r, "Proof")),
+            ("Recipe", V(r, "Recipe")),
+            ("Duration", Duration(V(r, "durationSeconds"))),
+            ("Finished", V(r, "finished").Replace('T', ' ')),
+        };
+        var sb = new StringBuilder();
+        sb.Append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
+        sb.Append("<title>File Passport · ").Append(E(V(r, "FileName"))).Append("</title><style>");
+        sb.Append("body{font:15px/1.5 'Segoe UI',system-ui,sans-serif;color:#0f172a;background:#f8fafc;margin:0;padding:32px}");
+        sb.Append(".card{max-width:760px;margin:auto;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:28px 32px}");
+        sb.Append("h1{font-size:22px;margin:0 0 4px}.state{display:inline-block;font-size:13px;padding:2px 10px;border-radius:99px;margin-bottom:18px}");
+        sb.Append(".ok{background:#dcfce7;color:#166534}.bad{background:#fee2e2;color:#991b1b}");
+        sb.Append("table{border-collapse:collapse;width:100%}td{padding:7px 0;border-top:1px solid #f1f5f9;vertical-align:top}td:first-child{color:#64748b;width:150px}");
+        sb.Append("code{font:13px ui-monospace,Consolas,monospace;word-break:break-all}h2{font-size:15px;margin:24px 0 6px}.muted{color:#64748b;font-size:13px}");
+        sb.Append("</style></head><body><div class=\"card\"><h1>File Passport</h1>");
+        sb.Append("<span class=\"state ").Append(ok ? "ok" : "bad").Append("\">").Append(E(outcome)).Append("</span><table>");
+        foreach (var (label, value) in rows.Where(x => x.Item2.Length > 0))
+            sb.Append("<tr><td>").Append(E(label)).Append("</td><td>").Append(label == "SHA-256" ? "<code>" + E(value) + "</code>" : E(value)).Append("</td></tr>");
+        sb.Append("</table>");
+        if (r.TryGetProperty("deliveries", out var deliveries) && deliveries.ValueKind == JsonValueKind.Array && deliveries.GetArrayLength() > 0)
+        {
+            sb.Append("<h2>Delivered to</h2><table>");
+            foreach (var d in deliveries.EnumerateArray())
+            {
+                var detail = $"{V(d, "Outcome")} · {V(d, "Protocol")} · check: {V(d, "Verification")}";
+                if (V(d, "Attempts") is { Length: > 0 } a && a != "1" && a != "0") detail += $" · {a} attempts";
+                sb.Append("<tr><td>").Append(E(V(d, "Destination"))).Append("</td><td>").Append(E(detail))
+                  .Append("<br><code>").Append(E(V(d, "RemotePath"))).Append("</code>");
+                if (V(d, "HostKey") is { Length: > 0 } hk) sb.Append("<br><span class=\"muted\">Server key ").Append(E(hk)).Append("</span>");
+                sb.Append("</td></tr>");
+            }
+            sb.Append("</table>");
+        }
+        sb.Append("<h2>Signature</h2><p class=\"muted\">Signed by key <code>").Append(E(V(sig, "keyId")))
+          .Append("</code>. Check this file with <code>vxcli verify-receipt</code>; compare the key ID with the sender's.</p>");
+        sb.Append("</div>").Append(EmbedStart)
+          .Append(signedJson.Replace("</", "<\\/", StringComparison.Ordinal))
+          .Append("</script></body></html>");
+        return sb.ToString();
     }
 
     /// <summary>A key file for another PC: the private key, encrypted with a password (PKCS#8, AES-256, PBKDF2-SHA256).</summary>

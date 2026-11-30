@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Download;
 using Veraxfer.Engine.Store;
+using Veraxfer.Engine.Verify;
 using Xunit;
 
 namespace Veraxfer.Tests;
@@ -127,5 +128,114 @@ public class RecipeTests
         Assert.Null(csv[1].Recipe);
         var json = ManifestParser.ParseJson("[{\"url\":\"https://example.com/a.bin\",\"recipe\":\" Images \"}]");
         Assert.Equal("Images", json[0].Recipe);
+    }
+}
+
+public class PassportTests
+{
+    [Fact]
+    public void The_readable_page_still_checks_and_escapes_what_it_shows()
+    {
+        using var key = Receipts.NewKey();
+        var record = new TransferRecord { FileName = "<script>alert(1)</script>.bin", Sha256 = new string('c', 64), State = "Completed", Proof = "Matched a SHA-256 you supplied." };
+        var html = Receipts.PassportHtml(Receipts.Sign(record, key));
+        Assert.DoesNotContain("<script>alert", html);
+        Assert.Contains("File Passport", html);
+        Assert.True(Receipts.Verify(html, Receipts.KeyId(key)).Valid);
+    }
+}
+
+public class ChecksumListTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("vxsums").FullName;
+    public void Dispose() => Directory.Delete(_dir, true);
+
+    [Fact]
+    public void Reads_both_common_formats_and_refuses_names_outside_the_folder()
+    {
+        var a = new string('a', 64);
+        var problems = new List<string>();
+        var list = ChecksumList.Parse($"{a}  one.bin\n{a} *sub/two.bin\nSHA256 (three.bin) = {a}\n{a}  ../evil\n{a}  /etc/passwd\n{a}  C:/x\n# note\n", problems);
+        Assert.Equal(new[] { "one.bin", "sub/two.bin", "three.bin" }, list.Select(e => e.Path).ToArray());
+        Assert.Equal(3, problems.Count);
+    }
+
+    [Fact]
+    public async Task A_made_list_checks_and_catches_a_changed_and_a_missing_file()
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, "sub"));
+        File.WriteAllText(Path.Combine(_dir, "a.txt"), "alpha");
+        File.WriteAllText(Path.Combine(_dir, "sub", "b.txt"), "beta");
+        File.WriteAllText(Path.Combine(_dir, "c.txt"), "gamma");
+        var listPath = Path.Combine(_dir, ChecksumList.DefaultName);
+        File.WriteAllText(listPath, await ChecksumList.MakeAsync(_dir, null, CancellationToken.None, listPath));
+        Assert.All(await ChecksumList.CheckAsync(listPath, null, CancellationToken.None), r => Assert.Equal(SumState.Match, r.State));
+
+        File.WriteAllText(Path.Combine(_dir, "a.txt"), "changed");
+        File.Delete(Path.Combine(_dir, "c.txt"));
+        var results = (await ChecksumList.CheckAsync(listPath, null, CancellationToken.None)).ToDictionary(r => r.Path, r => r.State);
+        Assert.Equal(SumState.Mismatch, results["a.txt"]);
+        Assert.Equal(SumState.Match, results["sub/b.txt"]);
+        Assert.Equal(SumState.Missing, results["c.txt"]);
+        Assert.False(results.ContainsKey(ChecksumList.DefaultName));
+    }
+}
+
+public class RecipeBundleTests
+{
+    [Fact]
+    public void Export_carries_no_secrets_and_import_never_turns_on_risky_options()
+    {
+        var here = new Settings();
+        here.Destinations.Add(new DestinationProfile { Name = "lab", Host = "10.0.0.5", Username = "adeeb", RemoteFolder = "/fw", KeyPath = @"C:\keys\id", RememberSecret = true, LinkId = "eth0" });
+        here.Recipes.Add(new Recipe { Name = "Images", RequireSha256 = true, Destinations = { "lab" } });
+        var json = RecipeBundle.Export(here, here.Recipes);
+        Assert.DoesNotContain("KeyPath", json);
+        Assert.DoesNotContain("eth0", json);
+        Assert.DoesNotContain("\"RememberSecret\": true", json);
+
+        var tampered = json.Replace("\"PlainFtpAccepted\": false", "\"PlainFtpAccepted\": true").Replace("\"AllowLegacySsh\": false", "\"AllowLegacySsh\": true");
+        var there = new Settings();
+        var notes = new List<string>();
+        var (recipes, servers) = RecipeBundle.Import(there, tampered, notes);
+        Assert.Equal((1, 1), (recipes, servers));
+        var lab = Assert.Single(there.Destinations);
+        Assert.False(lab.PlainFtpAccepted);
+        Assert.False(lab.AllowLegacySsh);
+        Assert.False(lab.RememberSecret);
+        Assert.True(there.Recipes[0].RequireSha256);
+
+        /* Importing again adds nothing and changes nothing. */
+        Assert.Equal((0, 0), RecipeBundle.Import(there, json, notes));
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("not json")]
+    public void Other_files_are_refused(string text) =>
+        Assert.Throws<InvalidDataException>(() => RecipeBundle.Import(new Settings(), text, new List<string>()));
+}
+
+public class LinkExpiryTests
+{
+    [Fact]
+    public void Reads_when_a_signed_link_runs_out()
+    {
+        var s3 = new Uri("https://bucket.s3.amazonaws.com/fw.bin?X-Amz-Date=20261130T150000Z&X-Amz-Expires=3600&X-Amz-Signature=abc");
+        Assert.Equal(new DateTimeOffset(2026, 11, 30, 16, 0, 0, TimeSpan.Zero), LinkExpiry.ExpiresAt(s3));
+        Assert.True(LinkExpiry.LooksTimeLimited(s3));
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1_800_000_000), LinkExpiry.ExpiresAt(new Uri("https://cdn.example.com/a?Expires=1800000000&Signature=x")));
+        Assert.Null(LinkExpiry.ExpiresAt(new Uri("https://example.com/a.bin")));
+    }
+
+    [Fact]
+    public void A_refusal_means_expired_only_when_it_could_be()
+    {
+        var plain = new Uri("https://example.com/a.bin");
+        var signed = new Uri("https://example.com/a.bin?token=abc");
+        Assert.False(LinkExpiry.MeansExpired(System.Net.HttpStatusCode.Forbidden, plain, hadData: false));
+        Assert.True(LinkExpiry.MeansExpired(System.Net.HttpStatusCode.Forbidden, plain, hadData: true));
+        Assert.True(LinkExpiry.MeansExpired(System.Net.HttpStatusCode.Forbidden, signed, hadData: false));
+        Assert.False(LinkExpiry.MeansExpired(System.Net.HttpStatusCode.NotFound, signed, hadData: true));
     }
 }

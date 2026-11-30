@@ -52,6 +52,9 @@ public sealed partial class SegmentedDownloader
     public string? FinalPath { get; private set; }
     public string? PartPath { get; private set; }
     public long? Length => _probe?.Length;
+
+    /// <summary>The run stopped because a time-limited link ran out; a fresh link continues it.</summary>
+    public bool LinkExpired { get; private set; }
     public bool Segmented => _probe?.CanSegment == true;
     public VerificationResult? Verification { get; private set; }
     public string? Error { get; private set; }
@@ -147,6 +150,10 @@ public sealed partial class SegmentedDownloader
 
             SetState(DownloadState.Probing);
             var probeClock = PhaseClock.Start();
+            if (LinkExpiry.ExpiresAt(_request.Url) is { } expires)
+                Tell(expires < DateTimeOffset.UtcNow
+                    ? $"This link says it expired at {expires.ToLocalTime():HH:mm}. If the server refuses it, copy a fresh one."
+                    : $"This link is time-limited: it stops working at {expires.ToLocalTime():ddd HH:mm}. If it runs out first, copy a fresh one and the download continues.");
             _probe = await RangeProbe.ProbeAsync(_clients.For(primary), _request.Url, _request, ct).ConfigureAwait(false);
             FirstByte = probeClock.Elapsed;
             Tell($"Asked the server about the file: {(_probe.Length is { } pl ? Bytes(pl) : "size not given")}, answered in {FirstByte.Value.TotalMilliseconds:0} ms.");
@@ -192,7 +199,10 @@ public sealed partial class SegmentedDownloader
         catch (Exception ex)
         {
             FlushAndCheckpoint();
-            Error = ex is HttpRequestException { StatusCode: HttpStatusCode.ProxyAuthenticationRequired }
+            LinkExpired = ex is HttpRequestException { StatusCode: { } status } && LinkExpiry.MeansExpired(status, _request.Url, BytesDone > 0);
+            Error = LinkExpired
+                    ? $"The download link has run out (server answered {(int)((HttpRequestException)ex).StatusCode!}). Copy a fresh link from the page and choose Continue with copied link: {Bytes(BytesDone)} already saved is kept."
+                : ex is HttpRequestException { StatusCode: HttpStatusCode.ProxyAuthenticationRequired }
                     ? "The proxy refused VeraXfer's sign-in (407). Check Settings › Proxy, or ask IT whether downloads need another sign-in."
                 : ex is HttpRequestException hre && hre.StatusCode is { } code
                     ? $"Server answered {(int)code} {code}"
