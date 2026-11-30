@@ -56,6 +56,23 @@ internal sealed class StoreDialog : FormDialog
         return false;
     }
 
+    /// <summary>
+    /// Empties winget's own temporary folder file by file, then removes the empty folders. No
+    /// recursive delete: links inside are removed as links, never followed.
+    /// </summary>
+    private static void CleanUp(string work)
+    {
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(work, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }))
+                File.Delete(f);
+            foreach (var d in Directory.EnumerateDirectories(work, "*", SearchOption.AllDirectories).OrderByDescending(d => d.Length))
+                Directory.Delete(d);
+            Directory.Delete(work);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
     private async Task RunAsync(string id, bool fromStore, string folder, bool withLicense)
     {
         Ok.Enabled = false;
@@ -109,7 +126,7 @@ internal sealed class StoreDialog : FormDialog
             _running?.Dispose();
             _running = null;
             if (!IsDisposed) Ok.Enabled = true;
-            try { Directory.Delete(work, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            CleanUp(work);
         }
     }
 }
