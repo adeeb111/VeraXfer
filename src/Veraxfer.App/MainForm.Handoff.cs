@@ -1,0 +1,101 @@
+using System.Drawing;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Win32;
+using Veraxfer.App.Controls;
+using Veraxfer.Delivery;
+using Veraxfer.Engine.Delivery;
+using Veraxfer.Engine.Download;
+using Veraxfer.Engine.Jobs;
+using Veraxfer.Engine.Store;
+namespace Veraxfer.App;
+
+/// <summary>Links handed over by the browser connector and by a second VeraXfer start.</summary>
+internal sealed partial class MainForm
+{
+    // ---- browser handoff pipe ----------------------------------------------------------
+
+    /// <summary>Largest hand-off accepted: a URL plus its cookies fits easily.</summary>
+    private const int MaxHandoffBytes = 64 * 1024;
+
+    /// <summary>
+    /// Accepts hand-offs from the browser connector and from a second VeraXfer start. Several
+    /// connections can wait at once, so one client that connects and never sends cannot block
+    /// the others; each gets 5 seconds and 64 KB.
+    /// </summary>
+    private async Task PipeServerAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            NamedPipeServerStream? server = null;
+            try
+            {
+                server = new NamedPipeServerStream(Program.PipeName, PipeDirection.In, Program.PipeInstances,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await server.WaitForConnectionAsync(ct);
+                var connected = server;
+                server = null;
+                _ = Task.Run(() => ServeHandoffAsync(connected, ct), ct);
+            }
+            catch (OperationCanceledException) { server?.Dispose(); return; }
+            catch (IOException)
+            {
+                /* All instances busy: wait for one to finish. */
+                server?.Dispose();
+                try { await Task.Delay(500, ct); } catch (OperationCanceledException) { return; }
+            }
+        }
+    }
+
+    private async Task ServeHandoffAsync(NamedPipeServerStream server, CancellationToken ct)
+    {
+        await using var _ = server;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var buffer = new byte[MaxHandoffBytes + 1];
+        var total = 0;
+        try
+        {
+            while (total < buffer.Length)
+            {
+                var read = await server.ReadAsync(buffer.AsMemory(total), timeout.Token);
+                if (read == 0) break;
+                total += read;
+            }
+        }
+        catch (OperationCanceledException) { return; }
+        catch (IOException) { return; }
+        /* Too big or cut off: ignored, never partly acted on. */
+        if (total > MaxHandoffBytes) return;
+        string text;
+        try { text = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(buffer, 0, total); }
+        catch (DecoderFallbackException) { return; }
+        HandleHandoff(text);
+    }
+
+    private void HandleHandoff(string text)
+    {
+        var nl = text.IndexOf('\n');
+        var kind = nl < 0 ? text.Trim() : text[..nl].Trim();
+        var body = nl < 0 ? "" : text[(nl + 1)..];
+        switch (kind)
+        {
+            case "show":
+                BeginInvoke(new Action(() => { if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); }));
+                break;
+            case "url":
+                QueueUrl(body.Trim(), null, null, null);
+                break;
+            case "json":
+                using (var doc = JsonDocument.Parse(body))
+                {
+                    var r = doc.RootElement;
+                    string? S(string n) => r.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                    QueueUrl(S("url") ?? "", S("referrer"), S("cookie"), S("userAgent"), S("filename"));
+                }
+                break;
+        }
+    }
+
+}

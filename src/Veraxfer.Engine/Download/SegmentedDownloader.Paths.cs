@@ -1,0 +1,98 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
+using Adeebo.NetCore;
+using Veraxfer.Engine.Doctor;
+using Veraxfer.Engine.Links;
+using Veraxfer.Engine.Verify;
+
+namespace Veraxfer.Engine.Download;
+
+/// <summary>File names and paths: safe names, staying inside the folder, never sharing a name with a running download.</summary>
+public sealed partial class SegmentedDownloader
+{
+    private static string NameFromUrl(Uri u)
+    {
+        var last = Uri.UnescapeDataString(u.Segments.LastOrDefault() ?? "").Trim('/');
+        return string.IsNullOrWhiteSpace(last) ? "download" : last;
+    }
+
+    private static readonly HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
+    };
+
+    /// <summary>
+    /// A name from a server or a URL made safe to create inside the chosen folder: no folders, no "." or "..",
+    /// no Windows device names (CON, NUL, COM1...), no alternate data streams (':'), no control characters,
+    /// no trailing dots or spaces. Never returns an empty name.
+    /// </summary>
+    public static string SafeName(string? name)
+    {
+        name = (name ?? "").Replace('\\', '/').Split('/').Last();
+        var invalid = new HashSet<char>(Path.GetInvalidFileNameChars()) { '<', '>', ':', '"', '|', '?', '*' };
+        name = new string(name.Select(c => c < 32 || c == 127 || invalid.Contains(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format ? '_' : c).ToArray());
+        name = name.Trim().TrimEnd('.', ' ');
+        if (name.Length > 200)
+        {
+            /* Never cut between the two halves of a surrogate pair (an emoji, say). */
+            var cut = char.IsHighSurrogate(name[159]) ? 159 : 160;
+            name = name[..cut] + Path.GetExtension(name)[..Math.Min(40, Path.GetExtension(name).Length)];
+        }
+        var stem = name.Split('.')[0].TrimEnd(' ');
+        if (ReservedNames.Contains(stem)) name = "_" + name;
+        return string.IsNullOrEmpty(name) || name.All(c => c == '.') ? "download" : name;
+    }
+
+    /// <summary>Path for <paramref name="name"/> inside <paramref name="folder"/>; throws if it would land anywhere else.</summary>
+    public static string PathInside(string folder, string name)
+    {
+        var root = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var full = Path.GetFullPath(Path.Combine(root, SafeName(name)));
+        if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || full.Length <= root.Length)
+            throw new UnauthorizedAccessException("The server sent a file name that points outside the chosen folder.");
+        if (LocalFiles.IsLink(full)) throw new UnauthorizedAccessException("A link with that name is in the folder; VeraXfer will not write through it.");
+        return full;
+    }
+
+    /// <summary>Never overwrite a finished file: append (1), (2) ... instead.</summary>
+    /// <summary>Final paths held by downloads running in this app, so two never share one .part.</summary>
+    private static readonly HashSet<string> PathsInUse = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The path, or "name (1).ext", "name (2).ext"… when it is taken: by a file, a folder, a link
+    /// (even a dangling one) or another running download. A leftover .part of the same name is
+    /// not "taken": it is resumed or replaced, never a finished file.
+    /// </summary>
+    public static string UniquePath(string path, bool reserve = false)
+    {
+        bool Taken(string p) => File.Exists(p) || Directory.Exists(p) || LocalFiles.IsLink(p) || PathsInUse.Contains(p);
+        lock (PathsInUse)
+        {
+            var chosen = path;
+            if (Taken(path))
+            {
+                var dir = Path.GetDirectoryName(path)!;
+                var stem = Path.GetFileNameWithoutExtension(path);
+                var ext = Path.GetExtension(path);
+                for (var i = 1; ; i++)
+                {
+                    chosen = Path.Combine(dir, $"{stem} ({i}){ext}");
+                    if (!Taken(chosen)) break;
+                }
+            }
+            if (reserve) PathsInUse.Add(chosen);
+            return chosen;
+        }
+    }
+
+    private static void ReleasePath(string? path)
+    {
+        if (path == null) return;
+        lock (PathsInUse) PathsInUse.Remove(path);
+    }
+}
