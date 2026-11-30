@@ -560,6 +560,7 @@ public sealed class FakeFetchTarget(long? reportedSize, long sentBytes, bool giv
     public Task CopyAsync(string from, string to, CancellationToken ct) => throw new NotSupportedException();
     public Task<bool> PublishAsync(string stagedPath, string finalPath, CancellationToken ct) => throw new NotSupportedException();
     public Task DeleteAsync(string remotePath, CancellationToken ct) => throw new NotSupportedException();
+    public Task CreateFolderAsync(string remotePath, CancellationToken ct) => throw new NotSupportedException();
     public Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct) => throw new NotSupportedException();
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

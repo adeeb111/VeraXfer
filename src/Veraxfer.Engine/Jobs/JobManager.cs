@@ -245,12 +245,13 @@ public sealed class JobManager : IDisposable
         return job;
     }
 
-    public TransferJob AddUpload(string localPath, IEnumerable<DestinationProfile> destinations, bool dryRun = false)
+    public TransferJob AddUpload(string localPath, IEnumerable<DestinationProfile> destinations, bool dryRun = false, string? remoteName = null)
     {
+        if (remoteName != null) RemotePath.CheckText(remoteName, "file name");
         var job = new TransferJob { Kind = JobKind.Upload, DryRun = dryRun };
         job.LocalPath = localPath;
         /* The same server twice would mean two uploads racing over one remote file. */
-        foreach (var d in destinations.Distinct()) job.Deliveries.Add(new DeliveryRun { Destination = d });
+        foreach (var d in destinations.Distinct()) job.Deliveries.Add(new DeliveryRun { Destination = d, RemoteName = remoteName });
         Track(job);
         return job;
     }
@@ -400,6 +401,8 @@ public sealed class JobManager : IDisposable
             RemoteServer = j.RemoteSourceProfile?.Name, RemoteSource = j.RemoteSource,
             DeliverTo = j.Deliveries.Select(d => d.Destination.Name).ToList(),
             Delivered = j.Deliveries.Where(d => d.Succeeded).Select(d => d.Destination.Name).ToList(),
+            RemoteName = j.Deliveries.Select(d => d.RemoteName).FirstOrDefault(n => n != null),
+            RemoteFolder = j.Deliveries.Select(d => d.Destination.RemoteFolder).FirstOrDefault(),
         };
         /* Downloaded but not yet delivered everywhere: comes back as delivering the finished file, never as a second download. */
         if (j.Kind == JobKind.Download && j.Downloader?.State == DownloadState.Completed && j.LocalPath is { } done && File.Exists(done))
@@ -451,6 +454,16 @@ public sealed class JobManager : IDisposable
         return count;
     }
 
+    /// <summary>The same server with another folder (the server's security choices go with it).</summary>
+    public static DestinationProfile WithFolder(DestinationProfile p, string folder) => new()
+    {
+        Name = p.Name, Protocol = p.Protocol, Host = p.Host, Port = p.Port, Username = p.Username, Auth = p.Auth,
+        KeyPath = p.KeyPath, RemoteFolder = folder, JumpHost = p.JumpHost, JumpPort = p.JumpPort, JumpUser = p.JumpUser,
+        LinkId = p.LinkId, MinimumCheck = p.MinimumCheck, KeepBackup = p.KeepBackup,
+        PlainFtpAccepted = p.PlainFtpAccepted, AllowLegacySsh = p.AllowLegacySsh,
+        AllowRemoteHashCommand = p.AllowRemoteHashCommand, RememberSecret = p.RememberSecret,
+    };
+
     private TransferJob? Restore(SavedJob s)
     {
         if (!Enum.TryParse<JobKind>(s.Kind, out var kind)) return null;
@@ -485,11 +498,16 @@ public sealed class JobManager : IDisposable
             default:
                 return null;
         }
+        /* The saved file is yours, but checked like anything that reaches a server's command line. */
+        if (s.RemoteFolder != null) RemotePath.CheckText(s.RemoteFolder, "folder");
+        if (s.RemoteName != null) RemotePath.CheckText(s.RemoteName, "file name");
         foreach (var name in s.DeliverTo.Distinct(StringComparer.OrdinalIgnoreCase))
-            if (Destination(name) is { } d)
+            if (Destination(name) is { } saved)
                 job.Deliveries.Add(new DeliveryRun
                 {
-                    Destination = d, KeepBackup = job.Request?.KeepBackup,
+                    /* Explorer uploads go to the folder that was open, not the server's default folder. */
+                    Destination = s.RemoteFolder != null && s.RemoteFolder != saved.RemoteFolder ? WithFolder(saved, s.RemoteFolder) : saved,
+                    KeepBackup = job.Request?.KeepBackup, RemoteName = s.RemoteName,
                     Step = s.Delivered.Contains(name, StringComparer.OrdinalIgnoreCase) ? DeliveryStep.Done : DeliveryStep.Waiting,
                 });
         if (kind == JobKind.Upload && job.Deliveries.Count == 0) return null;

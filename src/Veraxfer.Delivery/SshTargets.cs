@@ -405,6 +405,11 @@ public class SftpTarget : IDeliveryTarget
         if (Session.Sftp.Exists(remotePath)) Session.Sftp.DeleteFile(remotePath);
     }, ct);
 
+    public Task CreateFolderAsync(string remotePath, CancellationToken ct) => Io(() =>
+    {
+        if (!Session.Sftp.Exists(remotePath)) Session.Sftp.CreateDirectory(remotePath);
+    }, ct);
+
     public Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct) => Io<IReadOnlyList<RemoteEntry>>(() =>
         Session.Sftp.ListDirectory(folder)
             .Where(f => f.Name is not "." and not "..")

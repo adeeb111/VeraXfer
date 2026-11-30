@@ -39,6 +39,9 @@ public sealed class SavedJob
     /* Deliveries: by server name; those already done are not repeated. */
     public List<string> DeliverTo { get; set; } = new();
     public List<string> Delivered { get; set; } = new();
+    /// <summary>Name and folder on the server for Explorer uploads ("keep both", a subfolder).</summary>
+    public string? RemoteName { get; set; }
+    public string? RemoteFolder { get; set; }
 }
 
 public static class QueueStore

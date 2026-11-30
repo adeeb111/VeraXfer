@@ -231,6 +231,9 @@ public interface IDeliveryTarget : IAsyncDisposable
 
     Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct);
 
+    /// <summary>Creates one folder (its parent must exist); does nothing if it is already there.</summary>
+    Task CreateFolderAsync(string remotePath, CancellationToken ct);
+
     /// <summary>
     /// Copies a remote file to localPath. With resumeFrom &gt; 0 the local file is kept and the rest is
     /// appended, starting at that byte. Progress reports the total bytes in the local file.
@@ -289,6 +292,8 @@ public static class RemotePath
 public sealed class DeliveryRun
 {
     public required DestinationProfile Destination { get; init; }
+    /// <summary>Name on the server when it differs from the local one ("keep both"); a single name, checked like any other.</summary>
+    public string? RemoteName { get; init; }
     /// <summary>From a recipe; null = the server's own Keep backup setting.</summary>
     public bool? KeepBackup { get; init; }
     public DeliveryStep Step { get; set; } = DeliveryStep.Waiting;
@@ -333,7 +338,7 @@ public sealed class DeliveryCoordinator
         bool dryRun)
     {
         var size = new FileInfo(localPath).Length;
-        var name = Path.GetFileName(localPath);
+        var name = run.RemoteName ?? Path.GetFileName(localPath);
         /* VeraXfer's own unfinished downloads (a .part with its resume checkpoint beside it) are
            never delivered; a genuine file that happens to end in .part is. */
         if (name.EndsWith(".part", StringComparison.OrdinalIgnoreCase) && File.Exists(localPath + ".vxstate"))
