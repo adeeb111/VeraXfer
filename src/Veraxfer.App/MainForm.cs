@@ -549,7 +549,9 @@ internal sealed class MainForm : Form
         if (_tick % 5 == 0)
         {
             var total = jobs.Where(j => j.Downloader?.State == DownloadState.Downloading).Sum(j => j.Downloader!.Speed.Current);
-            _totals.Text = anyActive ? $"{Units.Speed(total).Trim()}  ({(Units.Bits ? Units.MBps(total) : Units.Mbps(total))})" : "";
+            var sending = jobs.Any(j => j.State == JobState.Delivering);
+            _totals.Text = total > 0 ? $"{Units.Speed(total).Trim()}  ({(Units.Bits ? Units.MBps(total) : Units.Mbps(total))})"
+                         : sending ? "Sending…" : anyActive ? "Starting…" : "";
             LayoutHeader();
             UpdateTaskbar();
         }
@@ -558,18 +560,26 @@ internal sealed class MainForm : Form
 
     private void UpdateTaskbar()
     {
-        var active = _manager.Jobs.Where(j => j.State == JobState.Running && j.Downloader?.Length is > 0).ToList();
-        if (active.Count == 0) { TaskbarProgress.Set(Handle, null); return; }
-        var done = active.Sum(j => j.Downloader!.BytesDone);
-        var total = active.Sum(j => j.Downloader!.Length!.Value);
+        /* Downloads and deliveries both count, so the bar stays while anything is moving. */
+        var parts = _manager.Jobs.Select(j =>
+            j.State == JobState.Running && j.Downloader?.Length is > 0 ? (done: j.Downloader.BytesDone, total: j.Downloader.Length.Value)
+            : j.State == JobState.Delivering && j.TotalBytes is > 0 && j.Deliveries.Count > 0
+                ? (done: j.Deliveries.Min(r => r.Succeeded ? j.TotalBytes.Value : r.BytesSent), total: j.TotalBytes.Value)
+                : (done: 0L, total: 0L)).Where(p => p.total > 0).ToList();
+        if (parts.Count == 0) { TaskbarProgress.Set(Handle, null); return; }
+        var done = parts.Sum(p => p.done);
+        var total = parts.Sum(p => p.total);
         TaskbarProgress.Set(Handle, total > 0 ? (double)done / total : null);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         var busy = _manager.Jobs.Count(j => j.State is JobState.Delivering);
-        if (busy > 0 && MessageBox.Show(this,
-                $"{busy} delivery is still running. Closing stops it; the destination keeps its current file. Close anyway?",
+        var downloading = _manager.Jobs.Count(j => j.State is JobState.Running);
+        if ((busy > 0 || downloading > 0) && MessageBox.Show(this,
+                (busy > 0 ? $"{busy} delivery still running: closing stops it (the destination keeps its current file).\n" : "") +
+                (downloading > 0 ? $"{downloading} download{(downloading == 1 ? "" : "s")} running: paused, Resume continues next time.\n" : "") +
+                "\nClose anyway?",
                 "VeraXfer", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
         {
             e.Cancel = true;

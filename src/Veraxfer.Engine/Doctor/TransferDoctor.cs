@@ -55,14 +55,17 @@ public static class TransferDoctor
 
         // A link that added nothing measurable was dropped by the ramp.
         if (droppedLinks > 0)
-            return new Verdict(droppedLinks == 1 ? "Second link added nothing — dropped" : $"{droppedLinks} links added nothing — dropped", Confidence.Tested);
+            return new Verdict(droppedLinks == 1 ? "An extra link added nothing — dropped" : $"{droppedLinks} extra links added nothing — dropped", Confidence.Tested);
 
         if (ramp.Count < 3) return null;
-        var first = ramp[0];
-        var last = ramp[^1];
+        /* Start and end are each a short average, not one sample: a start-up blip or one slow
+           moment does not decide the verdict. */
+        var window = Math.Max(1, Math.Min(5, ramp.Count / 3));
+        var first = Typical(ramp.Take(window).ToList(), atStart: true);
+        var last = Typical(ramp.Skip(ramp.Count - window).ToList(), atStart: false);
 
-        if (retransmitRatio > 0.02 && last.Connections > first.Connections)
-            return new Verdict("Loss on the path — fewer connections", Confidence.Suspected);
+        if (retransmitRatio > 0.02)
+            return new Verdict(last.Connections > first.Connections ? "Loss on the path — fewer connections may help" : "Loss on the path", Confidence.Suspected);
 
         if (linkCapacityBps is { } cap && cap > 0 && last.BytesPerSecond > cap * 0.85)
             return new Verdict("Your link appears full — a link with its own uplink would help", Confidence.Inferred);
@@ -76,10 +79,19 @@ public static class TransferDoctor
         return null; /* healthy: the Doctor stays quiet */
     }
 
+    /// <summary>Average speed of a window, with the connections of its outer end (the start, or the end).</summary>
+    private static RampSample Typical(IReadOnlyList<RampSample> samples, bool atStart)
+    {
+        var edge = atStart ? samples[0] : samples[^1];
+        return new RampSample(edge.At, edge.Connections, edge.Links, samples.Average(s => s.BytesPerSecond));
+    }
+
     /// <summary>"About 2.4× faster than one connection (estimated)" for History only.</summary>
     public static string? TimeSavedEstimate(IReadOnlyList<RampSample> ramp, double averageBps)
     {
-        var single = ramp.FirstOrDefault(s => s.Connections == 1)?.BytesPerSecond;
+        /* The best one-connection speed seen, not the first sample (taken while it was still
+           speeding up), so the claim is not inflated. */
+        var single = ramp.Where(s => s.Connections == 1).Select(s => (double?)s.BytesPerSecond).Max();
         if (single is not > 0 || averageBps <= single) return null;
         return $"About {averageBps / single.Value:0.0}× faster than one connection (estimated)";
     }
