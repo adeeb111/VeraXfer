@@ -222,6 +222,10 @@ public sealed class JobManager : IDisposable
 
     public TransferJob AddDownload(DownloadRequest request)
     {
+        /* A cloud share link becomes the file's own address. The browser's cookies were for the share page,
+           a different site, so they don't go along. */
+        if (CloudLinks.ToDirect(request.Url) is { } direct)
+            request = request with { Url = direct.Direct, CookieHeader = null, Authorization = null, Referrer = null };
         /* A sign-in you chose to remember (or Windows sign-in you allowed) for this site goes with it. */
         if (request.SignIn == null)
         {

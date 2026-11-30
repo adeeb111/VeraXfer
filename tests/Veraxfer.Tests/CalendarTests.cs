@@ -70,3 +70,28 @@ public class CertificateCalendarTests : IDisposable
     [InlineData("https://portal.example.com:9443/x", "portal.example.com", 9443)]
     public void Sites_are_read(string text, string host, int port) => Assert.Equal((host, port), CertificateCalendar.SplitSite(text));
 }
+
+public class CloudLinkTests
+{
+    [Theory]
+    [InlineData("https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view?usp=sharing", "https://drive.usercontent.google.com/download?id=1AbCdEfGhIjKlMnOp&export=download&confirm=t")]
+    [InlineData("https://drive.google.com/open?id=1AbCdEfGhIjKlMnOp", "https://drive.usercontent.google.com/download?id=1AbCdEfGhIjKlMnOp&export=download&confirm=t")]
+    [InlineData("https://www.dropbox.com/scl/fi/abc123/fw.bin?rlkey=xyz&dl=0", "https://www.dropbox.com/scl/fi/abc123/fw.bin?rlkey=xyz&dl=1")]
+    [InlineData("https://contoso.sharepoint.com/:u:/g/personal/a_contoso_com/EabcDEF?e=Xyz1", "https://contoso.sharepoint.com/:u:/g/personal/a_contoso_com/EabcDEF?e=Xyz1&download=1")]
+    public void Share_links_become_file_addresses(string link, string expected) =>
+        Assert.Equal(expected, Veraxfer.Engine.Download.CloudLinks.ToDirect(new Uri(link))!.Value.Direct.AbsoluteUri);
+
+    [Fact]
+    public void OneDrive_uses_its_shares_address()
+    {
+        var d = Veraxfer.Engine.Download.CloudLinks.ToDirect(new Uri("https://1drv.ms/u/s!AbCdEf"))!.Value;
+        Assert.StartsWith("https://api.onedrive.com/v1.0/shares/u!", d.Direct.AbsoluteUri);
+        Assert.EndsWith("/root/content", d.Direct.AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData("https://docs.google.com/document/d/1AbCdEfGhIjKlMnOp/edit")]
+    [InlineData("http://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view")]
+    [InlineData("https://example.com/file.bin")]
+    public void Other_links_are_left_alone(string link) => Assert.Null(Veraxfer.Engine.Download.CloudLinks.ToDirect(new Uri(link)));
+}
