@@ -75,6 +75,8 @@ internal sealed partial class MainForm : Form
         _manager.HostKeys.ApproveNewHost = ApproveHost;
         _manager.TargetFactory = DeliveryTargets.Factory(_manager.Secrets, _manager.HostKeys, _manager.UploadLimiter, _manager.Limiter);
         _manager.ReadSignature = CodeSignature.Read;
+        /* Unfinished transfers are saved as they change and come back next time (restored once the window exists). */
+        _manager.KeepQueue = true;
 
         _network = new NetworkView(_manager);
         _explorer = new ExplorerView(_manager);
@@ -102,6 +104,7 @@ internal sealed partial class MainForm : Form
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         Load += (_, _) =>
         {
+            _manager.RestoreQueue();
             _ = Task.Run(() => PipeServerAsync(_pipeCts.Token));
             _clipboard = new ClipboardWatcher();
             _clipboard.Changed += (_, _) => OnClipboard();

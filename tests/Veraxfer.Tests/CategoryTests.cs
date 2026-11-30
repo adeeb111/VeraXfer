@@ -169,3 +169,37 @@ public class OnlineCheckTests
         Assert.False(Veraxfer.Engine.Verify.CheckSite.Valid("file:///c:/x?{sha256}"));
     }
 }
+
+public class QueueRestoreTests : IDisposable
+{
+    private readonly string _data = Directory.CreateTempSubdirectory("vxqueue").FullName;
+    public QueueRestoreTests() => Veraxfer.Engine.Store.QueueStore.PathOverride = Path.Combine(_data, "queue.json");
+    public void Dispose()
+    {
+        Veraxfer.Engine.Store.QueueStore.PathOverride = null;
+        try { Directory.Delete(_data, true); } catch (IOException) { }
+    }
+
+    [Fact]
+    public void The_list_comes_back_without_cookies_or_sign_ins()
+    {
+        var settings = new Veraxfer.Engine.Store.Settings();
+        using (var first = new Veraxfer.Engine.Jobs.JobManager(settings) { KeepQueue = true })
+        {
+            settings.MaxConcurrentJobs = 1;
+            var plain = first.AddDownload(new DownloadRequest { Url = new Uri("http://127.0.0.1:9/a.bin"), OutputFolder = _data, FileName = "a.bin", ExpectedSha256 = new string('a', 64) });
+            first.Pause(plain);
+            first.AddDownload(new DownloadRequest { Url = new Uri("http://127.0.0.1:9/b.bin?token=x"), OutputFolder = _data, CookieHeader = "session=secret" });
+            first.SaveQueue();
+        }
+        var text = File.ReadAllText(Veraxfer.Engine.Store.QueueStore.PathName);
+        Assert.DoesNotContain("session=secret", text);
+
+        using var second = new Veraxfer.Engine.Jobs.JobManager(new Veraxfer.Engine.Store.Settings()) { KeepQueue = true };
+        Assert.Equal(2, second.RestoreQueue());
+        var withSession = second.Jobs.Single(j => j.Request!.Url.Query.Contains("token"));
+        Assert.Equal(Veraxfer.Engine.Jobs.JobState.Paused, withSession.State);
+        Assert.Null(withSession.Request!.CookieHeader);
+        Assert.Equal(new string('a', 64), second.Jobs.Single(j => j.Request!.FileName == "a.bin").Request!.ExpectedSha256);
+    }
+}

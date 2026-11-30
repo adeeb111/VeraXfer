@@ -1,0 +1,54 @@
+namespace Veraxfer.Engine.Store;
+
+/// <summary>
+/// One unfinished transfer as saved between runs, so the list survives closing VeraXfer or a restart.
+/// Never holds cookies, sign-in headers or passwords: a download that needed them comes back
+/// paused, and the browser (or you) sends them again.
+/// </summary>
+public sealed class SavedJob
+{
+    public Guid Id { get; set; }
+    public string Kind { get; set; } = "";
+    public string State { get; set; } = "";
+    public DateTime Added { get; set; }
+
+    /* Downloads */
+    public string? Url { get; set; }
+    public string? OutputFolder { get; set; }
+    public string? FileName { get; set; }
+    public string? ExpectedSha256 { get; set; }
+    public string? ExpectedSha256Source { get; set; }
+    public bool AutoFindHash { get; set; }
+    public List<string>? PinnedLinks { get; set; }
+    public int MaxConnectionsPerLink { get; set; } = 8;
+    public bool RequireSha256 { get; set; }
+    public bool? KeepBackup { get; set; }
+    public string? Recipe { get; set; }
+    public List<string>? Mirrors { get; set; }
+    public bool WaitForSchedule { get; set; }
+    public string? Referrer { get; set; }
+    public string? UserAgent { get; set; }
+    /// <summary>It had cookies or a sign-in that were deliberately not saved.</summary>
+    public bool NeededSession { get; set; }
+
+    /* Uploads and fetches from a server */
+    public string? LocalPath { get; set; }
+    public string? RemoteServer { get; set; }
+    public string? RemoteSource { get; set; }
+
+    /* Deliveries: by server name; those already done are not repeated. */
+    public List<string> DeliverTo { get; set; } = new();
+    public List<string> Delivered { get; set; } = new();
+}
+
+public static class QueueStore
+{
+    /// <summary>Tests point this at their own folder (the data folder is shared by the whole test run).</summary>
+    internal static string? PathOverride { get; set; }
+
+    public static string PathName => PathOverride ?? Path.Combine(AppPaths.Root, "queue.json");
+
+    public static List<SavedJob> Load() => JsonFile.LoadOr(PathName, () => new List<SavedJob>());
+
+    public static void Save(List<SavedJob> jobs) => JsonFile.Save(PathName, jobs);
+}
