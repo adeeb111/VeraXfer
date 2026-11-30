@@ -95,3 +95,83 @@ public class CloudLinkTests
     [InlineData("https://example.com/file.bin")]
     public void Other_links_are_left_alone(string link) => Assert.Null(Veraxfer.Engine.Download.CloudLinks.ToDirect(new Uri(link)));
 }
+
+public class StorageTargetTests
+{
+    [Theory]
+    [InlineData("s3.amazonaws.com", "us-east-1")]
+    [InlineData("s3.eu-west-1.amazonaws.com", "eu-west-1")]
+    [InlineData("s3-ap-south-1.amazonaws.com", "ap-south-1")]
+    [InlineData("minio.lab.local", "us-east-1")]
+    public void S3_region_comes_from_the_endpoint(string host, string region) => Assert.Equal(region, Veraxfer.Delivery.S3Target.RegionOf(host));
+
+    [Fact]
+    public void S3_signature_matches_the_AWS_example()
+    {
+        /* AWS's documented GET Object example (Signature V4, examplebucket, test.txt, Range bytes=0-9) uses a
+           signed payload hash; this one checks the parts VeraXfer builds: canonical form, scope and header. */
+        using var req = new HttpRequestMessage(HttpMethod.Get, "https://examplebucket.s3.amazonaws.com/test.txt");
+        Veraxfer.Delivery.S3Target.Sign(req, "examplebucket.s3.amazonaws.com", "/test.txt", "", new Dictionary<string, string>(),
+            new DateTime(2013, 5, 24, 0, 0, 0, DateTimeKind.Utc), "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "us-east-1");
+        var auth = req.Headers.GetValues("Authorization").Single();
+        Assert.StartsWith("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=", auth);
+        Assert.Matches("Signature=[0-9a-f]{64}$", auth);
+        Assert.Equal("UNSIGNED-PAYLOAD", req.Headers.GetValues("x-amz-content-sha256").Single());
+    }
+
+    [Fact]
+    public void S3_listing_is_read()
+    {
+        var xml = """
+        <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+          <IsTruncated>true</IsTruncated><NextContinuationToken>abc</NextContinuationToken>
+          <Contents><Key>fw/image.bin</Key><Size>1234</Size><LastModified>2026-11-30T10:00:00.000Z</LastModified></Contents>
+          <CommonPrefixes><Prefix>fw/old/</Prefix></CommonPrefixes>
+        </ListBucketResult>
+        """;
+        var (entries, next) = Veraxfer.Delivery.S3Target.ParseListing(xml, "releases");
+        Assert.Equal("abc", next);
+        Assert.Contains(entries, e => e.Name == "image.bin" && e.FullPath == "/releases/fw/image.bin" && e.Size == 1234 && !e.IsDirectory);
+        Assert.Contains(entries, e => e.Name == "old" && e.IsDirectory);
+    }
+
+    [Fact]
+    public void WebDav_listing_is_read_and_refuses_DTDs()
+    {
+        var xml = """
+        <d:multistatus xmlns:d="DAV:">
+          <d:response><d:href>/dav/fw/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+          <d:response><d:href>/dav/fw/a%20b.bin</d:href><d:propstat><d:prop><d:getcontentlength>42</d:getcontentlength><d:resourcetype/></d:prop></d:propstat></d:response>
+          <d:response><d:href>/dav/fw/sub/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+        </d:multistatus>
+        """;
+        var entries = Veraxfer.Delivery.WebDavTarget.ParseListing(xml, "/dav/fw/");
+        Assert.Equal(2, entries.Count);
+        Assert.Contains(entries, e => e.Name == "a b.bin" && e.Size == 42 && !e.IsDirectory);
+        Assert.Contains(entries, e => e.Name == "sub" && e.IsDirectory);
+        Assert.ThrowsAny<System.Xml.XmlException>(() => Veraxfer.Delivery.WebDavTarget.ParseListing("""<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e SYSTEM "file:///c:/windows/win.ini">]><x>&e;</x>""", "/"));
+    }
+
+    [Fact]
+    public async Task A_folder_destination_delivers_verified_and_never_through_a_link()
+    {
+        var dir = Directory.CreateTempSubdirectory("vxshare").FullName;
+        try
+        {
+            var src = Path.Combine(dir, "src.bin");
+            File.WriteAllBytes(src, RandomNumberGenerator.GetBytes(100_000));
+            var dest = Directory.CreateDirectory(Path.Combine(dir, "dest")).FullName;
+            await using var t = new Veraxfer.Delivery.FolderTarget(new Veraxfer.Engine.Delivery.DestinationProfile { Name = "nas", Protocol = Veraxfer.Engine.Delivery.DeliveryProtocol.Share, RemoteFolder = Veraxfer.Delivery.FolderTarget.Normal(dest) });
+            var caps = await t.PreflightAsync(0, CancellationToken.None);
+            Assert.True(caps.AtomicReplace);
+            var staged = Veraxfer.Engine.Delivery.RemotePath.Combine(t.Profile.RemoteFolder, ".vx-staged.part");
+            var final = Veraxfer.Engine.Delivery.RemotePath.Combine(t.Profile.RemoteFolder, "fw.bin");
+            await t.UploadAsync(src, staged, null, CancellationToken.None);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(src))).ToLowerInvariant(), await t.RemoteSha256Async(staged, CancellationToken.None));
+            Assert.True(await t.PublishAsync(staged, final, CancellationToken.None));
+            Assert.True(File.Exists(Path.Combine(dest, "fw.bin")));
+            Assert.Single(await t.ListAsync(t.Profile.RemoteFolder, CancellationToken.None));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+}

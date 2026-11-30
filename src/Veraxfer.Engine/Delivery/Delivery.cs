@@ -4,11 +4,12 @@ using Veraxfer.Engine.Verify;
 
 namespace Veraxfer.Engine.Delivery;
 
-public enum DeliveryProtocol { Sftp, Scp, Ftp, Ftps }
+/// <summary>Share = a Windows network share or folder; WebDav over https; S3 = Amazon S3 or a compatible store (MinIO, Wasabi…).</summary>
+public enum DeliveryProtocol { Sftp, Scp, Ftp, Ftps, Share, WebDav, S3 }
 /// <summary>Agent: keys stay in the Windows OpenSSH agent (or Pageant); VeraXfer never reads them.</summary>
 public enum AuthMethod { Password, PrivateKey, Agent }
 public enum DeliveryStep { Waiting, Preflight, SkipIfPresent, Stage, VerifyRemote, Backup, Publish, Done, Failed }
-public enum RemoteHashMethod { None, SshExecSha256, FtpHashCommand, ReadBackCompare }
+public enum RemoteHashMethod { None, SshExecSha256, FtpHashCommand, ReadBackCompare, StoredChecksum }
 public enum RemoteCheckLevel { NotChecked = 0, SizeOnly = 1, Verified = 2 }
 
 /// <summary>A saved server. Passwords and key passphrases live in the secret store, never here.</summary>
