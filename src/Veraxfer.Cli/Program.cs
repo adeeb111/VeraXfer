@@ -17,9 +17,13 @@ var commands = new Dictionary<string, (string[] Values, string[] Flags, string H
         "vxcli links [--allow-metered <id>]...\n  List network links, one per line: id, name, kind, IPv4, IPv6, allowed (tab-separated, with a header)."),
     ["compare"] = (new[] { "--allow-metered", "--link" }, new[] { "--quiet" },
         "vxcli compare <url> [--link <id>]... [--allow-metered <id>]...\n  Fetch the same URL over each allowed link (or only the --link ones) for 5 s each, one after another."),
-    ["get"] = (new[] { "--out", "--sha256", "--link", "--allow-metered", "--limit" }, new[] { "--quiet", "--bits" },
-        "vxcli get <url> [--out <folder>] [--sha256 <hash>] [--link <id>]... [--allow-metered <id>]... [--limit <Mbps>] [--quiet] [--bits]\n" +
-        "  Download one file. --limit leaves the rest of the line free (e.g. 1.5 = 1.5 Mbps). --bits shows Mbps instead of MB/s."),
+    ["get"] = (new[] { "--out", "--sha256", "--link", "--allow-metered", "--limit", "--recipe" }, new[] { "--quiet", "--bits" },
+        "vxcli get <url> [--out <folder>] [--sha256 <hash>] [--recipe <name>] [--link <id>]... [--allow-metered <id>]... [--limit <Mbps>] [--quiet] [--bits]\n" +
+        "  Download one file. --limit leaves the rest of the line free (e.g. 1.5 = 1.5 Mbps). --bits shows Mbps instead of MB/s.\n" +
+        "  --recipe uses a recipe's folder and SHA-256 rule (delivery to servers happens in the app)."),
+    ["verify-receipt"] = (new[] { "--key" }, new[] { "--quiet" },
+        "vxcli verify-receipt <receipt.json> [--key <public key or key ID>]\n" +
+        "  Check a signed receipt. Exit 0 if the signature is good (and from --key, when given), 1 if not."),
 };
 
 void PrintHelp()
@@ -67,6 +71,30 @@ string Speed(double bytesPerSecond) => bits
     ? (bytesPerSecond * 8 / 1_000_000).ToString("0.00", CultureInfo.InvariantCulture) + " Mbps"
     : (bytesPerSecond / 1_000_000).ToString("0.00", CultureInfo.InvariantCulture) + " MB/s";
 string Size(long b) => b >= 1_000_000_000 ? $"{b / 1e9:0.00} GB" : b >= 1_000_000 ? $"{b / 1e6:0.0} MB" : b >= 1000 ? $"{b / 1e3:0} KB" : $"{b} B";
+
+if (command == "verify-receipt")
+{
+    /* Needs no settings or network: only the file and, optionally, the key it should be signed with. */
+    if (positional.Count != 1) return Fail("verify-receipt needs one receipt file.");
+    string text;
+    try
+    {
+        if (new FileInfo(positional[0]).Length > Veraxfer.Engine.Store.Receipts.MaxBytes) { Console.WriteLine("Not valid: this file is too large to be a receipt."); return Failed; }
+        text = File.ReadAllText(positional[0]);
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+    {
+        return Fail($"Cannot read {positional[0]}: {ex.Message}");
+    }
+    var check = Veraxfer.Engine.Store.Receipts.Verify(text, Last("--key"));
+    Console.WriteLine((check.Valid ? "Valid: " : "Not valid: ") + check.Message);
+    if (!quiet)
+    {
+        if (check.FileName != null) Console.WriteLine($"File: {check.FileName}");
+        if (check.Sha256 != null) Console.WriteLine($"SHA-256: {check.Sha256}");
+    }
+    return check.Valid ? Ok : Failed;
+}
 
 /* The same saved settings as the app: allowed metered links, default folder, speed limit. */
 using var manager = new JobManager();
@@ -127,7 +155,10 @@ if (command == "compare")
 
 /* get */
 if (ParseUrl() is not { } target) return Usage;
-var folder = Last("--out") ?? manager.Settings.DefaultFolder;
+var recipe = Last("--recipe") is { } recipeName ? manager.FindRecipe(recipeName) : null;
+if (Last("--recipe") != null && recipe == null)
+    return Fail($"No recipe named {Last("--recipe")}. Recipes: {(manager.Settings.Recipes.Count == 0 ? "none yet" : string.Join(", ", manager.Settings.Recipes.Select(r => r.Name)))}.");
+var folder = Last("--out") ?? (string.IsNullOrWhiteSpace(recipe?.Folder) ? manager.Settings.DefaultFolder : recipe!.Folder!);
 try { Directory.CreateDirectory(folder); }
 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return Fail($"Cannot use the folder {folder}: {ex.Message}"); }
 
@@ -146,14 +177,22 @@ if (Last("--limit") is { } lim)
     manager.Limiter.LimitMbps = mbps;
 }
 
-var job = manager.AddDownload(new DownloadRequest
+var request = new DownloadRequest
 {
     Url = target,
     OutputFolder = folder,
     ExpectedSha256 = expected,
     PinnedLinks = All("--link"),
     AutoFindHash = manager.Settings.AutoFindHashes,
-});
+};
+if (recipe != null)
+{
+    /* The folder was settled above (--out wins); vxcli does not deliver, so only the hash rule applies. */
+    request = request with { RequireSha256 = recipe.RequireSha256, Recipe = recipe.Name };
+    if (recipe.Destinations.Count > 0 && !quiet)
+        Console.Error.WriteLine($"vxcli: the recipe's servers ({string.Join(", ", recipe.Destinations)}) are not delivered to from the command line; use the app.");
+}
+var job = manager.AddDownload(request);
 stop.Token.Register(job.Pause);
 
 var started = DateTime.Now;

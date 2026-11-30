@@ -258,7 +258,10 @@ internal sealed class DestinationsView : Panel
             Reload();
         };
         test.Click += async (_, _) => await DryRun();
-        buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget });
+        var recipes = Ui.Button("Recipes", width: 110, icon: Glyph.List);
+        new ToolTip().SetToolTip(recipes, "Saved ways to handle a download: folder, SHA-256 rule, servers, backup.");
+        recipes.Click += (_, _) => { using var dlg = new RecipesDialog(_manager); dlg.ShowDialog(this); };
+        buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget, recipes });
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         top.Controls.Add(Ui.Note("Servers VeraXfer can deliver to and browse. Passwords are asked for when needed and kept only for the session, unless you tick Remember (then encrypted for your Windows account). Host keys are checked strictly: a changed key stops the connection."));
@@ -527,7 +530,8 @@ internal sealed class HistoryView : Panel
         BackColor = Theme.Background;
         var buttons = Ui.Row();
         buttons.Dock = DockStyle.Top;
-        var receipt = Ui.Button("Export receipt", width: 130);
+        var receipt = Ui.Button("Signed receipt", width: 140, icon: Glyph.Shield);
+        new ToolTip().SetToolTip(receipt, "Save a receipt signed with this PC's key. Anyone can check it with vxcli verify-receipt.");
         var copy = Ui.Button("Copy SHA-256", width: 120);
         var open = Ui.Button("Show file", width: 100);
         receipt.Click += (_, _) => ExportReceipt();
@@ -578,6 +582,15 @@ internal sealed class HistoryView : Panel
     {
         if (Selected() is not { } r) return;
         using var dlg = new SaveFileDialog { FileName = $"{r.FileName}.receipt.json", Filter = "Receipt (*.json)|*.json" };
-        if (dlg.ShowDialog(this) == DialogResult.OK) File.WriteAllText(dlg.FileName, HistoryStore.Receipt(r));
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            /* Signed with this PC's key, so anyone can check nothing in it was changed. */
+            File.WriteAllText(dlg.FileName, Receipts.Sign(r, SigningKey.Get()));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            MessageBox.Show(this, $"Could not save the receipt: {ex.Message}", "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 }

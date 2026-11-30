@@ -23,6 +23,7 @@ public static class AppPaths
     public static string History => Path.Combine(Root, "history.json");
     public static string KnownHosts => Path.Combine(Root, "known_hosts.json");
     public static string Secrets => Path.Combine(Root, "secrets.bin");
+    public static string SigningKey => Path.Combine(Root, "signing.key");
     public static string CrashLog => Path.Combine(Root, "crash.log");
 
     public static string DefaultDownloads =>
@@ -146,9 +147,39 @@ public sealed class Settings
     public int MaxConcurrentJobs { get; set; } = 3;
     public string DefaultFolder { get; set; } = AppPaths.DefaultDownloads;
     public List<DestinationProfile> Destinations { get; set; } = new();
+    public List<Recipe> Recipes { get; set; } = new();
+    /// <summary>Recipe for downloads sent from the browser; null = none.</summary>
+    public string? BrowserRecipe { get; set; }
 
     public static Settings Load() => JsonFile.LoadOr(AppPaths.Settings, () => new Settings());
     public void Save() => JsonFile.Save(AppPaths.Settings, this);
+}
+
+/// <summary>
+/// A named way of handling a download: where it is saved, whether it must match a SHA-256 before
+/// it goes anywhere, which servers it is delivered to, and whether replaced files are backed up.
+/// </summary>
+public sealed class Recipe
+{
+    public string Name { get; set; } = "";
+    /// <summary>Save folder; null = the folder chosen when adding (or the default).</summary>
+    public string? Folder { get; set; }
+    public bool RequireSha256 { get; set; }
+    public List<string> Destinations { get; set; } = new();
+    /// <summary>null = each server's own setting.</summary>
+    public bool? KeepBackup { get; set; }
+
+    /// <summary>The request with this recipe applied. Destinations add to any already chosen; a hash requirement is never removed.</summary>
+    public Download.DownloadRequest ApplyTo(Download.DownloadRequest r) => r with
+    {
+        OutputFolder = string.IsNullOrWhiteSpace(Folder) ? r.OutputFolder : Folder!,
+        DeliverTo = (r.DeliverTo ?? Array.Empty<string>()).Concat(Destinations).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+        RequireSha256 = r.RequireSha256 || RequireSha256,
+        KeepBackup = KeepBackup ?? r.KeepBackup,
+        Recipe = Name,
+    };
+
+    public override string ToString() => Name;
 }
 
 public sealed class DeliveryRecord
@@ -183,6 +214,7 @@ public sealed class TransferRecord
     public List<string> LinksUsed { get; set; } = new();
     public List<DeliveryRecord> Deliveries { get; set; } = new();
     public string? Error { get; set; }
+    public string? Recipe { get; set; }
 
     /// <summary>
     /// A URL safe to write to disk: no user name or password (user:password@host),
@@ -248,6 +280,7 @@ public sealed class HistoryStore
         r.Sha256,
         r.Verification,
         r.HashSource,
+        r.Recipe,
         started = r.Started,
         finished = r.Finished,
         deliveries = r.Deliveries,
