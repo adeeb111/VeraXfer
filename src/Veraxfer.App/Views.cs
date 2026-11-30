@@ -259,18 +259,39 @@ internal sealed class DestinationsView : Panel
         Reload();
     }
 
+    private bool _dryRunning;
+
     private async Task DryRun()
     {
-        if (Selected() is not { } p || _manager.TargetFactory == null) return;
+        if (_dryRunning || Selected() is not { } p || _manager.TargetFactory == null) return;
+        _dryRunning = true;
         _status.Text = $"Checking {p.Name}…";
-        var probe = Path.Combine(Path.GetTempPath(), "VeraXfer dry run.txt");
-        File.WriteAllText(probe, "VeraXfer dry run");
-        var job = _manager.AddUpload(probe, new[] { p }, dryRun: true);
-        while (job.State is JobState.Queued or JobState.Running or JobState.Delivering) await Task.Delay(250);
-        var run = job.Deliveries[0];
-        _status.Text = run.Succeeded ? $"{p.Name}: {run.Message}" : $"{p.Name}: {run.Message}";
-        _status.ForeColor = run.Succeeded ? Theme.Muted : Theme.Failure;
-        _manager.Remove(job);
+        _status.ForeColor = Theme.Muted;
+        /* A fresh, uniquely named file (created atomically, so nothing can be planted in its
+           place), deleted afterwards. The dry run never uploads it. */
+        var probe = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(probe, "VeraXfer dry run");
+            var job = _manager.AddUpload(probe, new[] { p }, dryRun: true);
+            var deadline = DateTime.UtcNow.AddMinutes(3);
+            while (job.State is JobState.Queued or JobState.Running or JobState.Delivering && DateTime.UtcNow < deadline)
+                await Task.Delay(250);
+            var run = job.Deliveries.FirstOrDefault();
+            var finished = job.State is not (JobState.Queued or JobState.Running or JobState.Delivering);
+            var ok = finished && run is { Succeeded: true };
+            var detail = !finished ? "no answer within 3 minutes."
+                       : !string.IsNullOrEmpty(run?.Message) ? run!.Message
+                       : job.Error ?? "the check stopped before reaching the server.";
+            _status.Text = $"{p.Name}: {detail}";
+            _status.ForeColor = ok ? Theme.Muted : Theme.Failure;
+            _manager.Remove(job);
+        }
+        finally
+        {
+            _dryRunning = false;
+            try { File.Delete(probe); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 }
 

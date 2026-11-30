@@ -379,6 +379,21 @@ public class RemoteFetchTests : IDisposable
     }
 
     [Fact]
+    public async Task Dry_run_gets_no_row_and_never_reaches_history()
+    {
+        var file = Path.Combine(_out, "probe.txt");
+        File.WriteAllText(file, "x");
+        using var manager = new JobManager(new Settings()) { TargetFactory = _ => new FakeFetchTarget(1, 1) };
+        var rows = 0;
+        manager.JobAdded += (_, _) => rows++;
+        var job = manager.AddUpload(file, new[] { new DestinationProfile { Name = "fake" } }, dryRun: true);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (job.State is JobState.Queued or JobState.Running or JobState.Delivering && DateTime.UtcNow < deadline) await Task.Delay(50);
+        Assert.Equal(0, rows);
+        Assert.DoesNotContain(manager.History.All, r => r.Id == job.Id);
+    }
+
+    [Fact]
     public async Task Server_cannot_send_more_than_it_reported()
     {
         var job = await Fetch(new FakeFetchTarget(reportedSize: 1000, sentBytes: 5_000_000));
