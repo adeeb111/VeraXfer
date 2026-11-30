@@ -109,7 +109,8 @@ public sealed class JobManager : IDisposable
     private void Track(TransferJob job)
     {
         lock (_lock) _jobs.Add(job);
-        JobAdded?.Invoke(this, job);
+        /* A dry run is a check, not a transfer: it gets no row in Transfers. */
+        if (!job.DryRun) JobAdded?.Invoke(this, job);
         Pump();
     }
 
@@ -314,6 +315,8 @@ public sealed class JobManager : IDisposable
     private void Record(TransferJob job)
     {
         if (job.State is JobState.Queued or JobState.Running or JobState.Delivering) return;
+        /* A dry run sends nothing, so it is never a transfer in History or a receipt. */
+        if (job.DryRun) return;
         try
         {
             var d = job.Downloader;
