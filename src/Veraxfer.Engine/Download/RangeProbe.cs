@@ -58,6 +58,9 @@ public static class RangeProbe
                 current = loc.IsAbsoluteUri ? loc : new Uri(current, loc);
                 continue;
             }
+            /* A sign-in request is answered by the person, not retried: say what the site accepts. */
+            if (resp.StatusCode == HttpStatusCode.Unauthorized && resp.Headers.WwwAuthenticate.Count > 0)
+                throw WebSignIn.FromResponse(resp, current, hadCredentials: request.SignIn != null && SameOrigin(uri, current));
             resp.EnsureSuccessStatusCode();
 
             long? length = null;

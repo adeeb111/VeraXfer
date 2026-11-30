@@ -41,6 +41,9 @@ public sealed record DownloadRequest
     /// <summary>Keep a backup of a file being replaced on the server; null = each server's own setting.</summary>
     public bool? KeepBackup { get; init; }
 
+    /// <summary>A sign-in for the download's own site (see WebSignIn); never sent to another origin.</summary>
+    public System.Net.ICredentials? SignIn { get; init; }
+
     /// <summary>Runs only within the scheduled hours (Settings); outside them it waits, or pauses and continues later.</summary>
     public bool WaitForSchedule { get; init; }
 

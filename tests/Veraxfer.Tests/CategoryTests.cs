@@ -59,3 +59,47 @@ public class SoftwareCheckTests
         Assert.False(SoftwareCheck.FromGitHub(new Veraxfer.Engine.Store.TransferRecord { Source = "https://example.com/tool.zip" }, out _, out _, out _, out _));
     }
 }
+
+public class StoreAndSignInTests
+{
+    [Theory]
+    [InlineData("https://apps.microsoft.com/detail/9nblggh4nns1?hl=en-us", "9NBLGGH4NNS1", true)]
+    [InlineData("https://apps.microsoft.com/store/detail/windows-terminal/9N0DX20HK701", "9N0DX20HK701", true)]
+    [InlineData("ms-windows-store://pdp/?productid=9WZDNCRFJ3PZ", "9WZDNCRFJ3PZ", true)]
+    [InlineData("9NBLGGH4NNS1", "9NBLGGH4NNS1", true)]
+    [InlineData("7zip.7zip", "7zip.7zip", false)]
+    [InlineData("Microsoft.PowerToys", "Microsoft.PowerToys", false)]
+    public void Store_links_and_ids_are_read(string text, string id, bool store)
+    {
+        Assert.True(StorePackages.TryParse(text, out var got, out var fromStore));
+        Assert.Equal((id, store), (got, fromStore));
+    }
+
+    [Theory]
+    [InlineData("7zip.7zip --source evil")]
+    [InlineData("\"; calc")]
+    [InlineData("https://example.com/detail/9NBLGGH4NNS1")]
+    [InlineData("notepad")]
+    public void Anything_else_never_reaches_winget(string text) => Assert.False(StorePackages.TryParse(text, out _, out _));
+
+    [Fact]
+    public void Store_downloads_skip_the_licence_unless_asked()
+    {
+        Assert.Contains("--skip-license", StorePackages.DownloadArguments("9NBLGGH4NNS1", true, @"C:\t", withLicense: false));
+        Assert.DoesNotContain("--skip-license", StorePackages.DownloadArguments("9NBLGGH4NNS1", true, @"C:\t", withLicense: true));
+        Assert.Contains("winget", StorePackages.DownloadArguments("7zip.7zip", false, @"C:\t", false));
+    }
+
+    [Fact]
+    public void A_password_never_goes_unencrypted_or_to_another_site()
+    {
+        var https = new Uri("https://files.example.com/");
+        var creds = WebSignIn.Password(https, new[] { "Basic" }, "adeeb", "pw");
+        Assert.NotNull(creds.GetCredential(new Uri("https://files.example.com/a/b.bin"), "Basic"));
+        Assert.Null(creds.GetCredential(new Uri("https://mirror.example.com/b.bin"), "Basic"));
+        var http = new Uri("http://files.example.com/");
+        Assert.Null(WebSignIn.Password(http, new[] { "Basic" }, "adeeb", "pw").GetCredential(new Uri("http://files.example.com/x"), "Basic"));
+        Assert.True(new SignInRequiredException(http, new[] { "Basic" }, null, false).OnlyUnencryptedPassword);
+        Assert.False(new SignInRequiredException(http, new[] { "Basic", "NTLM" }, null, false).OnlyUnencryptedPassword);
+    }
+}

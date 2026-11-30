@@ -201,12 +201,25 @@ internal sealed partial class MainForm : Form
             if (dlg.ShowDialog(this) == DialogResult.OK) UploadFiles(dlg.FileNames);
         };
         manifest.Click += (_, _) => ImportManifest();
+        var store = Ui.Button("Store", width: 80, icon: Glyph.Cloud);
+        new ToolTip().SetToolTip(store, "Get a Microsoft Store app or a winget package (Windows' own package manager).");
+        store.Click += (_, _) =>
+        {
+            using var dlg = new StoreDialog(_manager);
+            if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Files.Count == 0) return;
+            /* The files are in History; offer to send them on to servers like any upload. */
+            if (_manager.Settings.Destinations.Count > 0 && MessageBox.Show(this,
+                    $"Got {dlg.Files.Count} file{(dlg.Files.Count == 1 ? "" : "s")}. Deliver {(dlg.Files.Count == 1 ? "it" : "them")} to a server too?",
+                    "VeraXfer", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+                UploadFiles(dlg.Files);
+            else ShowSection("History");
+        };
         var sums = Ui.Button("Checksums", width: 110, icon: Glyph.Shield);
         var sumsMenu = new ContextMenuStrip();
         sumsMenu.Items.Add("Make a SHA256SUMS list for a folder…", null, async (_, _) => await ChecksumDialog.MakeAsync(this));
         sumsMenu.Items.Add("Check a SHA256SUMS list…", null, async (_, _) => await ChecksumDialog.CheckAsync(this));
         sums.Click += (_, _) => sumsMenu.Show(sums, new Point(0, sums.Height));
-        _actions.Controls.AddRange(new Control[] { add, upload, manifest, sums });
+        _actions.Controls.AddRange(new Control[] { add, upload, manifest, store, sums });
         _units.SelectedIndex = _manager.Settings.SpeedInBits ? 1 : 0;
         Units.Bits = _manager.Settings.SpeedInBits;
         _units.SelectionChanged += (_, _) =>
@@ -502,6 +515,46 @@ internal sealed partial class MainForm : Form
         UpdateEmpty();
     }
 
+    private bool _signingIn;
+    private readonly HashSet<SignInRequiredException> _signInAsked = new();
+
+    /// <summary>A download stopped because its site asks for a sign-in: ask once, then retry with it (for that site only).</summary>
+    private void AskSignInIfNeeded(IReadOnlyList<TransferJob> jobs)
+    {
+        var job = jobs.FirstOrDefault(j => j.State == JobState.Failed && j.Downloader?.SignInChallenge is { } c && !_signInAsked.Contains(c));
+        if (job?.Downloader?.SignInChallenge is not { } challenge) return;
+        _signInAsked.Add(challenge);
+        _signingIn = true;
+        try
+        {
+            using var dlg = new WebSignInDialog(challenge);
+            if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            var site = challenge.Origin.GetLeftPart(UriPartial.Authority);
+            if (dlg.UseWindows)
+            {
+                if (!_manager.Settings.WindowsSignInSites.Contains(site, StringComparer.OrdinalIgnoreCase)) _manager.Settings.WindowsSignInSites.Add(site);
+                _manager.SaveSettings();
+                _manager.SignInAndRetry(job, WebSignIn.Windows(challenge.Origin));
+                return;
+            }
+            if (dlg.Remember)
+            {
+                /* Kept only because you ticked Remember: user and password together, encrypted. */
+                if (_manager.Secrets is SecretBroker broker) broker.Keep(WebSignIn.SecretKey(challenge.Origin), dlg.User + "\n" + dlg.Password, remember: true);
+                if (!_manager.Settings.RememberedSignInSites.Contains(site, StringComparer.OrdinalIgnoreCase)) _manager.Settings.RememberedSignInSites.Add(site);
+                _manager.SaveSettings();
+            }
+            else if (challenge.Rejected && _manager.Settings.RememberedSignInSites.Remove(site))
+            {
+                /* A remembered sign-in that was refused is forgotten, so it isn't sent again. */
+                _manager.Secrets.Set(WebSignIn.SecretKey(challenge.Origin), null);
+                _manager.SaveSettings();
+            }
+            _manager.SignInAndRetry(job, WebSignIn.Password(challenge.Origin, challenge.Schemes, dlg.User, dlg.Password));
+        }
+        finally { _signingIn = false; }
+    }
+
     /// <summary>Finished transfers leave the list after the time set in Settings; History keeps them.</summary>
     private void ClearFinished()
     {
@@ -605,6 +658,7 @@ internal sealed partial class MainForm : Form
             if (_tick % 5 == 0) ApplyFilter();
         }
         if (_tick % 600 == 0) ClearFinished();
+        if (_tick % 5 == 0 && !_signingIn) AskSignInIfNeeded(jobs);
 
         if (_tick % 5 == 0)
         {
