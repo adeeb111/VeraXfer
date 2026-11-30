@@ -214,6 +214,9 @@ public sealed class JobManager : IDisposable
     public Recipe? FindRecipe(string? name) => string.IsNullOrWhiteSpace(name) ? null :
         Settings.Recipes.FirstOrDefault(r => string.Equals(r.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Reads a file's code signature (Windows only; supplied by the app). Null = not available.</summary>
+    public Func<string, SignatureInfo?>? ReadSignature { get; set; }
+
     /// <summary>Apply each category's default recipe (Settings) to new downloads; the command line turns it off.</summary>
     public bool ApplyCategoryRecipes { get; set; } = true;
 
@@ -452,6 +455,31 @@ public sealed class JobManager : IDisposable
                 job.Error = downloader.Error;
                 break;
         }
+        /* An update must come from the same signer as the version you have: a taken-over account or
+           repository can publish a file whose listed hash matches, but not one signed with the publisher's key. */
+        if (request.ExpectSigner is { Status: "Valid" } expected && job.State == JobState.Running && job.LocalPath != null && ReadSignature != null)
+        {
+            var now = ReadSignature(job.LocalPath);
+            var problem = now switch
+            {
+                null or { Status: "Unsigned" } => $"The version you have is signed by {expected.Subject}, but this one is not signed.",
+                { Status: not "Valid" } => $"This file's signature is not valid (the version you have is signed by {expected.Subject}).",
+                _ when !string.Equals(now.Subject, expected.Subject, StringComparison.Ordinal) => $"Signed by {now.Subject}, but the version you have is signed by {expected.Subject}.",
+                _ => null,
+            };
+            if (problem != null)
+            {
+                job.State = JobState.VerificationFailed;
+                job.Error = problem + " Held back: not delivered. Don't run it unless you know why the signer changed.";
+            }
+            else if (!string.Equals(now!.Issuer, expected.Issuer, StringComparison.Ordinal))
+            {
+                /* Same publisher, different certificate authority: normal on some renewals, so it is shown, not blocked. */
+                lock (job.TimelineSoFar)
+                    job.TimelineSoFar.Add(new TimelineEvent(DateTime.Now, "Problem",
+                        $"Same publisher ({now.Subject}), but its certificate now comes from {now.Issuer} instead of {expected.Issuer}. Usual after a renewal; check if unsure."));
+            }
+        }
         /* A recipe that requires a SHA-256 delivers nothing on a weaker check or none at all. */
         if (request.RequireSha256 && job.State == JobState.Running && job.Verification?.State != VerificationState.Verified)
         {
@@ -612,6 +640,7 @@ public sealed class JobManager : IDisposable
                 Recipe = job.Request?.Recipe,
                 Proof = Proof(job),
                 Transport = Transport(job),
+                Signature = job.State == JobState.Completed && job.LocalPath is { } signed && job.Category == FileCategory.Software ? ReadSignature?.Invoke(signed) : null,
                 Timeline = TimelineOf(job),
                 Speeds = SpeedsOf(job),
             });
@@ -689,7 +718,7 @@ public sealed class JobManager : IDisposable
         {
             Id = Guid.NewGuid(), Source = source, FileName = Path.GetFileName(path), LocalPath = path, Size = new FileInfo(path).Length,
             Started = started, Finished = DateTime.Now, State = JobState.Completed.ToString(), Verification = "Not checked", Sha256 = sha256,
-            Proof = proof, Transport = "Windows Package Manager → This PC",
+            Proof = proof, Transport = "Windows Package Manager → This PC", Signature = ReadSignature?.Invoke(path),
         };
         History.Upsert(record);
         return record;

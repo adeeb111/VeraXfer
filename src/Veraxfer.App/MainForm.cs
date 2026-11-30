@@ -74,6 +74,7 @@ internal sealed partial class MainForm : Form
         _manager.Secrets = _broker;
         _manager.HostKeys.ApproveNewHost = ApproveHost;
         _manager.TargetFactory = DeliveryTargets.Factory(_manager.Secrets, _manager.HostKeys, _manager.UploadLimiter, _manager.Limiter);
+        _manager.ReadSignature = CodeSignature.Read;
 
         _network = new NetworkView(_manager);
         _explorer = new ExplorerView(_manager);

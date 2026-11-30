@@ -41,6 +41,12 @@ public sealed record DownloadRequest
     /// <summary>Keep a backup of a file being replaced on the server; null = each server's own setting.</summary>
     public bool? KeepBackup { get; init; }
 
+    /// <summary>
+    /// An update of a file you have: it must be signed by the same publisher (code signature), or it
+    /// is held back. Null = no such check (not an update, or the old file wasn't signed).
+    /// </summary>
+    public Store.SignatureInfo? ExpectSigner { get; init; }
+
     /// <summary>A sign-in for the download's own site (see WebSignIn); never sent to another origin.</summary>
     public System.Net.ICredentials? SignIn { get; init; }
 

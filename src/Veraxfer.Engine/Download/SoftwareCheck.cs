@@ -7,7 +7,7 @@ using Veraxfer.Engine.Store;
 
 namespace Veraxfer.Engine.Download;
 
-public enum UpdateKind { Newer, UpToDate, Changed, Unknown }
+public enum UpdateKind { Newer, UpToDate, Changed, Unknown, Older }
 
 public sealed record UpdateResult(UpdateKind Kind, string Text, ReleaseAsset? NewFile = null, string? NewTag = null);
 
@@ -41,6 +41,20 @@ public static partial class SoftwareCheck
             var latest = await GitHubReleases.GetAsync(http, owner, repo, null, ct).ConfigureAwait(false);
             if (string.Equals(latest.Tag, tag, StringComparison.Ordinal))
                 return new(UpdateKind.UpToDate, $"Up to date: {tag} is the latest release of {owner}/{repo}.");
+            /* "Latest" must really be newer: an old, vulnerable release marked latest is a known trick. */
+            var order = CompareVersions(tag, latest.Tag);
+            if (order == null)
+            {
+                var mine = await GitHubReleases.GetAsync(http, owner, repo, tag, ct).ConfigureAwait(false);
+                if (mine.Published is { } a && latest.Published is { } b) order = a.CompareTo(b);
+            }
+            if (order == 0)
+                return new(UpdateKind.UpToDate, $"Up to date: {latest.Tag} is the same version as your {tag}.");
+            if (order > 0)
+                return new(UpdateKind.Older, $"The release marked latest ({latest.Tag}) is OLDER than yours ({tag}). A project may withdraw a release, " +
+                                             "but this is also how an old, vulnerable version is pushed. Nothing is offered.");
+            if (order == null)
+                return new(UpdateKind.Unknown, $"{owner}/{repo} marks {latest.Tag} as latest, but VeraXfer can't tell whether it is newer than your {tag}. Nothing is offered.");
             var match = MatchingAsset(asset, tag, latest);
             return new(UpdateKind.Newer, match != null
                 ? $"Newer release: {latest.Tag} (you have {tag}). Matching file: {match.Name}."
@@ -61,6 +75,28 @@ public static partial class SoftwareCheck
                 : new(UpdateKind.UpToDate, "No change at this address since you downloaded it.");
         }
         return new(UpdateKind.Unknown, "VeraXfer can't tell for this file: it didn't come from a GitHub release or a web address.");
+    }
+
+    /// <summary>Negative when a is older than b, 0 when the same, positive when newer; null when either has no version number.</summary>
+    public static int? CompareVersions(string a, string b)
+    {
+        static int[]? Parts(string tag)
+        {
+            var m = Version().Match(tag);
+            if (!m.Success) return null;
+            var parts = m.Value.Split('.', '_', '-');
+            var numbers = new int[parts.Length];
+            for (var i = 0; i < parts.Length; i++)
+                if (!int.TryParse(parts[i], out numbers[i])) return null;
+            return numbers;
+        }
+        if (Parts(a) is not { } x || Parts(b) is not { } y) return null;
+        for (var i = 0; i < Math.Max(x.Length, y.Length); i++)
+        {
+            var c = (i < x.Length ? x[i] : 0).CompareTo(i < y.Length ? y[i] : 0);
+            if (c != 0) return c;
+        }
+        return 0;
     }
 
     /// <summary>

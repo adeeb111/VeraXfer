@@ -103,3 +103,29 @@ public class StoreAndSignInTests
         Assert.False(new SignInRequiredException(http, new[] { "Basic", "NTLM" }, null, false).OnlyUnencryptedPassword);
     }
 }
+
+public class UpdateSpoofingTests
+{
+    [Theory]
+    [InlineData("v1.2.9", "v1.3.0", -1)]
+    [InlineData("v1.10.0", "v1.9.0", 1)]
+    [InlineData("1.2", "v1.2.0", 0)]
+    [InlineData("release-2024_05", "release-2024_06", -1)]
+    public void Versions_compare_by_number(string a, string b, int sign) => Assert.Equal(sign, Math.Sign(SoftwareCheck.CompareVersions(a, b)!.Value));
+
+    [Fact]
+    public void A_tag_without_a_number_cant_be_ordered() => Assert.Null(SoftwareCheck.CompareVersions("stable", "v1.0"));
+
+    [Fact]
+    public void Only_this_repositorys_files_are_accepted()
+    {
+        var json = """
+        {"tag_name":"v2.0","html_url":"https://github.com/o/r/releases/tag/v2.0","assets":[
+          {"name":"good.zip","size":1,"browser_download_url":"https://github.com/o/r/releases/download/v2.0/good.zip"},
+          {"name":"other.zip","size":1,"browser_download_url":"https://github.com/attacker/r/releases/download/v2.0/other.zip"}]}
+        """;
+        Assert.Equal(new[] { "good.zip" }, GitHubReleases.ParseRelease("o", "r", json).Assets.Select(a => a.Name).ToArray());
+        var moved = json.Replace("https://github.com/o/r/releases/tag", "https://github.com/attacker/r/releases/tag");
+        Assert.Throws<InvalidOperationException>(() => GitHubReleases.ParseRelease("o", "r", moved));
+    }
+}
