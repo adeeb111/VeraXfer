@@ -5,7 +5,7 @@ name: CodeQL
 # so an unreviewed weakness in our own code is never disclosed by CI.
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags-ignore: ['**']
     # Text-only changes (docs, the readme) have no code to analyse.
     paths-ignore: ['docs/**', '**/*.md', 'LICENSE']

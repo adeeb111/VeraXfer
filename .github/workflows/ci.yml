@@ -1,8 +1,10 @@
 name: CI
 
+# The full suite (protocol tests on real servers, smoke test, scans) runs on main, pull requests,
+# releases and on demand. Development branches only get the quick build check (quick.yml).
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags-ignore: ['**']
   pull_request:
   workflow_dispatch:
