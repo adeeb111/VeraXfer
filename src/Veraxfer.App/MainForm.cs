@@ -97,6 +97,7 @@ internal sealed partial class MainForm : Form
                 Controls.Add(_nav);
 
         _manager.JobAdded += (_, job) => { if (IsHandleCreated) BeginInvoke(new Action(() => AddRow(job))); };
+        _manager.JobChanged += (_, job) => { if (IsHandleCreated && _passportFor.ContainsKey(job.Id)) BeginInvoke(new Action(() => WritePassportIfDone(job))); };
         _transfers.Resize += (_, _) => { foreach (Control c in _transfers.Controls) if (c is TransferRow) c.Width = RowWidth; };
         _timer.Tick += (_, _) => OnTick();
         _timer.Start();
@@ -109,9 +110,10 @@ internal sealed partial class MainForm : Form
         {
             _manager.RestoreQueue();
             /* Certificate reminders: shortly after start, then every 6 hours. */
-            _certTimer.Tick += async (_, _) => await RemindCertificatesAsync();
+            _certTimer.Tick += async (_, _) => { await RemindCertificatesAsync(); await CheckReleasesAsync(); };
             _certTimer.Start();
-            BeginInvoke(new Action(async () => { await Task.Delay(TimeSpan.FromSeconds(20)); await RemindCertificatesAsync(); }));
+            BeginInvoke(new Action(async () => { await Task.Delay(TimeSpan.FromSeconds(20)); await RemindCertificatesAsync(); await CheckReleasesAsync(); }));
+            StartWatchFolders();
             _ = Task.Run(() => PipeServerAsync(_pipeCts.Token));
             _clipboard = new ClipboardWatcher();
             _clipboard.Changed += (_, _) => OnClipboard();
@@ -189,6 +191,7 @@ internal sealed partial class MainForm : Form
             using var dlg = new SettingsDialog(_manager, _store);
             dlg.ShowDialog(this);
             ApplyUnits();
+            if (dlg.WatchFoldersChanged) StartWatchFolders();
         };
         _nav.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 12, BackColor = Theme.Sidebar });
     }
