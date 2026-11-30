@@ -209,6 +209,8 @@ public sealed class DownloadTests : IDisposable
         var job = await Run(autoFind: true);
         Assert.Equal(VerificationState.Verified, job.Verification!.State);
         Assert.Equal(HashSource.Sidecar, job.Verification.Source);
+        /* The same server supplied the hash: intact, but never presented as "Verified". */
+        Assert.Equal("Matches server's hash", job.Verification.Label);
     }
 
     [Fact]

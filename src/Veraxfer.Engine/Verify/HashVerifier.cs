@@ -9,8 +9,16 @@ public enum HashSource { None, Sidecar, UserPasted, Manifest, PageSuggestion }
 
 public sealed record VerificationResult(VerificationState State, string? ActualSha256, string? Expected, HashSource Source)
 {
+    /// <summary>
+    /// True when the hash came from the same server as the file (a .sha256 next to it, or the
+    /// page). A match then proves the copy is intact, not that the server is honest: a tampered
+    /// server can serve a matching hash too. Only a hash you supplied earns "Verified".
+    /// </summary>
+    public bool FromSameServer => Source is HashSource.Sidecar or HashSource.PageSuggestion;
+
     public string Label => State switch
     {
+        VerificationState.Verified when FromSameServer => "Matches server's hash",
         VerificationState.Verified => "Verified",
         VerificationState.VerificationFailed => "Verification failed",
         VerificationState.WeakMatch => "Weaker match (MD5/SHA-1)",
