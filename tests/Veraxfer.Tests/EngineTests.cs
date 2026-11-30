@@ -221,6 +221,8 @@ public sealed class DownloadTests : IDisposable
         Assert.Equal(JobState.VerificationFailed, job.State);
         Assert.EndsWith(".part", job.LocalPath);
         Assert.True(File.Exists(job.LocalPath));
+        /* The untrusted bytes lose their checkpoint, so Download again fetches the whole file. */
+        Assert.False(File.Exists(job.LocalPath + ".vxstate"));
     }
 
     [Fact]

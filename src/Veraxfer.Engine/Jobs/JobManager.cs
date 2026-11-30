@@ -115,7 +115,8 @@ public sealed class JobManager : IDisposable
 
     public void Resume(TransferJob job)
     {
-        if (job.State is not (JobState.Paused or JobState.Failed or JobState.PartlyDelivered)) return;
+        if (job.State is not (JobState.Paused or JobState.Failed or JobState.PartlyDelivered
+            or JobState.VerificationFailed)) return;
         job.State = JobState.Queued;
         job.Error = null;
         job.Running = null;

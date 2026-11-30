@@ -556,12 +556,15 @@ public sealed class SegmentedDownloader
         Tell(Verification.State switch
         {
             VerificationState.Verified => "The fingerprint matches the one the publisher gave: this is exactly the file they published.",
-            VerificationState.VerificationFailed => "The fingerprint does NOT match the publisher's. The file is kept as .part and never shown as finished.",
+            VerificationState.VerificationFailed => "The fingerprint does NOT match the publisher's. The file is kept as .part and never shown as finished. Download again fetches it fresh.",
             _ => "No published fingerprint was found, so the hash is recorded for you but nothing could be compared.",
         });
         if (Verification.State == VerificationState.VerificationFailed)
         {
-            // Keep the .part name: a file that does not match never looks finished.
+            /* Keep the .part name: a file that does not match never looks finished.
+               Drop its checkpoint: those bytes are not trusted, so the next attempt fetches the
+               whole file again instead of re-checking the same bad bytes forever. */
+            Checkpoint.Delete(PartPath!);
             SetState(DownloadState.VerificationFailed);
             return;
         }
