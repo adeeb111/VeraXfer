@@ -110,8 +110,16 @@ public sealed class TransferRecord
     public List<DeliveryRecord> Deliveries { get; set; } = new();
     public string? Error { get; set; }
 
-    /// <summary>A URL with its query string and fragment removed (signed tokens live there).</summary>
-    public static string Redact(Uri u) => u.GetLeftPart(UriPartial.Path);
+    /// <summary>
+    /// A URL safe to write to disk: no user name or password (user:password@host),
+    /// no query string and no fragment (signed tokens live there).
+    /// </summary>
+    public static string Redact(Uri u)
+    {
+        if (!u.IsAbsoluteUri) return "";
+        var b = new UriBuilder(u) { UserName = "", Password = "", Query = "", Fragment = "" };
+        return b.Uri.GetLeftPart(UriPartial.Path);
+    }
 }
 
 public sealed class HistoryStore

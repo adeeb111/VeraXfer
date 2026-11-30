@@ -12,8 +12,8 @@ public static class MarkOfTheWeb
         try
         {
             var lines = new List<string> { "[ZoneTransfer]", "ZoneId=3" };
-            if (referrer != null) lines.Add("ReferrerUrl=" + referrer.GetLeftPart(UriPartial.Path));
-            lines.Add("HostUrl=" + source.GetLeftPart(UriPartial.Path));
+            if (referrer != null) lines.Add("ReferrerUrl=" + Store.TransferRecord.Redact(referrer));
+            lines.Add("HostUrl=" + Store.TransferRecord.Redact(source));
             File.WriteAllText(path + ":Zone.Identifier", string.Join("\r\n", lines) + "\r\n");
         }
         catch (IOException) { }

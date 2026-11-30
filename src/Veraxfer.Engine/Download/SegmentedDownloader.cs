@@ -520,7 +520,7 @@ public sealed class SegmentedDownloader
                 _file.Flush(flushToDisk: true);
                 new Checkpoint
                 {
-                    Url = _probe.FinalUri.GetLeftPart(UriPartial.Path), /* tokens in the query are never written */
+                    Url = Store.TransferRecord.Redact(_probe.FinalUri), /* no password or query token is written */
                     Length = _probe.Length.Value,
                     StrongETag = _probe.StrongETag,
                     SafeLastModified = _probe.SafeLastModified,
