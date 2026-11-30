@@ -1,82 +1,193 @@
+using System.Globalization;
+using System.Reflection;
 using Veraxfer.Engine.Download;
 using Veraxfer.Engine.Jobs;
 using Veraxfer.Engine.Links;
-using Veraxfer.Engine.Store;
 
-// Test harness for the spike checks. Usage:
-//   vxcli links
-//   vxcli compare <url> [--allow-metered <id>]...
-//   vxcli get <url> [--out <folder>] [--sha256 <hash>] [--link <id>]... [--allow-metered <id>]... [--limit <Mbps>]
+/* vxcli: the VeraXfer engine from a command line or a script.
+   Exit codes: 0 done, 1 failed, 2 wrong usage, 3 hash mismatch, 4 paused (Ctrl+C), 5 partly delivered.
+   Progress goes to stderr; the result goes to stdout, so a script can capture just the result. */
 
-if (args.Length == 0 || args[0] is "-h" or "--help")
+const int Ok = 0, Failed = 1, Usage = 2, Mismatch = 3, Paused = 4, Partly = 5;
+
+var version = typeof(JobManager).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev";
+var commands = new Dictionary<string, (string[] Values, string[] Flags, string Help)>(StringComparer.OrdinalIgnoreCase)
 {
-    Console.WriteLine("vxcli links                        list network links");
-    Console.WriteLine("vxcli compare <url>                fetch the same URL over each allowed link for 5 s");
-    Console.WriteLine("vxcli get <url> [--out dir] [--sha256 hash] [--link id]... [--allow-metered id]... [--limit Mbps]");
-    return 0;
+    ["links"] = (new[] { "--allow-metered" }, new[] { "--quiet" },
+        "vxcli links [--allow-metered <id>]...\n  List network links, one per line: id, name, kind, IPv4, IPv6, allowed (tab-separated, with a header)."),
+    ["compare"] = (new[] { "--allow-metered", "--link" }, new[] { "--quiet" },
+        "vxcli compare <url> [--link <id>]... [--allow-metered <id>]...\n  Fetch the same URL over each allowed link (or only the --link ones) for 5 s each, one after another."),
+    ["get"] = (new[] { "--out", "--sha256", "--link", "--allow-metered", "--limit" }, new[] { "--quiet", "--bits" },
+        "vxcli get <url> [--out <folder>] [--sha256 <hash>] [--link <id>]... [--allow-metered <id>]... [--limit <Mbps>] [--quiet] [--bits]\n" +
+        "  Download one file. --limit leaves the rest of the line free (e.g. 1.5 = 1.5 Mbps). --bits shows Mbps instead of MB/s."),
+};
+
+void PrintHelp()
+{
+    Console.WriteLine($"vxcli {version}");
+    foreach (var c in commands.Values) Console.WriteLine(c.Help);
+    Console.WriteLine("Options can go before or after the URL. Exit codes: 0 done, 1 failed, 2 wrong usage, 3 hash mismatch, 4 paused, 5 partly delivered.");
 }
 
-using var manager = new JobManager(new Settings());
+int Fail(string message)
+{
+    Console.Error.WriteLine("vxcli: " + message + " Try vxcli --help.");
+    return Usage;
+}
 
-var opts = new Dictionary<string, List<string>>();
+if (args.Length == 0) { PrintHelp(); return Usage; }
+if (args[0] is "-h" or "--help" or "help" or "/?") { PrintHelp(); return Ok; }
+if (args[0] is "--version" or "-v" or "version") { Console.WriteLine(version); return Ok; }
+if (!commands.TryGetValue(args[0], out var spec)) return Fail($"Unknown command '{args[0]}'.");
+var command = args[0].ToLowerInvariant();
+
+/* Parse: every option is checked against this command's list, every value must be present
+   and must not look like another option, and the rest are positional arguments. */
+var values = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+var flags = new HashSet<string>(StringComparer.Ordinal);
+var positional = new List<string>();
 for (var i = 1; i < args.Length; i++)
 {
-    if (args[i].StartsWith("--") && i + 1 < args.Length)
+    var a = args[i];
+    if (!a.StartsWith("--", StringComparison.Ordinal)) { positional.Add(a); continue; }
+    var name = a.ToLowerInvariant();
+    if (spec.Flags.Contains(name)) { flags.Add(name); continue; }
+    if (!spec.Values.Contains(name)) return Fail($"'{a}' is not an option of {command}.");
+    if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal)) return Fail($"{a} needs a value.");
+    if (!values.TryGetValue(name, out var list)) values[name] = list = new List<string>();
+    list.Add(args[++i]);
+}
+/* Single-value options: the last one given wins (the usual command-line rule). */
+string? Last(string name) => values.TryGetValue(name, out var l) ? l[^1] : null;
+List<string>? All(string name) => values.TryGetValue(name, out var l) ? l : null;
+
+var quiet = flags.Contains("--quiet");
+var bits = flags.Contains("--bits");
+string Speed(double bytesPerSecond) => bits
+    ? (bytesPerSecond * 8 / 1_000_000).ToString("0.00", CultureInfo.InvariantCulture) + " Mbps"
+    : (bytesPerSecond / 1_000_000).ToString("0.00", CultureInfo.InvariantCulture) + " MB/s";
+string Size(long b) => b >= 1_000_000_000 ? $"{b / 1e9:0.00} GB" : b >= 1_000_000 ? $"{b / 1e6:0.0} MB" : b >= 1000 ? $"{b / 1e3:0} KB" : $"{b} B";
+
+/* The same saved settings as the app: allowed metered links, default folder, speed limit. */
+using var manager = new JobManager();
+var known = manager.Links.Discover();
+foreach (var id in All("--allow-metered") ?? new())
+{
+    if (!known.Any(l => string.Equals(l.Id, id, StringComparison.OrdinalIgnoreCase))) return Fail($"No connected link has the id {id} (see vxcli links).");
+    manager.Links.AllowMetered(id, true);
+}
+foreach (var id in All("--link") ?? new())
+    if (!known.Any(l => string.Equals(l.Id, id, StringComparison.OrdinalIgnoreCase))) return Fail($"No connected link has the id {id} (see vxcli links).");
+
+Uri? ParseUrl()
+{
+    if (positional.Count == 0) { Fail($"{command} needs a URL."); return null; }
+    if (positional.Count > 1) { Fail($"Only one URL at a time; got {positional.Count}."); return null; }
+    if (!Uri.TryCreate(positional[0], UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
+    { Fail($"'{positional[0]}' is not an http or https address."); return null; }
+    return u;
+}
+
+if (command == "links")
+{
+    if (positional.Count > 0) return Fail("links takes no URL.");
+    Console.WriteLine("id\tname\tkind\tipv4\tipv6\tallowed");
+    foreach (var l in known)
+        Console.WriteLine($"{l.Id}\t{l.Name}\t{l.Kind}\t{l.LocalV4}\t{l.LocalV6}\t{(manager.Links.IsAllowed(l) ? "yes" : "no")}");
+    if (known.Count == 0) Console.Error.WriteLine("vxcli: no network links with a gateway were found.");
+    return known.Count > 0 ? Ok : Failed;
+}
+
+using var stop = new CancellationTokenSource();
+var presses = 0;
+Console.CancelKeyPress += (_, e) =>
+{
+    /* First Ctrl+C stops cleanly (a download pauses and can be resumed); a second one quits at once. */
+    if (++presses > 1) return;
+    e.Cancel = true;
+    stop.Cancel();
+};
+
+if (command == "compare")
+{
+    if (ParseUrl() is not { } url) return Usage;
+    var pins = All("--link");
+    var links = manager.Links.AllowedLinks().Where(l => pins == null || pins.Contains(l.Id, StringComparer.OrdinalIgnoreCase)).ToList();
+    if (links.Count == 0) { Console.Error.WriteLine("vxcli: no allowed link to compare."); return Failed; }
+    if (!quiet) Console.Error.WriteLine($"Testing {links.Count} link(s), about {links.Count * 5} s…");
+    try
     {
-        if (!opts.TryGetValue(args[i], out var list)) opts[args[i]] = list = new List<string>();
-        list.Add(args[++i]);
+        var results = await LinkComparer.CompareAsync(url, links, TimeSpan.FromSeconds(5), stop.Token);
+        foreach (var r in results)
+            Console.WriteLine($"{r.Link.Name,-30} {Speed(r.BytesPerSecond),12}  {(r.FirstByte is { } fb ? $"first byte {fb.TotalMilliseconds,6:0} ms" : "failed")}  {r.Error}");
+        return results.Any(r => r.Error == null) ? Ok : Failed;
     }
+    catch (OperationCanceledException) { return Paused; }
 }
-foreach (var id in opts.GetValueOrDefault("--allow-metered") ?? new()) manager.Links.AllowMetered(id, true);
 
-if (args[0] == "links")
+/* get */
+if (ParseUrl() is not { } target) return Usage;
+var folder = Last("--out") ?? manager.Settings.DefaultFolder;
+try { Directory.CreateDirectory(folder); }
+catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return Fail($"Cannot use the folder {folder}: {ex.Message}"); }
+
+string? expected = null;
+if (Last("--sha256") is { } sha)
 {
-    foreach (var l in manager.Links.Discover())
-        Console.WriteLine($"{l.Id}  {l}  v4={l.LocalV4} v6={l.LocalV6} allowed={manager.Links.IsAllowed(l)}");
-    return 0;
+    sha = sha.Trim();
+    /* SHA-256 (64 hex), or a weaker MD5 (32) / SHA-1 (40), reported as a weaker match. */
+    if (sha.Length is not (64 or 40 or 32) || !sha.All(Uri.IsHexDigit)) return Fail("--sha256 must be 64 hexadecimal characters.");
+    expected = sha;
 }
-
-if (args[0] == "compare" && args.Length >= 2)
+if (Last("--limit") is { } lim)
 {
-    var results = await LinkComparer.CompareAsync(new Uri(args[1]), manager.Links.AllowedLinks(), TimeSpan.FromSeconds(5), CancellationToken.None);
-    foreach (var r in results)
-        Console.WriteLine($"{r.Link.Name,-30} {r.BytesPerSecond / 1_048_576,8:0.00} MB/s  {(r.FirstByte is { } fb ? $"first byte {fb.TotalMilliseconds,6:0} ms" : "failed")}  {r.Error}");
-    return 0;
+    if (!double.TryParse(lim, NumberStyles.Float, CultureInfo.InvariantCulture, out var mbps) || mbps <= 0 || double.IsInfinity(mbps))
+        return Fail("--limit must be a number above 0 in Mbps, written with a dot (e.g. 1.5).");
+    manager.Limiter.LimitMbps = mbps;
 }
 
-if (args[0] != "get" || args.Length < 2)
-{
-    Console.Error.WriteLine("Unknown command. Try --help.");
-    return 2;
-}
-
-if (opts.GetValueOrDefault("--limit")?.FirstOrDefault() is { } lim && double.TryParse(lim, out var mbps)) manager.Limiter.LimitMbps = mbps;
-var pins = opts.GetValueOrDefault("--link");
 var job = manager.AddDownload(new DownloadRequest
 {
-    Url = new Uri(args[1]),
-    OutputFolder = opts.GetValueOrDefault("--out")?.FirstOrDefault() ?? Environment.CurrentDirectory,
-    ExpectedSha256 = opts.GetValueOrDefault("--sha256")?.FirstOrDefault(),
-    PinnedLinks = pins,
+    Url = target,
+    OutputFolder = folder,
+    ExpectedSha256 = expected,
+    PinnedLinks = All("--link"),
+    AutoFindHash = manager.Settings.AutoFindHashes,
 });
+stop.Token.Register(job.Pause);
 
-Console.CancelKeyPress += (_, e) => { e.Cancel = true; job.Pause(); };
-
+var started = DateTime.Now;
 while (job.State is JobState.Queued or JobState.Running or JobState.Delivering)
 {
     await Task.Delay(500);
-    var d = job.Downloader;
-    if (d == null) continue;
-    var pct = d.Length is > 0 ? d.BytesDone * 100.0 / d.Length.Value : 0;
-    Console.Write($"\r{d.State,-12} {pct,6:0.0}%  {d.Speed.Current / 1_048_576,8:0.00} MB/s  conns={d.Segments.Count(s => s.active),2}  {job.CurrentVerdict()}".PadRight(110));
+    if (quiet || job.Downloader is not { } d) continue;
+    var done = d.Length is > 0
+        ? $"{d.BytesDone * 100.0 / d.Length.Value,5:0.0}%  {Size(d.BytesDone)} of {Size(d.Length.Value)}"
+        : $"{Size(d.BytesDone)} (size unknown)";
+    var line = $"{d.State,-11} {done}  {Speed(d.Speed.Current)}  {d.Connections} conn";
+    var width = Console.IsErrorRedirected ? 0 : Math.Max(40, Console.WindowWidth - 1);
+    Console.Error.Write("\r" + (width > 0 && line.Length > width ? line[..width] : line.PadRight(Math.Max(width, line.Length))));
 }
-Console.WriteLine();
+if (!quiet) Console.Error.WriteLine();
 
-var dl = job.Downloader!;
+var elapsed = DateTime.Now - started;
 Console.WriteLine($"State: {job.State}");
 if (job.Error != null) Console.WriteLine($"Error: {job.Error}");
-if (dl.Verification != null) Console.WriteLine($"Verification: {dl.Verification.Label} ({dl.Verification.Source})  sha256={dl.Verification.ActualSha256}");
-foreach (var (link, meter) in dl.PerLinkSpeed) Console.WriteLine($"Link {dl.LinkNames.GetValueOrDefault(link, link)}: last {meter.Current / 1_048_576:0.00} MB/s");
-foreach (var dropped in dl.DroppedLinks) Console.WriteLine($"Dropped link: {dl.LinkNames.GetValueOrDefault(dropped, dropped)}");
-Console.WriteLine($"File: {job.LocalPath}");
-return job.State == JobState.Completed ? 0 : 1;
+if (job.Downloader is { } dl)
+{
+    if (dl.Verification != null) Console.WriteLine($"Verification: {dl.Verification.Label}  sha256={dl.Verification.ActualSha256}");
+    Console.WriteLine($"Received: {Size(dl.BytesDone)} in {elapsed:hh\\:mm\\:ss}, average {Speed(dl.AverageBytesPerSecond)}");
+    foreach (var dropped in dl.DroppedLinks) Console.WriteLine($"Dropped link: {dl.LinkNames.GetValueOrDefault(dropped, dropped)}");
+}
+/* "File:" is only ever the finished file; anything else is labelled partial. */
+if (job.State == JobState.Completed) Console.WriteLine($"File: {job.LocalPath}");
+else if (job.LocalPath != null && File.Exists(job.LocalPath)) Console.WriteLine($"Partial: {job.LocalPath}");
+
+return job.State switch
+{
+    JobState.Completed => Ok,
+    JobState.VerificationFailed => Mismatch,
+    JobState.Paused => Paused,
+    JobState.PartlyDelivered => Partly,
+    _ => Failed,
+};
