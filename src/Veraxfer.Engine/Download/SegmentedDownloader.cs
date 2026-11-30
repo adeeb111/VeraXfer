@@ -228,7 +228,19 @@ public sealed class SegmentedDownloader
 
         var allowed = _links.AllowedLinks();
         if (_request.PinnedLinks is { Count: > 0 } pins)
+        {
             allowed = allowed.Where(l => pins.Contains(l.Id, StringComparer.OrdinalIgnoreCase)).ToList();
+            /* A pin is a routing instruction (often "not over the metered link"): when none of the
+               pinned links can be used, stop and say why instead of taking whatever route Windows picks. */
+            if (allowed.Count == 0)
+            {
+                var all = _links.Discover();
+                var why = pins.Select(id => all.FirstOrDefault(l => string.Equals(l.Id, id, StringComparison.OrdinalIgnoreCase)) is { } l
+                    ? $"{l.Name} is not allowed (metered links need your permission first)"
+                    : $"no connected link has the id {id}");
+                throw new InvalidOperationException("None of the chosen links can be used: " + string.Join("; ", why) + ".");
+            }
+        }
         // No discoverable link (or not Windows): fall back to the OS default route.
         return allowed.Count == 0 ? new List<LinkInfo?> { null } : allowed.Cast<LinkInfo?>().ToList();
     }
