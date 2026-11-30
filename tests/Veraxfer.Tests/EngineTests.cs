@@ -238,3 +238,34 @@ public sealed class DownloadTests : IDisposable
         try { Directory.Delete(_out, true); } catch (Exception) { }
     }
 }
+
+/// <summary>Names from servers are untrusted: they must never escape the chosen folder or hit a device name.</summary>
+public class HostileNameTests
+{
+    [Theory]
+    [InlineData("..", "download")]
+    [InlineData("../../Startup/evil.exe", "evil.exe")]
+    [InlineData("..\\..\\evil.bat", "evil.bat")]
+    [InlineData("CON", "_CON")]
+    [InlineData("nul.txt", "_nul.txt")]
+    [InlineData("com1.log", "_com1.log")]
+    [InlineData("report.pdf:hidden", "report.pdf_hidden")]
+    [InlineData("name.  ", "name")]
+    [InlineData("a\u202Etxt.exe", "a_txt.exe")]
+    [InlineData("bell\u0007.txt", "bell_.txt")]
+    [InlineData("", "download")]
+    public void SafeName_cleans_hostile_names(string input, string expected)
+        => Assert.Equal(expected, SegmentedDownloader.SafeName(input));
+
+    [Fact]
+    public void PathInside_never_leaves_the_folder()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "vx-inside");
+        foreach (var name in new[] { "..", "../x", "/etc/passwd", "C:\\Windows\\win.ini", "ok.bin" })
+        {
+            var p = SegmentedDownloader.PathInside(folder, name);
+            Assert.StartsWith(Path.GetFullPath(folder), p);
+            Assert.NotEqual(Path.GetFullPath(folder), p.TrimEnd(Path.DirectorySeparatorChar));
+        }
+    }
+}

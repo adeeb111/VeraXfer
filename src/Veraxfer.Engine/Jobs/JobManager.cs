@@ -100,7 +100,8 @@ public sealed class JobManager : IDisposable
     public TransferJob AddRemoteFetch(DestinationProfile from, string remotePath, string localFolder)
     {
         var job = new TransferJob { Kind = JobKind.RemoteFetch, RemoteSource = remotePath, RemoteSourceProfile = from };
-        job.LocalPath = Path.Combine(localFolder, Path.GetFileName(remotePath));
+        // The remote name is untrusted: cleaned, kept inside the folder, never overwriting a file already there.
+        job.LocalPath = SegmentedDownloader.UniquePath(SegmentedDownloader.PathInside(localFolder, remotePath));
         Track(job);
         return job;
     }

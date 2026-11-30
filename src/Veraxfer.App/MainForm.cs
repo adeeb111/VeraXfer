@@ -171,9 +171,13 @@ internal sealed class MainForm : Form
 
     private void LayoutHeader()
     {
+        // Right to left: actions, unit switch, live total. Never over the title: the total hides first.
         _actions.Location = new Point(_header.Width - _actions.PreferredSize.Width - 20, 22);
-        _units.Location = new Point(_actions.Left - _units.Width - 16, 23);
+        var titleRight = _title.Left + TextRenderer.MeasureText(_title.Text, _title.Font).Width + 20;
+        _units.Location = new Point(Math.Max(titleRight, _actions.Left - _units.Width - 16), 23);
+        _units.BringToFront();
         _totals.Location = new Point(_units.Left - _totals.PreferredWidth - 14, 30);
+        _totals.Visible = _section == "Transfers" && _totals.Left > titleRight;
     }
 
     /// <summary>Switch every speed on screen between MB/s and Mbps at once.</summary>

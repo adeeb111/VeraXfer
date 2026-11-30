@@ -36,6 +36,12 @@ public sealed class FtpTarget : IDeliveryTarget
             var client = new AsyncFtpClient(Profile.Host, Profile.Username, _secrets.Get(Profile.SecretKey) ?? "", Profile.Port);
             client.Config.ConnectTimeout = 20000;
             client.Config.EncryptionMode = Encrypted ? FtpEncryptionMode.Explicit : FtpEncryptionMode.None;
+            if (Encrypted)
+            {
+                // TLS 1.2 or newer on both the command and the data channel; the server cannot negotiate it away.
+                client.Config.SslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13;
+                client.Config.DataConnectionEncryption = true;
+            }
             var fingerprint = "";
             client.ValidateCertificate += (_, e) =>
             {
