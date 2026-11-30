@@ -400,6 +400,27 @@ public sealed class DownloadSecurityTests : IDisposable
                 var res = ctx.Response;
                 try
                 {
+                    if (_mode is "liar" or "stall")
+                    {
+                        /* One-connection servers: no ranges, no ETag. The probe (Range 0-0) is ignored. */
+                        var probe = ctx.Request.Headers["Range"] != null;
+                        if (_mode == "liar")
+                        {
+                            /* Says 1,000 bytes to the probe, then sends the whole 6 MB to the real request. */
+                            var n = probe ? 1000 : _file.Length;
+                            res.ContentLength64 = n;
+                            await res.OutputStream.WriteAsync(_file.AsMemory(0, n));
+                        }
+                        else
+                        {
+                            res.SendChunked = true;
+                            await res.OutputStream.WriteAsync(_file.AsMemory(0, 65536));
+                            await res.OutputStream.FlushAsync();
+                            if (!probe) await Task.Delay(TimeSpan.FromSeconds(30));
+                        }
+                        res.Close();
+                        return;
+                    }
                     res.Headers["ETag"] = "\"v1\"";
                     res.Headers["Accept-Ranges"] = "bytes";
                     if (_mode == "huge")
@@ -490,6 +511,31 @@ public sealed class DownloadSecurityTests : IDisposable
         Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(60))));
         Assert.Equal(DownloadState.Failed, d.State);
         Assert.Contains(d.Story, s => s.Text.Contains("without sending data"));
+    }
+
+    [Fact]
+    public async Task One_connection_server_cannot_send_more_than_it_declared()
+    {
+        _mode = "liar";
+        var d = New("liar.bin");
+        await d.RunAsync(CancellationToken.None);
+        Assert.Equal(DownloadState.Failed, d.State);
+        Assert.Contains("more than", d.Error, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(_out, "liar.bin")));
+    }
+
+    [Fact]
+    public async Task One_connection_server_that_stops_sending_is_given_up()
+    {
+        _mode = "stall";
+        var d = new SegmentedDownloader(new DownloadRequest
+        {
+            Url = new Uri(_prefix + "stall.bin"), OutputFolder = _out, FileName = "stall.bin", AutoFindHash = false,
+        }, new LinkManager(), new RateLimiter()) { SingleIdleTimeout = TimeSpan.FromSeconds(1) };
+        var run = d.RunAsync(CancellationToken.None);
+        Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(20))));
+        Assert.Equal(DownloadState.Failed, d.State);
+        Assert.Contains("stopped sending", d.Error, StringComparison.Ordinal);
     }
 
     [Fact]

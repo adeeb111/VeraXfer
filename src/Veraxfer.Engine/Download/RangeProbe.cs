@@ -29,6 +29,9 @@ public static class RangeProbe
 {
     private const int MaxRedirects = 8;
 
+    /// <summary>How long the first request may wait for the server's answer.</summary>
+    public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+
     public static async Task<ProbeResult> ProbeAsync(HttpClient client, Uri uri, DownloadRequest request, CancellationToken ct)
     {
         var current = uri;
@@ -38,7 +41,17 @@ public static class RangeProbe
             msg.Headers.Range = new RangeHeaderValue(0, 0);
             ApplyHeaders(msg, request, sameOriginAsStart: SameOrigin(uri, current));
 
-            using var resp = await client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            HttpResponseMessage sent;
+            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                timeout.CancelAfter(Timeout);
+                try { sent = await client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"The server did not answer within {Timeout.TotalSeconds:0} seconds.");
+                }
+            }
+            using var resp = sent;
 
             if (IsRedirect(resp.StatusCode) && resp.Headers.Location is { } loc)
             {
