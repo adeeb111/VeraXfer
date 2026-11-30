@@ -13,6 +13,9 @@ namespace Veraxfer.Engine.Download;
 
 public enum DownloadState { Queued, Probing, Downloading, Verifying, Completed, VerificationFailed, Failed, Paused }
 
+/// <summary>What a story line is about, for the Time Machine's markers.</summary>
+public enum StoryKind { Info, Link, Problem, Pause, Done }
+
 public sealed class SourceChangedException : Exception
 {
     public SourceChangedException() : base("The file changed on the server during the download.") { }
@@ -103,11 +106,18 @@ public sealed partial class SegmentedDownloader
     public event EventHandler? Changed;
 
     // ---- the live story: what is happening, in plain words, at the real milestones ----
-    private readonly List<(DateTime At, string Text)> _story = new();
+    private readonly List<(DateTime At, string Text, StoryKind Kind)> _story = new();
+    private readonly List<Store.SpeedPoint> _speeds = new();
     private int _connections;
     private int _checkpoints;
     /// <summary>Milestones so far (probe, split, each connection, links added or dropped, checkpoints, hash).</summary>
-    public IReadOnlyList<(DateTime At, string Text)> Story { get { lock (_story) return _story.ToList(); } }
+    public IReadOnlyList<(DateTime At, string Text)> Story { get { lock (_story) return _story.Select(s => (s.At, s.Text)).ToList(); } }
+
+    /// <summary>The same milestones with their kind, for the Time Machine.</summary>
+    public IReadOnlyList<Store.TimelineEvent> Timeline { get { lock (_story) return _story.Select(s => new Store.TimelineEvent(s.At, s.Kind.ToString(), s.Text)).ToList(); } }
+
+    /// <summary>Speed every 2 seconds while downloading (thinned on long downloads).</summary>
+    public IReadOnlyList<Store.SpeedPoint> Speeds { get { lock (_speeds) return _speeds.ToList(); } }
     /// <summary>TCP connections opened for this download.</summary>
     /// <summary>Connections downloading right now (the same number the Doctor's ramp records).</summary>
     public int Connections => Volatile.Read(ref _liveWorkers);
@@ -122,9 +132,20 @@ public sealed partial class SegmentedDownloader
     /// <summary>Workers currently pulling a byte range.</summary>
     public int ActiveWorkers => Segments.Count(s => s.active);
 
-    private void Tell(string text)
+    private void Tell(string text, StoryKind kind = StoryKind.Info)
     {
-        lock (_story) { _story.Add((DateTime.Now, text)); if (_story.Count > 200) _story.RemoveAt(1); }
+        lock (_story) { _story.Add((DateTime.Now, text, kind)); if (_story.Count > 200) _story.RemoveAt(1); }
+    }
+
+    private void RecordSpeed()
+    {
+        lock (_speeds)
+        {
+            _speeds.Add(new Store.SpeedPoint(DateTime.Now, Speed.Current, Connections));
+            /* Bounded: every other point is thinned once 1,200 are kept (40 minutes at full detail). */
+            if (_speeds.Count >= 1200)
+                for (var i = _speeds.Count - 2; i > 0; i -= 2) _speeds.RemoveAt(i);
+        }
     }
 
     private static string Bytes(long b) => b switch
@@ -285,7 +306,7 @@ public sealed partial class SegmentedDownloader
             FlushAndCheckpoint();
             Tell(CanResume != false
                 ? $"Paused. {Bytes(BytesDone)} is flushed to disk and the checkpoint saved, so Resume continues exactly where it stopped."
-                : "Paused. This server can't continue part-way, so Resume starts over.");
+                : "Paused. This server can't continue part-way, so Resume starts over.", StoryKind.Pause);
             SetState(DownloadState.Paused);
         }
         catch (Exception ex)
@@ -295,7 +316,7 @@ public sealed partial class SegmentedDownloader
             FailedOnNetwork = !LinkExpired && IsNetworkLoss(ex);
             /* A refused secure connection gets its reason in words (expired, wrong name, an inspecting proxy...). */
             var tls = TlsCheck.IsTlsFailure(ex) ? await TlsCheck.ExplainAsync(_probe?.FinalUri ?? _request.Url, CancellationToken.None).ConfigureAwait(false) : null;
-            if (tls != null) Tell("Secure connection check: " + tls);
+            if (tls != null) Tell("Secure connection check: " + tls, StoryKind.Problem);
             Error = tls != null ? "Secure connection refused: " + tls
                 : LinkExpired
                     ? $"The download link has run out (server answered {(int)((HttpRequestException)ex).StatusCode!}). Copy a fresh link from the page and choose Continue with copied link: {Bytes(BytesDone)} already saved is kept."
@@ -304,6 +325,7 @@ public sealed partial class SegmentedDownloader
                 : ex is HttpRequestException hre && hre.StatusCode is { } code
                     ? $"Server answered {(int)code} {code}"
                 : ex.Message;
+            Tell("Stopped: " + Error, StoryKind.Problem);
             SetState(DownloadState.Failed);
         }
         finally
@@ -351,7 +373,11 @@ public sealed partial class SegmentedDownloader
                 {
                     Speed.Tick();
                     lock (PerLinkSpeed) foreach (var m in PerLinkSpeed.Values) m.Tick();
-                    if (++n % 4 == 0) SampleTcp();
+                    if (++n % 4 == 0)
+                    {
+                        SampleTcp();
+                        if (State == DownloadState.Downloading) RecordSpeed();
+                    }
                     Changed?.Invoke(this, EventArgs.Empty);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException) { }
@@ -508,7 +534,7 @@ public sealed partial class SegmentedDownloader
             VerificationState.VerificationFailed => "Hash does NOT match. Kept as .part, never shown as finished.",
             VerificationState.WeakMatch => "Matches the MD5/SHA-1 you gave (a weaker check than SHA-256).",
             _ => "No published hash found. The SHA-256 is recorded, nothing to compare.",
-        });
+        }, Verification.State == VerificationState.VerificationFailed ? StoryKind.Problem : StoryKind.Done);
         if (Verification.State == VerificationState.VerificationFailed)
         {
             /* Keep the .part name: a file that does not match never looks finished.

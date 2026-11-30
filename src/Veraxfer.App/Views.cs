@@ -532,6 +532,10 @@ internal sealed class HistoryView : Panel
         buttons.Dock = DockStyle.Top;
         var receipt = Ui.Button("File Passport", width: 140, icon: Glyph.Shield);
         new ToolTip().SetToolTip(receipt, "Save a receipt signed with this PC's key. Anyone can check it with vxcli verify-receipt.");
+        var timeline = Ui.Button("Time Machine", width: 130, icon: Glyph.History);
+        new ToolTip().SetToolTip(timeline, "Speed over time and what happened, with a diagnostic report to send.");
+        timeline.Click += (_, _) => { if (Selected() is { } t) { using var dlg = new TimelineDialog(t); dlg.ShowDialog(this); } };
+        _list.DoubleClick += (_, _) => { if (Selected() is { } t) { using var dlg = new TimelineDialog(t); dlg.ShowDialog(this); } };
         var copy = Ui.Button("Copy SHA-256", width: 120);
         var open = Ui.Button("Show file", width: 100);
         receipt.Click += (_, _) => ExportReceipt();
@@ -540,12 +544,13 @@ internal sealed class HistoryView : Panel
         {
             if (Selected()?.LocalPath is { } p && File.Exists(p)) Shell.Reveal(p);
         };
-        buttons.Controls.AddRange(new Control[] { receipt, copy, open, _count });
+        buttons.Controls.AddRange(new Control[] { receipt, timeline, copy, open, _count });
         /* Buttons work on the selected row: off until one is chosen. */
         void Enable()
         {
             var r = Selected();
             receipt.Enabled = r != null;
+            timeline.Enabled = r != null;
             copy.Enabled = r?.Sha256 != null;
             open.Enabled = r?.LocalPath is { } lp && File.Exists(lp);
         }

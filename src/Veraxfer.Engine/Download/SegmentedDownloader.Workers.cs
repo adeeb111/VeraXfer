@@ -103,7 +103,7 @@ public sealed partial class SegmentedDownloader
                 stalls = seg.Next == startedAt ? stalls + 1 : 0;
                 if (stalls >= MaxStalledTimeouts)
                 {
-                    Tell($"{LinkName(link)} timed out {stalls} times in a row without sending data, so it was dropped.");
+                    Tell($"{LinkName(link)} timed out {stalls} times in a row without sending data, so it was dropped.", StoryKind.Problem);
                     _lastLinkError = "the server stopped sending data";
                     DropLink(key);
                     return;
@@ -118,13 +118,13 @@ public sealed partial class SegmentedDownloader
                 errors = seg.Next == startedAt ? errors + 1 : 1;
                 if (errors >= MaxStalledTimeouts)
                 {
-                    Tell($"{LinkName(link)} failed {errors} times in a row ({ex.Message}), so it was dropped.");
+                    Tell($"{LinkName(link)} failed {errors} times in a row ({ex.Message}), so it was dropped.", StoryKind.Problem);
                     DropLink(key);
                     return;
                 }
                 /* Give the range back before pausing, so another link can carry on with it. */
                 _plan.Release(seg);
-                Tell($"{LinkName(link)} hit a network error ({ex.Message}); trying again.");
+                Tell($"{LinkName(link)} hit a network error ({ex.Message}); trying again.", StoryKind.Problem);
                 await Task.Delay(TimeSpan.FromSeconds(Math.Min(8, 1 << (errors - 1))), ct).ConfigureAwait(false);
             }
             finally
