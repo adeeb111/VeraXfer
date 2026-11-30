@@ -2,6 +2,9 @@ using System.IO.Pipes;
 using System.Text;
 using Veraxfer.Engine.Store;
 
+// Native Windows calls load their DLLs from System32 only: a DLL dropped next to VeraXfer.exe is never used (CA5392).
+[assembly: System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+
 namespace Veraxfer.App;
 
 internal static class Program
