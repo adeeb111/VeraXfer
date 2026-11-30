@@ -188,6 +188,12 @@ public sealed class Recipe
     public override string ToString() => Name;
 }
 
+/// <summary>One moment in a transfer. Kind: Info, Link, Problem, Pause, Done.</summary>
+public sealed record TimelineEvent(DateTime At, string Kind, string Text);
+
+/// <summary>Speed at a moment, in bytes per second, with the connections running then.</summary>
+public sealed record SpeedPoint(DateTime At, double Bps, int Connections);
+
 public sealed class DeliveryRecord
 {
     public string Destination { get; set; } = "";
@@ -228,6 +234,10 @@ public sealed class TransferRecord
     public string? Proof { get; set; }
     /// <summary>How the file travelled, e.g. "HTTPS → SFTP".</summary>
     public string? Transport { get; set; }
+    /// <summary>Time Machine: what happened, in order (kept for the newest records only).</summary>
+    public List<TimelineEvent>? Timeline { get; set; }
+    /// <summary>Time Machine: speed over time (kept for the newest records only).</summary>
+    public List<SpeedPoint>? Speeds { get; set; }
 
     /// <summary>
     /// A URL safe to write to disk: no user name or password (user:password@host),
@@ -257,6 +267,9 @@ public sealed class HistoryStore
         get { lock (_lock) return _records.OrderByDescending(r => r.Finished).ToList(); }
     }
 
+    /// <summary>How many of the newest records keep their timeline and speed graph.</summary>
+    public const int TimelinesKept = 200;
+
     public void Upsert(TransferRecord record)
     {
         lock (_lock)
@@ -269,6 +282,13 @@ public sealed class HistoryStore
                 /* Keep the newest 5,000 by finish time, whatever order the file was in. */
                 _records.Sort((a, b) => a.Finished.CompareTo(b.Finished));
                 _records.RemoveRange(0, _records.Count - 5000);
+            }
+            /* Timelines are the bulky part: only the newest ones keep theirs, so History stays quick to load. */
+            foreach (var old in _records.Where(r => r.Timeline != null || r.Speeds != null)
+                         .OrderByDescending(r => r.Finished).Skip(TimelinesKept))
+            {
+                old.Timeline = null;
+                old.Speeds = null;
             }
             try { JsonFile.Save(AppPaths.History, _records); }
             catch

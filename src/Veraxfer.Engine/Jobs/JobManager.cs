@@ -57,6 +57,10 @@ public sealed class TransferJob
 
     public void Pause() => Cts?.Cancel();
 
+    /// <summary>Time Machine: events and speeds from every run so far (a resume adds a new run).</summary>
+    internal List<TimelineEvent> TimelineSoFar { get; } = new();
+    internal List<SpeedPoint> SpeedsSoFar { get; } = new();
+
     /// <summary>Automatic retries after the network came back (reset when you resume it yourself).</summary>
     public int AutoRetries { get; internal set; }
 
@@ -334,6 +338,12 @@ public sealed class JobManager : IDisposable
                 job.Deliveries.Add(new DeliveryRun { Destination = d, KeepBackup = request.KeepBackup });
 
         await downloader.RunAsync(ct).ConfigureAwait(false);
+        /* Every run (each pause and resume) adds to the job's Time Machine record. */
+        lock (job.TimelineSoFar)
+        {
+            job.TimelineSoFar.AddRange(downloader.Timeline);
+            job.SpeedsSoFar.AddRange(downloader.Speeds);
+        }
         job.Verification = downloader.Verification;
         job.LocalSha256 = downloader.Verification?.ActualSha256;
         job.LocalPath = downloader.State == DownloadState.Completed ? downloader.FinalPath : downloader.PartPath;
@@ -518,6 +528,8 @@ public sealed class JobManager : IDisposable
                 Recipe = job.Request?.Recipe,
                 Proof = Proof(job),
                 Transport = Transport(job),
+                Timeline = TimelineOf(job),
+                Speeds = SpeedsOf(job),
             });
         }
         catch (IOException) { }
@@ -551,6 +563,27 @@ public sealed class JobManager : IDisposable
             _ when job.LocalSha256 != null => "SHA-256 calculated here only: shows the file has not changed since, not who made it.",
             _ => "Not checked.",
         };
+    }
+
+    /// <summary>The job's events plus one per delivery, newest 150 kept.</summary>
+    private static List<TimelineEvent> TimelineOf(TransferJob job)
+    {
+        List<TimelineEvent> events;
+        lock (job.TimelineSoFar) events = job.TimelineSoFar.ToList();
+        foreach (var r in job.Deliveries.Where(r => r.FinishedAt != null))
+            events.Add(new TimelineEvent(r.FinishedAt!.Value, r.Succeeded ? "Done" : "Problem",
+                r.Skipped ? $"{r.Destination.Name}: already there" : r.Succeeded ? $"Delivered to {r.Destination.Name} ({r.Check})" : $"{r.Destination.Name} failed: {r.Message}"));
+        return events.OrderBy(e => e.At).TakeLast(150).ToList();
+    }
+
+    /// <summary>At most 240 points, evenly thinned, so a record stays small.</summary>
+    private static List<SpeedPoint> SpeedsOf(TransferJob job)
+    {
+        List<SpeedPoint> all;
+        lock (job.TimelineSoFar) all = job.SpeedsSoFar.ToList();
+        if (all.Count <= 240) return all;
+        var step = all.Count / 240.0;
+        return Enumerable.Range(0, 240).Select(i => all[(int)(i * step)]).ToList();
     }
 
     private static string Transport(TransferJob job)

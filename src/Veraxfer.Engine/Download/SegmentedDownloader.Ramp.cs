@@ -116,18 +116,18 @@ public sealed partial class SegmentedDownloader
                 if (!othersAlive || DroppedLinks.Count > droppedAtProbation)
                 {
                     LinksThatHelped.Add(probation.Id);
-                    Tell($"{probation.Name} stays: another link failed while it was on trial, so it is carrying the download.");
+                    Tell($"{probation.Name} stays: another link failed while it was on trial, so it is carrying the download.", StoryKind.Link);
                 }
                 else if (total < speedBeforeProbation * 1.05)
                 {
                     DropLink(probation.Id);
                     droppedSeen = DroppedLinks.Count;
-                    Tell($"{probation.Name} added less than 5% speed (it likely shares the same uplink), so it was dropped.");
+                    Tell($"{probation.Name} added less than 5% speed (it likely shares the same uplink), so it was dropped.", StoryKind.Link);
                 }
                 else
                 {
                     LinksThatHelped.Add(probation.Id);
-                    Tell($"{probation.Name} helped: total went from {speedBeforeProbation * 8 / 1e6:0.0} to {total * 8 / 1e6:0.0} Mbps.");
+                    Tell($"{probation.Name} helped: total went from {speedBeforeProbation * 8 / 1e6:0.0} to {total * 8 / 1e6:0.0} Mbps.", StoryKind.Link);
                 }
                 probation = null;
             }
@@ -138,7 +138,7 @@ public sealed partial class SegmentedDownloader
             {
                 droppedSeen = DroppedLinks.Count;
                 lastTotal = 0;
-                if (links.Any(l => !IsDropped(l))) Tell("A link dropped out, so the remaining links take over its part of the file.");
+                if (links.Any(l => !IsDropped(l))) Tell("A link dropped out, so the remaining links take over its part of the file.", StoryKind.Problem);
             }
             var rising = lastTotal == 0 || total > lastTotal * 1.10;
             lastTotal = total;
@@ -152,7 +152,7 @@ public sealed partial class SegmentedDownloader
                 probationWindows = 0;
                 droppedAtProbation = DroppedLinks.Count;
                 speedBeforeProbation = total;
-                Tell($"Speed was still rising, so {LinkName(next)} joined on trial.");
+                Tell($"Speed was still rising, so {LinkName(next)} joined on trial.", StoryKind.Link);
                 continue;
             }
 

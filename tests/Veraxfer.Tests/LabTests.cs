@@ -364,3 +364,24 @@ public class SourceParserTests
         Assert.Throws<InvalidDataException>(() => Metalink.Parse(xml));
     }
 }
+
+public class DiagnosticsTests
+{
+    [Fact]
+    public void A_report_leaves_out_private_details_but_keeps_what_helps()
+    {
+        var hash = new string('a', 64);
+        var token = "eyJhbGciOiJIUzI1NiJ9" + new string('Q', 40);
+        var text = Veraxfer.Engine.Store.Diagnostics.Redact(
+            $"GET https://cdn.example.com/f.bin?sig={token} from 192.168.1.20 and fe80::1:2:3:4 by adeeb@example.com sha {hash} server 93.184.216.34 at 10:15:22 token {token}");
+        Assert.DoesNotContain("sig=", text);
+        Assert.DoesNotContain("192.168.1.20", text);
+        Assert.DoesNotContain("fe80::", text);
+        Assert.DoesNotContain("adeeb@example.com", text);
+        Assert.DoesNotContain(token, text);
+        Assert.Contains("https://cdn.example.com/f.bin", text);
+        Assert.Contains(hash, text);
+        Assert.Contains("93.184.216.34", text);
+        Assert.Contains("10:15:22", text);
+    }
+}
