@@ -101,7 +101,8 @@ public sealed class JobManager : IDisposable
     {
         var job = new TransferJob { Kind = JobKind.Upload, DryRun = dryRun };
         job.LocalPath = localPath;
-        foreach (var d in destinations) job.Deliveries.Add(new DeliveryRun { Destination = d });
+        /* The same server twice would mean two uploads racing over one remote file. */
+        foreach (var d in destinations.Distinct()) job.Deliveries.Add(new DeliveryRun { Destination = d });
         Track(job);
         return job;
     }
@@ -220,8 +221,8 @@ public sealed class JobManager : IDisposable
         job.Downloader = downloader;
         downloader.Changed += (_, _) => Changed(job);
         if (request.DeliverTo is { Count: > 0 } && job.Deliveries.Count == 0)
-            foreach (var name in request.DeliverTo)
-                if (Destination(name) is { } d) job.Deliveries.Add(new DeliveryRun { Destination = d });
+            foreach (var d in request.DeliverTo.Select(Destination).OfType<DestinationProfile>().Distinct())
+                job.Deliveries.Add(new DeliveryRun { Destination = d });
 
         await downloader.RunAsync(ct).ConfigureAwait(false);
         job.Verification = downloader.Verification;
