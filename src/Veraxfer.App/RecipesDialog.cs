@@ -36,6 +36,8 @@ internal sealed class RecipesDialog : Form
                     MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             _manager.Settings.Recipes.Remove(r);
             if (string.Equals(_manager.Settings.BrowserRecipe, r.Name, StringComparison.OrdinalIgnoreCase)) _manager.Settings.BrowserRecipe = null;
+            foreach (var key in _manager.Settings.CategoryRecipes.Where(kv => string.Equals(kv.Value, r.Name, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToList())
+                _manager.Settings.CategoryRecipes.Remove(key);
             _manager.SaveSettings();
             Reload();
         };
@@ -127,10 +129,11 @@ internal sealed class RecipeDialog : FormDialog
     private readonly CheckBox _requireHash;
     private readonly CheckedListBox _deliver;
     private readonly ComboBox _backup;
+    private readonly CheckedListBox _defaultFor;
 
     public Recipe Recipe { get; private set; } = new();
 
-    public RecipeDialog(JobManager manager, Recipe? existing) : base(existing == null ? "Add recipe" : "Edit recipe", 600, 420)
+    public RecipeDialog(JobManager manager, Recipe? existing) : base(existing == null ? "Add recipe" : "Edit recipe", 600, 520)
     {
         _manager = manager;
         _existing = existing;
@@ -145,6 +148,10 @@ internal sealed class RecipeDialog : FormDialog
         _backup = Field("Back up replaced files", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 });
         _backup.Items.AddRange(new object[] { "Each server's own setting", "Always", "Never" });
         _backup.SelectedIndex = existing?.KeepBackup switch { true => 1, false => 2, _ => 0 };
+        _defaultFor = Field("Use by default for", new CheckedListBox { Height = 96, CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle });
+        foreach (var c in Enum.GetNames<Veraxfer.Engine.Download.FileCategory>())
+            _defaultFor.Items.Add(c, existing != null && manager.Settings.CategoryRecipes.TryGetValue(c, out var n) && string.Equals(n, existing.Name, StringComparison.OrdinalIgnoreCase));
+        new ToolTip().SetToolTip(_defaultFor, "New downloads of these kinds use this recipe when none is picked.");
     }
 
     protected override bool Validate(out string message)
@@ -167,6 +174,15 @@ internal sealed class RecipeDialog : FormDialog
         r.RequireSha256 = _requireHash.Checked;
         r.Destinations = _deliver.CheckedItems.Cast<string>().ToList();
         r.KeepBackup = _backup.SelectedIndex switch { 1 => true, 2 => false, _ => null };
+        /* Category defaults: ticked ones point here; unticked ones that pointed here (by old or new name) are cleared. */
+        foreach (var c in Enum.GetNames<Veraxfer.Engine.Download.FileCategory>())
+        {
+            var ticked = _defaultFor.CheckedItems.Cast<string>().Contains(c);
+            var current = _manager.Settings.CategoryRecipes.GetValueOrDefault(c);
+            if (ticked) _manager.Settings.CategoryRecipes[c] = name;
+            else if (current != null && (string.Equals(current, oldName, StringComparison.OrdinalIgnoreCase) || string.Equals(current, name, StringComparison.OrdinalIgnoreCase)))
+                _manager.Settings.CategoryRecipes.Remove(c);
+        }
         /* Renaming keeps the browser choice pointing at it. */
         if (_existing != null && string.Equals(_manager.Settings.BrowserRecipe, oldName, StringComparison.OrdinalIgnoreCase))
             _manager.Settings.BrowserRecipe = name;

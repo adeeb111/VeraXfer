@@ -158,7 +158,7 @@ if (command == "verify-receipt")
 }
 
 /* The same saved settings as the app: allowed metered links, default folder, speed limit. */
-using var manager = new JobManager();
+using var manager = new JobManager { ApplyCategoryRecipes = false };
 var known = manager.Links.Discover();
 foreach (var id in All("--allow-metered") ?? new())
 {

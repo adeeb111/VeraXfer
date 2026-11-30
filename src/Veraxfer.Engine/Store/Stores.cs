@@ -169,6 +169,10 @@ public sealed class Settings
     public string ScheduleText => ScheduleFrom is { } f && ScheduleTo is { } t ? $"{f:hh\\:mm}–{t:hh\\:mm}" : "";
 
     public List<Recipe> Recipes { get; set; } = new();
+    /// <summary>Default recipe per category (Documents, Software, Archives, Media, Other), by recipe name.</summary>
+    public Dictionary<string, string> CategoryRecipes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Finished transfers leave the Transfers list after this many hours (History keeps them); null = never.</summary>
+    public int? ClearFinishedAfterHours { get; set; } = 24;
     /// <summary>Recipe for downloads sent from the browser; null = none.</summary>
     public string? BrowserRecipe { get; set; }
 

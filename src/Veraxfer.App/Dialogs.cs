@@ -315,13 +315,14 @@ internal sealed class SettingsDialog : FormDialog
     private readonly DateTimePicker _from, _to;
     private readonly Label _browser;
 
-    private readonly ComboBox _units, _proxy, _browserRecipe;
+    private readonly ComboBox _units, _proxy, _browserRecipe, _clearAfter;
+    private static readonly (string Label, int? Hours)[] ClearChoices = { ("Never", null), ("After 1 hour", 1), ("After 1 day", 24), ("After 1 week", 168) };
     private readonly TextBox _proxyAddress;
 
     private readonly DpapiSecretStore _store;
     private readonly Label _masterState = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) };
 
-    public SettingsDialog(JobManager manager, DpapiSecretStore store) : base("Settings", 580, 680)
+    public SettingsDialog(JobManager manager, DpapiSecretStore store) : base("Settings", 580, 720)
     {
         _manager = manager;
         _store = store;
@@ -341,6 +342,10 @@ internal sealed class SettingsDialog : FormDialog
         scheduleRow.Controls.AddRange(new Control[] { _scheduleOn, _from, new Label { Text = "to", AutoSize = true, Margin = new Padding(6, 6, 6, 0) }, _to });
         Field("Scheduled hours", scheduleRow);
         new ToolTip().SetToolTip(_scheduleOn, "Downloads you mark \"scheduled hours only\" wait for these hours, pause when they end and continue the next time.");
+        _clearAfter = Field("Finished transfers", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 });
+        _clearAfter.Items.AddRange(ClearChoices.Select(c => (object)c.Label).ToArray());
+        _clearAfter.SelectedIndex = Math.Max(0, Array.FindIndex(ClearChoices, c => c.Hours == s.ClearFinishedAfterHours));
+        new ToolTip().SetToolTip(_clearAfter, "When finished transfers leave the Transfers list. History keeps them either way.");
         _units = Field("Show speeds in", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 });
         _units.Items.AddRange(new object[] { "MB/s - megabytes, how file sizes are measured", "Mbps - megabits, how internet plans are sold" });
         _units.SelectedIndex = s.SpeedInBits ? 1 : 0;
@@ -506,6 +511,7 @@ internal sealed class SettingsDialog : FormDialog
         s.WatchClipboard = _clipboard.Checked;
         s.AutoFindHashes = _hashes.Checked;
         s.PreferWired = _wired.Checked;
+        s.ClearFinishedAfterHours = ClearChoices[Math.Max(0, _clearAfter.SelectedIndex)].Hours;
         s.ScheduleFrom = _scheduleOn.Checked ? new TimeSpan(_from.Value.Hour, _from.Value.Minute, 0) : null;
         s.ScheduleTo = _scheduleOn.Checked ? new TimeSpan(_to.Value.Hour, _to.Value.Minute, 0) : null;
         s.PauseOnBattery = _battery.Checked;
