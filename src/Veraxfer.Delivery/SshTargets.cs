@@ -1,6 +1,7 @@
 using System.Text;
 using Renci.SshNet;
 using Renci.SshNet.Common;
+using Renci.SshNet.Messages.Transport;
 using Veraxfer.Engine.Delivery;
 
 namespace Veraxfer.Delivery;
