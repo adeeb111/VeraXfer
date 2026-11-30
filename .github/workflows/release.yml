@@ -4,7 +4,7 @@ name: release
 #  unexcepted high, known-exploited), scanner health, the secret scan of the actual package, and the SBOM's presence.
 on:
   push:
-    tags: ['v*.*.*']
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
 permissions:
   contents: read
 jobs:
@@ -24,9 +24,13 @@ jobs:
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: The tag must be exactly v + the version in Directory.Build.props
+        run: |
+          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -1)
+          [ "$TAG" = "v$version" ] || { echo "::error::tag $TAG does not match version $version"; exit 2; }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: VeraXfer-0.1.0-win-x64
+          name: VeraXfer-win-x64
           path: dist
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -48,4 +52,9 @@ jobs:
           cp results/SECURITY-STATUS.md "assets/SECURITY-STATUS-$TAG.md"
           (cd assets && sha256sum * > SHA256SUMS)
       - name: Create the release
-        run: gh release create "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --title "VeraXfer $TAG" --notes-file assets/SECURITY-STATUS-$TAG.md --verify-tag
+        run: |
+          # Notes: what changed (this version's CHANGELOG section), then the security status.
+          awk -v v="${TAG#v}" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+          { echo; echo "---"; echo; cat "assets/SECURITY-STATUS-$TAG.md"; } >> notes.md
+          gh release create "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --title "VeraXfer $TAG" --notes-file notes.md --verify-tag

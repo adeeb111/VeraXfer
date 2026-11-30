@@ -59,7 +59,7 @@ jobs:
         run: |
           mkdir -p out
           grype db update
-          grype db status -o json > out/grype-db-status.json || grype db status > out/grype-db-status.json
+          grype db status -o json > out/grype-db-status.json || { echo "::error::could not read the vulnerability database status"; exit 2; }
           python3 security/vulnmgmt/vulnmgmt.py db-check out/grype-db-status.json --max-age-hours 48 -o out/db.json
           python3 security/vulnmgmt/vulnmgmt.py feeds-check
       - name: SBOM of the shipped build (source graph + scanned release output)
@@ -97,7 +97,8 @@ jobs:
       - name: Rescan every published release's SBOM against today's advisories
         if: inputs.rescan-releases
         run: |
-          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName' > out/releases.txt
+          # Every release, however many (paged), not only the newest 100.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name' > out/releases.txt
           echo "published releases: $(wc -l < out/releases.txt)"
           while read -r tag; do
             [ -z "$tag" ] && continue
