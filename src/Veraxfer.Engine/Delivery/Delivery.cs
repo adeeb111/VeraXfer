@@ -289,6 +289,8 @@ public static class RemotePath
 public sealed class DeliveryRun
 {
     public required DestinationProfile Destination { get; init; }
+    /// <summary>From a recipe; null = the server's own Keep backup setting.</summary>
+    public bool? KeepBackup { get; init; }
     public DeliveryStep Step { get; set; } = DeliveryStep.Waiting;
     public string Message { get; set; } = "";
     public RemoteCheckLevel Check { get; set; }
@@ -456,7 +458,7 @@ public sealed class DeliveryCoordinator
             if (run.Check < run.Destination.MinimumCheck)
                 throw new InvalidOperationException("Below the minimum check level for this destination.");
 
-            if (run.Destination.KeepBackup && await target.ExistsAsync(final, ct).ConfigureAwait(false))
+            if ((run.KeepBackup ?? run.Destination.KeepBackup) && await target.ExistsAsync(final, ct).ConfigureAwait(false))
             {
                 Step(DeliveryStep.Backup, "Keeping a copy of the current file");
                 /* Milliseconds plus a short random part: two backups in the same second never collide. */
@@ -480,10 +482,10 @@ public sealed class DeliveryCoordinator
     }
 }
 
-/// <summary>CSV or JSON list of URLs, expected hashes and destinations, imported as jobs.</summary>
+/// <summary>CSV (url,sha256,destinations,recipe) or JSON list of URLs, expected hashes, destinations and recipes, imported as jobs.</summary>
 public static class ManifestParser
 {
-    public sealed record Entry(Uri Url, string? Sha256, IReadOnlyList<string> Destinations);
+    public sealed record Entry(Uri Url, string? Sha256, IReadOnlyList<string> Destinations, string? Recipe = null);
 
     /// <summary>Bounds for an imported list, so a huge or hostile file cannot exhaust memory.</summary>
     public const long MaxFileBytes = 5_000_000;
@@ -499,7 +501,7 @@ public static class ManifestParser
     }
 
     /// <summary>One entry, or the reason it is refused. Only http(s) links; a hash must be a real SHA-256.</summary>
-    private static Entry? Check(string? url, string? sha, IReadOnlyList<string> dests, out string? problem)
+    private static Entry? Check(string? url, string? sha, IReadOnlyList<string> dests, string? recipe, out string? problem)
     {
         problem = null;
         if (!Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri)) { problem = "not a web address"; return null; }
@@ -508,7 +510,7 @@ public static class ManifestParser
         /* A hash that is present but malformed is an error, never silently dropped: the person
            expects that file to be checked. */
         if (!string.IsNullOrWhiteSpace(sha) && !Sha256Text.TryParse(sha, out hash!)) { problem = "the SHA-256 is not 64 hex characters"; return null; }
-        return new Entry(uri, string.IsNullOrEmpty(hash) ? null : hash, dests);
+        return new Entry(uri, string.IsNullOrEmpty(hash) ? null : hash, dests, string.IsNullOrWhiteSpace(recipe) ? null : recipe.Trim());
     }
 
     public static IReadOnlyList<Entry> ParseCsv(IEnumerable<string> lines, List<string>? skipped = null)
@@ -522,7 +524,7 @@ public static class ManifestParser
             if (line.Length == 0 || line.StartsWith('#') || line.StartsWith("url,", StringComparison.OrdinalIgnoreCase)) continue;
             var cols = SplitCsv(line);
             var dests = cols.Count > 2 ? cols[2].Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : Array.Empty<string>();
-            if (Check(cols[0], cols.Count > 1 ? cols[1] : null, dests, out var problem) is { } entry) result.Add(entry);
+            if (Check(cols[0], cols.Count > 1 ? cols[1] : null, dests, cols.Count > 3 ? cols[3] : null, out var problem) is { } entry) result.Add(entry);
             else skipped?.Add($"Line {number}: {problem}");
             if (result.Count > MaxEntries) throw new InvalidDataException($"The list has more than {MaxEntries} entries.");
         }
@@ -559,6 +561,7 @@ public static class ManifestParser
         public string? Url { get; set; }
         public string? Sha256 { get; set; }
         public List<string>? Destinations { get; set; }
+        public string? Recipe { get; set; }
     }
 
     public static IReadOnlyList<Entry> ParseJson(string json, List<string>? skipped = null)
@@ -572,7 +575,7 @@ public static class ManifestParser
         var result = new List<Entry>();
         for (var i = 0; i < items.Count; i++)
         {
-            if (Check(items[i].Url, items[i].Sha256, (IReadOnlyList<string>?)items[i].Destinations ?? Array.Empty<string>(), out var problem) is { } entry)
+            if (Check(items[i].Url, items[i].Sha256, (IReadOnlyList<string>?)items[i].Destinations ?? Array.Empty<string>(), items[i].Recipe, out var problem) is { } entry)
                 result.Add(entry);
             else skipped?.Add($"Entry {i + 1}: {problem}");
         }

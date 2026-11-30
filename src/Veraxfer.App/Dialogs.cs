@@ -3,6 +3,7 @@ using System.Drawing;
 using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Download;
 using Veraxfer.Engine.Jobs;
+using Veraxfer.Engine.Store;
 
 namespace Veraxfer.App;
 
@@ -231,10 +232,11 @@ internal sealed class AddDownloadDialog : FormDialog
 {
     private readonly TextBox _url, _folder, _sha;
     private readonly CheckedListBox _deliver;
+    private readonly ComboBox _recipe;
 
     public DownloadRequest? Request { get; private set; }
 
-    public AddDownloadDialog(JobManager manager, string? url = null) : base("Add download", 600, 380)
+    public AddDownloadDialog(JobManager manager, string? url = null) : base("Add download", 600, 430)
     {
         Ok.Text = "Download";
         _url = Field("URL", new TextBox { Width = 400, Text = url ?? "" });
@@ -247,6 +249,19 @@ internal sealed class AddDownloadDialog : FormDialog
         foreach (var d in manager.Settings.Destinations) _deliver.Items.Add(d.Name);
         if (manager.Settings.Destinations.Count == 0) _deliver.Items.Add("(add servers under Destinations)", false);
         _deliver.Enabled = manager.Settings.Destinations.Count > 0;
+        _recipe = Field("Recipe", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 400 });
+        _recipe.Items.Add("None");
+        foreach (var r in manager.Settings.Recipes) _recipe.Items.Add(r);
+        _recipe.SelectedIndex = 0;
+        _recipe.Enabled = manager.Settings.Recipes.Count > 0;
+        /* Picking a recipe fills in its folder and ticks its servers; you can still change them. */
+        _recipe.SelectedIndexChanged += (_, _) =>
+        {
+            if (_recipe.SelectedItem is not Recipe r) return;
+            if (!string.IsNullOrWhiteSpace(r.Folder)) _folder.Text = r.Folder;
+            for (var i = 0; i < _deliver.Items.Count; i++)
+                if (r.Destinations.Contains(_deliver.Items[i]?.ToString() ?? "", StringComparer.OrdinalIgnoreCase)) _deliver.SetItemChecked(i, true);
+        };
     }
 
     protected override bool Validate(out string message)
@@ -275,6 +290,11 @@ internal sealed class AddDownloadDialog : FormDialog
             ExpectedSha256 = sha.Length > 0 ? sha : null,
             DeliverTo = _deliver.Enabled ? _deliver.CheckedItems.Cast<string>().ToList() : null,
         };
+        if (_recipe.SelectedItem is Recipe recipe)
+        {
+            /* The folder and servers on screen are what you chose; the recipe adds its hash rule and backup choice. */
+            Request = Request with { RequireSha256 = recipe.RequireSha256, KeepBackup = recipe.KeepBackup, Recipe = recipe.Name };
+        }
         return true;
     }
 }
@@ -287,7 +307,7 @@ internal sealed class SettingsDialog : FormDialog
     private readonly CheckBox _clipboard, _hashes;
     private readonly Label _browser;
 
-    private readonly ComboBox _units, _proxy;
+    private readonly ComboBox _units, _proxy, _browserRecipe;
     private readonly TextBox _proxyAddress;
 
     private readonly DpapiSecretStore _store;
@@ -331,6 +351,35 @@ internal sealed class SettingsDialog : FormDialog
         turnOff.Click += (_, _) => { TurnOffMaster(); Refresh(); };
         lockNow.Click += (_, _) => { _store.Lock(); Refresh(); };
         Refresh();
+        var keyRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Surface, Margin = new Padding(0, 3, 0, 3) };
+        var copyKey = Ui.Button("Copy my key", width: 120, icon: Glyph.Shield);
+        var exportKey = Ui.Button("Export…", width: 90);
+        var importKey = Ui.Button("Import…", width: 90);
+        keyRow.Controls.AddRange(new Control[] { copyKey, exportKey, importKey });
+        Field("Receipt key", keyRow);
+        var keyNote = Field("", new Label { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) });
+        void ShowKey()
+        {
+            try { keyNote.Text = $"Key ID {Receipts.KeyId(SigningKey.Get())}. Signs the receipts you save from History."; }
+            catch (System.Security.Cryptography.CryptographicException) { keyNote.Text = "The saved key could not be read. Import a key file, or remove signing.key to make a new one."; }
+        }
+        copyKey.Click += (_, _) =>
+        {
+            try
+            {
+                Ui.TrySetClipboard(Receipts.PublicKeyText(SigningKey.Get()));
+                keyNote.Text = "Copied. Send it to whoever checks your receipts (it is public, not secret).";
+            }
+            catch (System.Security.Cryptography.CryptographicException) { ShowKey(); }
+        };
+        exportKey.Click += (_, _) => ExportKey();
+        importKey.Click += (_, _) => { ImportKey(); ShowKey(); };
+        ShowKey();
+        _browserRecipe = Field("Browser downloads", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 });
+        _browserRecipe.Items.Add("No recipe");
+        foreach (var r in s.Recipes) _browserRecipe.Items.Add(r);
+        _browserRecipe.SelectedIndex = Math.Max(0, s.Recipes.FindIndex(r => string.Equals(r.Name, s.BrowserRecipe, StringComparison.OrdinalIgnoreCase)) + 1);
+        new ToolTip().SetToolTip(_browserRecipe, "Recipe used for downloads sent from the browser. Make recipes under Destinations › Recipes.");
         var connect = Field("Browser", Ui.Button("Connect browser", width: 150));
         _browser = Field("", new Label { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) });
         UpdateBrowserText();
@@ -385,6 +434,38 @@ internal sealed class SettingsDialog : FormDialog
         if (!_store.RemoveMasterPassword(current)) Warn("That is not the master password.");
     }
 
+    private void ExportKey()
+    {
+        var first = Ask("Password for the key file (at least 8 characters)", "Export receipt key",
+            "Import this file on your other PC so both sign as you. Anyone with the file and the password can sign as you.", "Next");
+        if (first == null) return;
+        if (first.Length < 8) { Warn("Use at least 8 characters."); return; }
+        var again = Ask("Type it again", "Export receipt key", "", "Export");
+        if (again == null) return;
+        if (again != first) { Warn("The two did not match. Nothing was exported."); return; }
+        using var save = new SaveFileDialog { FileName = "VeraXfer receipt key.vxkey", Filter = "VeraXfer key (*.vxkey)|*.vxkey" };
+        if (save.ShowDialog(this) != DialogResult.OK) return;
+        try { File.WriteAllText(save.FileName, Receipts.Export(SigningKey.Get(), first)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            Warn($"Could not export the key: {ex.Message}");
+        }
+    }
+
+    private void ImportKey()
+    {
+        using var open = new OpenFileDialog { Filter = "VeraXfer key (*.vxkey)|*.vxkey", Title = "Import receipt key" };
+        if (open.ShowDialog(this) != DialogResult.OK) return;
+        if (SigningKey.Exists && MessageBox.Show(this,
+                "Replace this PC's receipt key? Receipts you already sent still check against the old key.",
+                "Import receipt key", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        var password = Ask("Password of the key file", "Import receipt key", "", "Import");
+        if (password == null) return;
+        try { SigningKey.Replace(Receipts.Import(File.ReadAllText(open.FileName), password)); }
+        catch (System.Security.Cryptography.CryptographicException) { Warn("Wrong password, or not a VeraXfer key file. Nothing was changed."); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Warn($"Could not read the key file: {ex.Message}"); }
+    }
+
     private void Warn(string text) => MessageBox.Show(this, text, "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
     private void UpdateBrowserText() => _browser.Text = NativeHost.IsRegistered()
@@ -401,6 +482,7 @@ internal sealed class SettingsDialog : FormDialog
         s.WatchClipboard = _clipboard.Checked;
         s.AutoFindHashes = _hashes.Checked;
         s.SpeedInBits = _units.SelectedIndex == 1;
+        s.BrowserRecipe = _browserRecipe.SelectedItem is Recipe recipe ? recipe.Name : null;
         var mode = (Veraxfer.Engine.Links.ProxyMode)_proxy.SelectedIndex;
         if (mode == Veraxfer.Engine.Links.ProxyMode.Manual && !Veraxfer.Engine.Links.NetworkProxy.TryParse(_proxyAddress.Text, out _, out var problem))
         {

@@ -1,0 +1,166 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace Veraxfer.Engine.Store;
+
+/// <summary>The result of checking a receipt. <see cref="Valid"/> is false for any doubt.</summary>
+public sealed record ReceiptCheck(bool Valid, string Message, string? KeyId = null, string? FileName = null, string? Sha256 = null);
+
+/// <summary>
+/// Signed receipts. A receipt is the History record as JSON plus an ECDSA P-256 signature (ES256)
+/// over it, made with a key kept on this PC. Anyone with the receipt can check that nothing in it
+/// changed since it was signed; comparing the key ID with the sender's shared key shows who signed it.
+///
+/// What is signed is the receipt object written compactly (property order kept, no spaces), so a
+/// file whose spacing or line endings changed still checks, while any changed value does not.
+/// </summary>
+public static class Receipts
+{
+    public const string Algorithm = "ES256";
+    public const string PublicKeyPrefix = "vxpub1:";
+    /// <summary>A receipt is small; anything larger is refused before parsing.</summary>
+    public const int MaxBytes = 1_000_000;
+    /// <summary>PBKDF2 rounds for an exported key file (the same strength as the master password).</summary>
+    public const int ExportIterations = 600_000;
+
+    public static ECDsa NewKey() => ECDsa.Create(ECCurve.NamedCurves.nistP256);
+
+    /// <summary>The public key as one line to share: <c>vxpub1:</c> + base64 of the SubjectPublicKeyInfo.</summary>
+    public static string PublicKeyText(ECDsa key) => PublicKeyPrefix + Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+
+    /// <summary>Short ID to read out or compare by eye: the first 80 bits of the key's SHA-256, as 5 groups of 4.</summary>
+    public static string KeyId(ECDsa key) => KeyId(key.ExportSubjectPublicKeyInfo());
+
+    private static string KeyId(byte[] spki)
+    {
+        var hex = Convert.ToHexString(SHA256.HashData(spki))[..20];
+        return string.Join("-", Enumerable.Range(0, 5).Select(i => hex.Substring(i * 4, 4)));
+    }
+
+    /// <summary>The signed receipt for one History record, as indented JSON.</summary>
+    public static string Sign(TransferRecord record, ECDsa key)
+    {
+        using var payload = JsonDocument.Parse(HistoryStore.Receipt(record));
+        var signature = key.SignData(Canonical(payload.RootElement), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
+        {
+            w.WriteStartObject();
+            w.WritePropertyName("receipt");
+            payload.RootElement.WriteTo(w);
+            w.WriteStartObject("signature");
+            w.WriteString("algorithm", Algorithm);
+            w.WriteString("keyId", KeyId(key));
+            w.WriteString("publicKey", PublicKeyText(key));
+            w.WriteString("value", Convert.ToBase64String(signature));
+            w.WriteEndObject();
+            w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    /// <summary>
+    /// Checks a receipt. With <paramref name="trusted"/> (a shared public key or a key ID) the
+    /// receipt must also be signed by that key; without it, a good signature is reported with the
+    /// key ID so the reader can compare it.
+    /// </summary>
+    public static ReceiptCheck Verify(string json, string? trusted = null)
+    {
+        if (Encoding.UTF8.GetByteCount(json) > MaxBytes) return new(false, "This file is too large to be a receipt.");
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 16 }); }
+        catch (JsonException) { return new(false, "This is not a receipt: the file is not valid JSON."); }
+        using (doc)
+        {
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("receipt", out var receipt) || receipt.ValueKind != JsonValueKind.Object)
+                return new(false, "This is not a signed receipt.");
+            var fileName = Text(receipt, "FileName");
+            var sha = Text(receipt, "Sha256");
+            if (!root.TryGetProperty("signature", out var sig) || sig.ValueKind != JsonValueKind.Object)
+                return new(false, "This receipt is not signed.", null, fileName, sha);
+            if (Text(sig, "algorithm") != Algorithm)
+                return new(false, $"Unknown signature type '{Text(sig, "algorithm")}'.", null, fileName, sha);
+
+            if (!TryReadPublicKey(Text(sig, "publicKey"), out var spki))
+                return new(false, "The receipt's public key is not readable.", null, fileName, sha);
+            byte[] value;
+            try { value = Convert.FromBase64String(Text(sig, "value") ?? ""); }
+            catch (FormatException) { return new(false, "The signature is not readable.", null, fileName, sha); }
+
+            using var key = ECDsa.Create();
+            try
+            {
+                key.ImportSubjectPublicKeyInfo(spki, out _);
+                if (key.KeySize != 256) return new(false, "The receipt's key is not a P-256 key.", null, fileName, sha);
+            }
+            catch (CryptographicException) { return new(false, "The receipt's public key is not readable.", null, fileName, sha); }
+
+            var id = KeyId(spki);
+            if (!key.VerifyData(Canonical(receipt), value, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
+                return new(false, "Changed after signing: the signature does not match the receipt.", id, fileName, sha);
+
+            if (trusted == null)
+                return new(true, $"Signature is good. Signed by key {id}: compare it with the sender's key.", id, fileName, sha);
+            if (!Matches(trusted, spki, id))
+                return new(false, $"Signed, but by a different key ({id}).", id, fileName, sha);
+            return new(true, $"Signature is good and the key ({id}) is the one you gave.", id, fileName, sha);
+        }
+    }
+
+    /// <summary>A key file for another PC: the private key, encrypted with a password (PKCS#8, AES-256, PBKDF2-SHA256).</summary>
+    public static string Export(ECDsa key, string password) =>
+        key.ExportEncryptedPkcs8PrivateKeyPem(password,
+            new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, ExportIterations));
+
+    /// <summary>Reads a key file made by <see cref="Export"/>. Throws CryptographicException for a wrong password or a bad file.</summary>
+    public static ECDsa Import(string pem, string password)
+    {
+        if (pem.Length > 64_000) throw new CryptographicException("This is not a VeraXfer key file.");
+        var key = ECDsa.Create();
+        try
+        {
+            key.ImportFromEncryptedPem(pem, password);
+            if (key.KeySize != 256) throw new CryptographicException("This is not a P-256 key.");
+            return key;
+        }
+        catch
+        {
+            key.Dispose();
+            throw;
+        }
+    }
+
+    private static bool TryReadPublicKey(string? text, out byte[] spki)
+    {
+        spki = Array.Empty<byte>();
+        var t = text?.Trim() ?? "";
+        if (t.StartsWith(PublicKeyPrefix, StringComparison.Ordinal)) t = t[PublicKeyPrefix.Length..];
+        if (t.Length == 0 || t.Length > 4000) return false;
+        try { spki = Convert.FromBase64String(t); return true; }
+        catch (FormatException) { return false; }
+    }
+
+    /// <summary>A shared public key (vxpub1:...) or a key ID, spaces, dashes and case ignored.</summary>
+    private static bool Matches(string trusted, byte[] spki, string id)
+    {
+        var t = trusted.Trim();
+        if (t.StartsWith(PublicKeyPrefix, StringComparison.Ordinal))
+            return TryReadPublicKey(t, out var given) && CryptographicOperations.FixedTimeEquals(given, spki);
+        static string Plain(string s) => new(s.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+        var p = Plain(t);
+        return p.Length >= 16 && Plain(id).StartsWith(p, StringComparison.Ordinal);
+    }
+
+    private static string? Text(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static byte[] Canonical(JsonElement e)
+    {
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms)) e.WriteTo(w);
+        return ms.ToArray();
+    }
+}

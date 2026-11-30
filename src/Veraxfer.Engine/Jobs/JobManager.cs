@@ -95,6 +95,9 @@ public sealed class JobManager : IDisposable
     public DestinationProfile? Destination(string name) =>
         Settings.Destinations.FirstOrDefault(d => string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase));
 
+    public Recipe? FindRecipe(string? name) => string.IsNullOrWhiteSpace(name) ? null :
+        Settings.Recipes.FirstOrDefault(r => string.Equals(r.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+
     public TransferJob AddDownload(DownloadRequest request)
     {
         var job = new TransferJob { Kind = JobKind.Download, Request = request };
@@ -237,7 +240,7 @@ public sealed class JobManager : IDisposable
         downloader.Changed += (_, _) => Changed(job);
         if (request.DeliverTo is { Count: > 0 } && job.Deliveries.Count == 0)
             foreach (var d in request.DeliverTo.Select(Destination).OfType<DestinationProfile>().Distinct())
-                job.Deliveries.Add(new DeliveryRun { Destination = d });
+                job.Deliveries.Add(new DeliveryRun { Destination = d, KeepBackup = request.KeepBackup });
 
         await downloader.RunAsync(ct).ConfigureAwait(false);
         job.Verification = downloader.Verification;
@@ -255,6 +258,12 @@ public sealed class JobManager : IDisposable
                 job.State = JobState.Failed;
                 job.Error = downloader.Error;
                 break;
+        }
+        /* A recipe that requires a SHA-256 delivers nothing on a weaker check or none at all. */
+        if (request.RequireSha256 && job.State == JobState.Running && job.Verification?.State != VerificationState.Verified)
+        {
+            job.State = JobState.VerificationFailed;
+            job.Error = "No SHA-256 to check this file against, and its recipe needs one. The file was kept but not delivered.";
         }
     }
 
@@ -404,6 +413,7 @@ public sealed class JobManager : IDisposable
                     At = r.FinishedAt ?? DateTime.Now,
                 }).ToList(),
                 Error = job.Error,
+                Recipe = job.Request?.Recipe,
             });
         }
         catch (IOException) { }

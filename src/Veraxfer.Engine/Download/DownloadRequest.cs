@@ -2,8 +2,14 @@ using System.Net.Http.Headers;
 
 namespace Veraxfer.Engine.Download;
 
-public sealed class DownloadRequest
+/// <summary>
+/// A record so a recipe can make a changed copy (<c>with</c>). ToString is overridden: the default
+/// would print the cookies and the sign-in header.
+/// </summary>
+public sealed record DownloadRequest
 {
+    public override string ToString() => "DownloadRequest";
+
     public required Uri Url { get; init; }
     public required string OutputFolder { get; init; }
     public string? FileName { get; init; }
@@ -28,4 +34,13 @@ public sealed class DownloadRequest
     public IReadOnlyList<string>? PinnedLinks { get; init; }
 
     public int MaxConnectionsPerLink { get; init; } = 8;
+
+    /// <summary>Deliver only if the file matched a SHA-256 (from the publisher, a list or you).</summary>
+    public bool RequireSha256 { get; init; }
+
+    /// <summary>Keep a backup of a file being replaced on the server; null = each server's own setting.</summary>
+    public bool? KeepBackup { get; init; }
+
+    /// <summary>The recipe this download came from, for History and the receipt.</summary>
+    public string? Recipe { get; init; }
 }

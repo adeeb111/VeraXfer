@@ -289,11 +289,10 @@ internal sealed partial class MainForm : Form
         ShowSection("Transfers");
     }
 
-    private DownloadRequest WithDefaults(DownloadRequest r) => new()
+    private DownloadRequest WithDefaults(DownloadRequest r) => r with
     {
-        Url = r.Url, OutputFolder = string.IsNullOrWhiteSpace(r.OutputFolder) ? _manager.Settings.DefaultFolder : r.OutputFolder,
-        FileName = r.FileName, CookieHeader = r.CookieHeader, Referrer = r.Referrer, UserAgent = r.UserAgent,
-        ExpectedSha256 = r.ExpectedSha256, AutoFindHash = _manager.Settings.AutoFindHashes, DeliverTo = r.DeliverTo,
+        OutputFolder = string.IsNullOrWhiteSpace(r.OutputFolder) ? _manager.Settings.DefaultFolder : r.OutputFolder,
+        AutoFindHash = _manager.Settings.AutoFindHashes,
     };
 
     /// <summary>A URL from the browser extension or the command line: start right away.</summary>
@@ -304,7 +303,7 @@ internal sealed partial class MainForm : Form
             if (IsHandleCreated) BeginInvoke(new Action(() => MessageBox.Show(this, "That link could not be downloaded: only http and https addresses work.", "VeraXfer")));
             return;
         }
-        void Add() => _manager.AddDownload(new DownloadRequest
+        void Add() => _manager.AddDownload(WithBrowserRecipe(new DownloadRequest
         {
             Url = uri,
             OutputFolder = _manager.Settings.DefaultFolder,
@@ -313,10 +312,14 @@ internal sealed partial class MainForm : Form
             CookieHeader = cookie,
             UserAgent = userAgent,
             AutoFindHash = _manager.Settings.AutoFindHashes,
-        });
+        }));
         if (IsHandleCreated) BeginInvoke(new Action(() => { Add(); BringToFront(); Activate(); ShowSection("Transfers"); }));
         else Load += (_, _) => Add();
     }
+
+    /// <summary>The recipe chosen in Settings for browser downloads, if it still exists.</summary>
+    private DownloadRequest WithBrowserRecipe(DownloadRequest r) =>
+        _manager.FindRecipe(_manager.Settings.BrowserRecipe) is { } recipe ? recipe.ApplyTo(r) : r;
 
     private void UploadFiles(IEnumerable<string> files)
     {
@@ -347,14 +350,22 @@ internal sealed partial class MainForm : Form
         {
             var skipped = new List<string>();
             var entries = ManifestParser.Parse(dlg.FileName, skipped);
-            var unknown = entries.SelectMany(e => e.Destinations).Where(n => _manager.Destination(n) == null).Distinct().ToList();
+            /* An entry naming a recipe that does not exist is skipped: guessing could deliver it somewhere wrong. */
+            var noRecipe = entries.Where(e => e.Recipe != null && _manager.FindRecipe(e.Recipe) == null).ToList();
+            foreach (var e in noRecipe) skipped.Add($"{e.Url.Host}: no recipe named {e.Recipe}");
+            entries = entries.Except(noRecipe).ToList();
+            var unknown = entries.SelectMany(e => e.Destinations.Concat(_manager.FindRecipe(e.Recipe)?.Destinations ?? new()))
+                .Where(n => _manager.Destination(n) == null).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             foreach (var e in entries)
-                _manager.AddDownload(new DownloadRequest
+            {
+                var request = new DownloadRequest
                 {
                     Url = e.Url, OutputFolder = _manager.Settings.DefaultFolder, ExpectedSha256 = e.Sha256,
                     ExpectedSha256Source = Engine.Verify.HashSource.Manifest, DeliverTo = e.Destinations,
                     AutoFindHash = _manager.Settings.AutoFindHashes,
-                });
+                };
+                _manager.AddDownload(_manager.FindRecipe(e.Recipe) is { } recipe ? recipe.ApplyTo(request) : request);
+            }
             var note = unknown.Count > 0 ? $"\n\nUnknown destinations skipped: {string.Join(", ", unknown)}" : "";
             if (skipped.Count > 0)
                 note += $"\n\n{skipped.Count} not imported:\n" + string.Join("\n", skipped.Take(10)) + (skipped.Count > 10 ? "\n…" : "");
