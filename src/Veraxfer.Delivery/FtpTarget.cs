@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using FluentFTP;
+using FluentFTP.Exceptions;
 using Veraxfer.Engine.Delivery;
 
 namespace Veraxfer.Delivery;
