@@ -300,7 +300,8 @@ internal sealed class MainForm : Form
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         try
         {
-            var entries = ManifestParser.Parse(dlg.FileName);
+            var skipped = new List<string>();
+            var entries = ManifestParser.Parse(dlg.FileName, skipped);
             var unknown = entries.SelectMany(e => e.Destinations).Where(n => _manager.Destination(n) == null).Distinct().ToList();
             foreach (var e in entries)
                 _manager.AddDownload(new DownloadRequest
@@ -309,10 +310,12 @@ internal sealed class MainForm : Form
                     ExpectedSha256Source = Engine.Verify.HashSource.Manifest, DeliverTo = e.Destinations,
                     AutoFindHash = _manager.Settings.AutoFindHashes,
                 });
-            var note = unknown.Count > 0 ? $"\n\nUnknown destinations were skipped: {string.Join(", ", unknown)}" : "";
+            var note = unknown.Count > 0 ? $"\n\nUnknown destinations skipped: {string.Join(", ", unknown)}" : "";
+            if (skipped.Count > 0)
+                note += $"\n\n{skipped.Count} not imported:\n" + string.Join("\n", skipped.Take(10)) + (skipped.Count > 10 ? "\n…" : "");
             MessageBox.Show(this, $"Added {entries.Count} transfer{(entries.Count == 1 ? "" : "s")}.{note}", "VeraXfer");
         }
-        catch (Exception ex) when (ex is IOException or JsonException)
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
             MessageBox.Show(this, $"Could not read that list: {ex.Message}", "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }

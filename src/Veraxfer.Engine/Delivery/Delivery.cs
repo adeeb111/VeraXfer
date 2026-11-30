@@ -128,8 +128,9 @@ public sealed class SecretBroker : ISecretStore
 public sealed class MemorySecretStore : ISecretStore
 {
     private readonly Dictionary<string, string> _values = new();
-    public string? Get(string key) => _values.TryGetValue(key, out var v) ? v : null;
-    public void Set(string key, string? value) { if (value == null) _values.Remove(key); else _values[key] = value; }
+    private readonly object _lock = new();
+    public string? Get(string key) { lock (_lock) return _values.TryGetValue(key, out var v) ? v : null; }
+    public void Set(string key, string? value) { lock (_lock) { if (value == null) _values.Remove(key); else _values[key] = value; } }
 }
 
 /// <summary>
@@ -150,27 +151,51 @@ public sealed class HostKeyStore
     }
 
     /// <summary>Returns true when the connection may continue.</summary>
+    private readonly SemaphoreSlim _approving = new(1, 1);
+
     public bool Check(string host, int port, string fingerprint)
     {
         var id = $"{host}:{port}";
         lock (_lock)
         {
-            if (_keys.TryGetValue(id, out var known)) return string.Equals(known, fingerprint, StringComparison.Ordinal);
+            if (_keys.TryGetValue(id, out var known)) return string.Equals(known, fingerprint, StringComparison.OrdinalIgnoreCase);
         }
-        if (ApproveNewHost?.Invoke(id, fingerprint) != true) return false;
-        lock (_lock)
+        /* One question at a time: two connections to the same new server ask once. */
+        _approving.Wait();
+        try
         {
-            _keys[id] = fingerprint;
-            JsonFile.Save(_path, _keys);
+            lock (_lock)
+            {
+                if (_keys.TryGetValue(id, out var known)) return string.Equals(known, fingerprint, StringComparison.OrdinalIgnoreCase);
+            }
+            if (ApproveNewHost?.Invoke(id, fingerprint) != true) return false;
+            lock (_lock)
+            {
+                _keys[id] = fingerprint;
+                /* Approved by the person: trusted for this session even if it cannot be saved. */
+                try { JsonFile.Save(_path, _keys); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            return true;
         }
-        return true;
+        finally { _approving.Release(); }
     }
 
     public void Forget(string host, int port)
     {
-        lock (_lock) { _keys.Remove($"{host}:{port}"); JsonFile.Save(_path, _keys); }
+        lock (_lock)
+        {
+            /* Saved first: a failed save never leaves a forgotten key trusted again after restart. */
+            var remaining = new Dictionary<string, string>(_keys, StringComparer.OrdinalIgnoreCase);
+            remaining.Remove($"{host}:{port}");
+            JsonFile.Save(_path, remaining);
+            _keys.Remove($"{host}:{port}");
+        }
     }
 }
+
+/// <summary>A delivery failure that retrying cannot fix.</summary>
+public sealed class PermanentDeliveryException(string message) : Exception(message);
 
 public sealed class HostKeyRejectedException : Exception
 {
@@ -298,7 +323,10 @@ public sealed class DeliveryCoordinator
     {
         var size = new FileInfo(localPath).Length;
         var name = Path.GetFileName(localPath);
-        if (name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Unverified .part files are never delivered.");
+        /* VeraXfer's own unfinished downloads (a .part with its resume checkpoint beside it) are
+           never delivered; a genuine file that happens to end in .part is. */
+        if (name.EndsWith(".part", StringComparison.OrdinalIgnoreCase) && File.Exists(localPath + ".vxstate"))
+            throw new InvalidOperationException("Unfinished downloads (.part) are never delivered.");
         var final = RemotePath.Combine(run.Destination.RemoteFolder, name);
         run.RemotePath = final;
 
@@ -310,7 +338,15 @@ public sealed class DeliveryCoordinator
                 await DeliverOnceAsync(run, localPath, localSha256, size, final, changed, ct, dryRun).ConfigureAwait(false);
                 return;
             }
-            catch (Exception ex) when (IsPermanent(ex) || run.Attempts >= MaxAttempts || ct.IsCancellationRequested)
+            catch (Exception) when (ct.IsCancellationRequested)
+            {
+                /* Paused, not failed: Resume picks this delivery up again. */
+                run.Step = DeliveryStep.Waiting;
+                run.Message = "Paused";
+                changed?.Invoke();
+                throw new OperationCanceledException(ct);
+            }
+            catch (Exception ex) when (IsPermanent(ex) || run.Attempts >= MaxAttempts)
             {
                 run.Step = DeliveryStep.Failed;
                 run.Message = Describe(ex);
@@ -333,10 +369,24 @@ public sealed class DeliveryCoordinator
         return root == ex || ex.Message.Contains(root.Message) ? ex.Message : $"{ex.Message.Replace(" See InnerException for more info.", "")} ({root.Message})";
     }
 
+    /// <summary>
+    /// Failures that a retry cannot fix: refused keys or logins, missing permission, a policy
+    /// the destination cannot meet. Network trouble and a damaged copy are retried. An explicit
+    /// list of types, never a guess from the type's name.
+    /// </summary>
     private static bool IsPermanent(Exception ex) =>
         ex is HostKeyRejectedException or UnauthorizedAccessException or InvalidOperationException or ArgumentException
-        || ex.GetType().Name.Contains("Authentication", StringComparison.Ordinal)
-        || ex.GetType().Name.Contains("Permission", StringComparison.Ordinal);
+            or System.Security.Authentication.AuthenticationException or PermanentDeliveryException
+        || PermanentTypeNames.Contains(ex.GetType().FullName ?? "");
+
+    /// <summary>Library exceptions (SSH.NET, FluentFTP) that mean a retry cannot help, named exactly.</summary>
+    private static readonly HashSet<string> PermanentTypeNames = new(StringComparer.Ordinal)
+    {
+        "Renci.SshNet.Common.SshAuthenticationException",
+        "Renci.SshNet.Common.SftpPermissionDeniedException",
+        "FluentFTP.Exceptions.FtpAuthenticationException",
+        "FluentFTP.Exceptions.FtpSecurityNotAvailableException",
+    };
 
     private async Task DeliverOnceAsync(DeliveryRun run, string localPath, string localSha256, long size, string final,
         Action? changed, CancellationToken ct, bool dryRun)
@@ -381,13 +431,14 @@ public sealed class DeliveryCoordinator
 
             Step(DeliveryStep.VerifyRemote, "Verifying the copy at the destination");
             var remoteSize = await target.RemoteSizeAsync(staged, ct).ConfigureAwait(false);
-            if (remoteSize != size) throw new IOException($"Size mismatch at destination ({remoteSize} vs {size}).");
-            run.Check = RemoteCheckLevel.SizeOnly;
+            /* A destination that cannot report a size is not a mismatch: the hash check decides. */
+            if (remoteSize is { } got && got != size) throw new IOException($"Size mismatch at destination ({got:N0} vs {size:N0} bytes).");
+            if (remoteSize != null) run.Check = RemoteCheckLevel.SizeOnly;
             if (caps.HashMethod != RemoteHashMethod.None)
             {
                 var remoteHash = await target.RemoteSha256Async(staged, ct).ConfigureAwait(false);
                 if (remoteHash == null && run.Destination.MinimumCheck == RemoteCheckLevel.Verified)
-                    throw new IOException("The destination could not hash the file.");
+                    throw new PermanentDeliveryException($"{run.Destination.Name} could not compute a SHA-256, and this server requires Verified.");
                 if (remoteHash != null)
                 {
                     if (!string.Equals(remoteHash, localSha256, StringComparison.OrdinalIgnoreCase))
@@ -401,7 +452,8 @@ public sealed class DeliveryCoordinator
             if (run.Destination.KeepBackup && await target.ExistsAsync(final, ct).ConfigureAwait(false))
             {
                 Step(DeliveryStep.Backup, "Keeping a copy of the current file");
-                var backup = $"{final}.bak-{DateTime.Now:yyyyMMdd-HHmmss}";
+                /* Milliseconds plus a short random part: two backups in the same second never collide. */
+                var backup = $"{final}.bak-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid().ToString("N")[..4]}";
                 await target.CopyAsync(final, backup, ct).ConfigureAwait(false);
                 run.BackupPath = backup;
             }
@@ -430,29 +482,67 @@ public static class ManifestParser
     public const long MaxFileBytes = 5_000_000;
     public const int MaxEntries = 10_000;
 
-    public static IReadOnlyList<Entry> Parse(string path)
+    /// <param name="skipped">Receives one short line per entry that was not imported, with its reason.</param>
+    public static IReadOnlyList<Entry> Parse(string path, List<string>? skipped = null)
     {
         if (new FileInfo(path).Length > MaxFileBytes) throw new InvalidDataException($"The list is larger than {MaxFileBytes / 1_000_000} MB.");
         return Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase)
-            ? ParseJson(File.ReadAllText(path))
-            : ParseCsv(File.ReadAllLines(path));
+            ? ParseJson(File.ReadAllText(path), skipped)
+            : ParseCsv(File.ReadAllLines(path), skipped);
     }
 
-    public static IReadOnlyList<Entry> ParseCsv(IEnumerable<string> lines)
+    /// <summary>One entry, or the reason it is refused. Only http(s) links; a hash must be a real SHA-256.</summary>
+    private static Entry? Check(string? url, string? sha, IReadOnlyList<string> dests, out string? problem)
+    {
+        problem = null;
+        if (!Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri)) { problem = "not a web address"; return null; }
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) { problem = "only http and https links can be downloaded"; return null; }
+        string? hash = null;
+        /* A hash that is present but malformed is an error, never silently dropped: the person
+           expects that file to be checked. */
+        if (!string.IsNullOrWhiteSpace(sha) && !Sha256Text.TryParse(sha, out hash!)) { problem = "the SHA-256 is not 64 hex characters"; return null; }
+        return new Entry(uri, string.IsNullOrEmpty(hash) ? null : hash, dests);
+    }
+
+    public static IReadOnlyList<Entry> ParseCsv(IEnumerable<string> lines, List<string>? skipped = null)
     {
         var result = new List<Entry>();
+        var number = 0;
         foreach (var raw in lines)
         {
+            number++;
             var line = raw.Trim();
             if (line.Length == 0 || line.StartsWith('#') || line.StartsWith("url,", StringComparison.OrdinalIgnoreCase)) continue;
-            var cols = line.Split(',');
-            if (!Uri.TryCreate(cols[0].Trim(), UriKind.Absolute, out var uri)) continue;
-            var sha = cols.Length > 1 && Sha256Text.TryParse(cols[1], out var h) ? h : null;
-            var dests = cols.Length > 2 ? cols[2].Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : Array.Empty<string>();
-            result.Add(new Entry(uri, sha, dests));
+            var cols = SplitCsv(line);
+            var dests = cols.Count > 2 ? cols[2].Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : Array.Empty<string>();
+            if (Check(cols[0], cols.Count > 1 ? cols[1] : null, dests, out var problem) is { } entry) result.Add(entry);
+            else skipped?.Add($"Line {number}: {problem}");
             if (result.Count > MaxEntries) throw new InvalidDataException($"The list has more than {MaxEntries} entries.");
         }
         return result;
+    }
+
+    /// <summary>CSV fields; a field in double quotes may contain commas ("" is a quote).</summary>
+    private static List<string> SplitCsv(string line)
+    {
+        var fields = new List<string>();
+        var current = new System.Text.StringBuilder();
+        var quoted = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            if (quoted)
+            {
+                if (c == '"' && i + 1 < line.Length && line[i + 1] == '"') { current.Append('"'); i++; }
+                else if (c == '"') quoted = false;
+                else current.Append(c);
+            }
+            else if (c == '"') quoted = true;
+            else if (c == ',') { fields.Add(current.ToString().Trim()); current.Clear(); }
+            else current.Append(c);
+        }
+        fields.Add(current.ToString().Trim());
+        return fields;
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true, MaxDepth = 8 };
@@ -464,14 +554,22 @@ public static class ManifestParser
         public List<string>? Destinations { get; set; }
     }
 
-    public static IReadOnlyList<Entry> ParseJson(string json)
+    public static IReadOnlyList<Entry> ParseJson(string json, List<string>? skipped = null)
     {
-        if (json.Length > MaxFileBytes) throw new InvalidDataException($"The list is larger than {MaxFileBytes / 1_000_000} MB.");
-        var items = JsonSerializer.Deserialize<List<JsonEntry>>(json, JsonOptions) ?? new();
+        if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxFileBytes)
+            throw new InvalidDataException($"The list is larger than {MaxFileBytes / 1_000_000} MB.");
+        List<JsonEntry> items;
+        try { items = JsonSerializer.Deserialize<List<JsonEntry>>(json, JsonOptions) ?? new(); }
+        catch (JsonException ex) { throw new InvalidDataException($"The list is not valid JSON ({ex.Message}).", ex); }
         if (items.Count > MaxEntries) throw new InvalidDataException($"The list has more than {MaxEntries} entries.");
-        return items.Where(i => Uri.TryCreate(i.Url, UriKind.Absolute, out _))
-            .Select(i => new Entry(new Uri(i.Url!), Sha256Text.TryParse(i.Sha256, out var h) ? h : null, (IReadOnlyList<string>?)i.Destinations ?? Array.Empty<string>()))
-            .ToList();
+        var result = new List<Entry>();
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (Check(items[i].Url, items[i].Sha256, (IReadOnlyList<string>?)items[i].Destinations ?? Array.Empty<string>(), out var problem) is { } entry)
+                result.Add(entry);
+            else skipped?.Add($"Entry {i + 1}: {problem}");
+        }
+        return result;
     }
 }
 

@@ -105,6 +105,23 @@ public class ParsingTests
         Assert.Equal(sha, json[0].Sha256);
     }
 
+    [Fact]
+    public void Manifest_reports_every_line_it_skips_and_reads_quoted_commas()
+    {
+        var skipped = new List<string>();
+        var csv = ManifestParser.ParseCsv(new[]
+        {
+            "\"https://h/f.bin?a=1,2\",,lab1",
+            "ftp://h/f.bin",
+            "https://h/g.bin,not-a-hash",
+            "nonsense",
+        }, skipped);
+        Assert.Single(csv);
+        Assert.Equal("https://h/f.bin?a=1,2", csv[0].Url.ToString());
+        Assert.Equal(3, skipped.Count);
+        Assert.Contains(skipped, s => s.StartsWith("Line 3", StringComparison.Ordinal) && s.Contains("SHA-256", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("simple.bin", "'simple.bin'")]
     [InlineData("it's; rm -rf ~.bin", "'it'\\''s; rm -rf ~.bin'")]
