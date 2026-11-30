@@ -570,7 +570,7 @@ internal sealed class DoctorDialog : Form
             catch (Exception ex) when (ex is System.Net.NetworkInformation.PingException or InvalidOperationException) { text = "The test could not run: " + ex.Message; }
             /* The window may have been closed while testing. */
             if (!mtuResult.IsDisposed) mtuResult.Text = text;
-            finally { if (!mtuButton.IsDisposed) mtuButton.Enabled = true; }
+            if (!mtuButton.IsDisposed) mtuButton.Enabled = true;
         };
         stack.Controls.Add(mtuButton);
         stack.Controls.Add(mtuResult);
