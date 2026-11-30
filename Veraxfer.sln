@@ -1,0 +1,48 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{5CF27CE8-1557-40D6-85C7-2A991822AB41}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Adeebo.NetCore", "src\Adeebo.NetCore\Adeebo.NetCore.csproj", "{0ABEF065-C1C4-4B17-981D-D53E2298D023}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Veraxfer.Engine", "src\Veraxfer.Engine\Veraxfer.Engine.csproj", "{36017A15-FECF-4B37-8B61-57902CD09D2F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Veraxfer.Cli", "src\Veraxfer.Cli\Veraxfer.Cli.csproj", "{88EAADAF-79C8-41BE-9FDB-BBF380ED4867}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Veraxfer.App", "src\Veraxfer.App\Veraxfer.App.csproj", "{C7094C14-0D6E-405A-9F57-8EBC5F381D0D}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{C7094C14-0D6E-405A-9F57-8EBC5F381D0D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C7094C14-0D6E-405A-9F57-8EBC5F381D0D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C7094C14-0D6E-405A-9F57-8EBC5F381D0D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C7094C14-0D6E-405A-9F57-8EBC5F381D0D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{0ABEF065-C1C4-4B17-981D-D53E2298D023}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{0ABEF065-C1C4-4B17-981D-D53E2298D023}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{0ABEF065-C1C4-4B17-981D-D53E2298D023}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{0ABEF065-C1C4-4B17-981D-D53E2298D023}.Release|Any CPU.Build.0 = Release|Any CPU
+		{36017A15-FECF-4B37-8B61-57902CD09D2F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{36017A15-FECF-4B37-8B61-57902CD09D2F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{36017A15-FECF-4B37-8B61-57902CD09D2F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{36017A15-FECF-4B37-8B61-57902CD09D2F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{88EAADAF-79C8-41BE-9FDB-BBF380ED4867}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{88EAADAF-79C8-41BE-9FDB-BBF380ED4867}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{88EAADAF-79C8-41BE-9FDB-BBF380ED4867}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{88EAADAF-79C8-41BE-9FDB-BBF380ED4867}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{C7094C14-0D6E-405A-9F57-8EBC5F381D0D} = {5CF27CE8-1557-40D6-85C7-2A991822AB41}
+		{0ABEF065-C1C4-4B17-981D-D53E2298D023} = {5CF27CE8-1557-40D6-85C7-2A991822AB41}
+		{36017A15-FECF-4B37-8B61-57902CD09D2F} = {5CF27CE8-1557-40D6-85C7-2A991822AB41}
+		{88EAADAF-79C8-41BE-9FDB-BBF380ED4867} = {5CF27CE8-1557-40D6-85C7-2A991822AB41}
+	EndGlobalSection
+EndGlobal

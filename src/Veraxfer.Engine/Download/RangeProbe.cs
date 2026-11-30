@@ -1,0 +1,101 @@
+using System.Net;
+using System.Net.Http.Headers;
+
+namespace Veraxfer.Engine.Download;
+
+/// <summary>What the server told us before any segment is fetched.</summary>
+public sealed record ProbeResult(
+    Uri FinalUri,
+    long? Length,
+    bool AcceptsRanges,
+    string? StrongETag,
+    DateTimeOffset? SafeLastModified,
+    string? FileName)
+{
+    /// <summary>
+    /// Parallel segments are only allowed with a strong validator, so file versions can never mix.
+    /// A weak ETag (W/"...") or no validator means one connection only.
+    /// </summary>
+    public bool CanSegment => AcceptsRanges && Length is > 0 && (StrongETag != null || SafeLastModified != null);
+
+    /// <summary>The value sent in If-Range on every segment request.</summary>
+    public RangeConditionHeaderValue? IfRange =>
+        StrongETag != null ? new RangeConditionHeaderValue(new EntityTagHeaderValue(StrongETag))
+        : SafeLastModified is { } lm ? new RangeConditionHeaderValue(lm)
+        : null;
+}
+
+public static class RangeProbe
+{
+    private const int MaxRedirects = 8;
+
+    public static async Task<ProbeResult> ProbeAsync(HttpClient client, Uri uri, DownloadRequest request, CancellationToken ct)
+    {
+        var current = uri;
+        for (var hop = 0; hop <= MaxRedirects; hop++)
+        {
+            using var msg = new HttpRequestMessage(HttpMethod.Get, current);
+            msg.Headers.Range = new RangeHeaderValue(0, 0);
+            ApplyHeaders(msg, request, sameOriginAsStart: SameOrigin(uri, current));
+
+            using var resp = await client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+
+            if (IsRedirect(resp.StatusCode) && resp.Headers.Location is { } loc)
+            {
+                current = loc.IsAbsoluteUri ? loc : new Uri(current, loc);
+                continue;
+            }
+            resp.EnsureSuccessStatusCode();
+
+            long? length = null;
+            var accepts = false;
+            if (resp.StatusCode == HttpStatusCode.PartialContent && resp.Content.Headers.ContentRange is { Length: { } total })
+            {
+                length = total;
+                accepts = true;
+            }
+            else
+            {
+                length = resp.Content.Headers.ContentLength;
+            }
+
+            string? strong = null;
+            if (resp.Headers.ETag is { IsWeak: false } etag) strong = etag.Tag;
+
+            // Last-Modified is only a usable validator when it is clearly older than the response Date.
+            DateTimeOffset? safeLm = null;
+            if (resp.Content.Headers.LastModified is { } lm)
+            {
+                var date = resp.Headers.Date ?? DateTimeOffset.UtcNow;
+                if (date - lm >= TimeSpan.FromSeconds(60)) safeLm = lm;
+            }
+
+            var name = resp.Content.Headers.ContentDisposition?.FileNameStar
+                       ?? resp.Content.Headers.ContentDisposition?.FileName?.Trim('"');
+
+            return new ProbeResult(current, length, accepts, strong, safeLm, name);
+        }
+        throw new HttpRequestException("Too many redirects");
+    }
+
+    internal static void ApplyHeaders(HttpRequestMessage msg, DownloadRequest request, bool sameOriginAsStart)
+    {
+        if (!string.IsNullOrEmpty(request.UserAgent)) msg.Headers.TryAddWithoutValidation("User-Agent", request.UserAgent);
+        if (request.Referrer != null) msg.Headers.Referrer = request.Referrer;
+        // Cookies and Authorization never travel to a different origin after a redirect.
+        if (sameOriginAsStart)
+        {
+            if (!string.IsNullOrEmpty(request.CookieHeader)) msg.Headers.TryAddWithoutValidation("Cookie", request.CookieHeader);
+            if (request.Authorization != null) msg.Headers.Authorization = request.Authorization;
+        }
+    }
+
+    internal static bool SameOrigin(Uri a, Uri b) =>
+        string.Equals(a.Scheme, b.Scheme, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(a.Host, b.Host, StringComparison.OrdinalIgnoreCase)
+        && a.Port == b.Port;
+
+    private static bool IsRedirect(HttpStatusCode code) =>
+        code is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect;
+}

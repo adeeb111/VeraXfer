@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Shared network probes for Veraxfer and AdeeboMeter.
+       netstandard2.0 so a .NET Framework 4.8 app can reference it too. -->
+  <PropertyGroup>
+    <TargetFramework Condition="'$(NetCoreTfm)' == ''">netstandard2.0</TargetFramework>
+    <TargetFramework Condition="'$(NetCoreTfm)' != ''">$(NetCoreTfm)</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Adeebo.NetCore</RootNamespace>
+  </PropertyGroup>
+</Project>

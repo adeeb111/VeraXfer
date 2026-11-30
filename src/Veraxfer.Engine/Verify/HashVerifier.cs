@@ -1,0 +1,94 @@
+using System.Security.Cryptography;
+
+namespace Veraxfer.Engine.Verify;
+
+/// <summary>The four states the user sees, plus WeakMatch for MD5/SHA-1.</summary>
+public enum VerificationState { Verified, VerificationFailed, WeakMatch, SizeOnly, NotChecked }
+
+public enum HashSource { None, Sidecar, UserPasted, Manifest, PageSuggestion }
+
+public sealed record VerificationResult(VerificationState State, string? ActualSha256, string? Expected, HashSource Source)
+{
+    public string Label => State switch
+    {
+        VerificationState.Verified => "Verified",
+        VerificationState.VerificationFailed => "Verification failed",
+        VerificationState.WeakMatch => "Weaker match (MD5/SHA-1)",
+        VerificationState.SizeOnly => "Matches size only",
+        _ => "Not checked",
+    };
+}
+
+public static class HashVerifier
+{
+    /// <summary>
+    /// Hashes the file once, on a low-priority background thread so a 10 GB hash
+    /// never makes the PC feel slow. With no trusted expected hash the result is NotChecked
+    /// (the hash is still recorded for History and receipts).
+    /// </summary>
+    public static Task<VerificationResult> VerifyAsync(string path, string? expectedSha256, CancellationToken ct,
+        HashSource source = HashSource.UserPasted)
+    {
+        return Task.Factory.StartNew(() =>
+        {
+            var previous = Thread.CurrentThread.Priority;
+            Thread.CurrentThread.Priority = ThreadPriority.Lowest;
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan);
+                using var sha = SHA256.Create();
+                var buffer = new byte[1 << 20];
+                int read;
+                while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    sha.TransformBlock(buffer, 0, read, null, 0);
+                }
+                sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                var actual = Convert.ToHexString(sha.Hash!).ToLowerInvariant();
+
+                if (string.IsNullOrWhiteSpace(expectedSha256))
+                    return new VerificationResult(VerificationState.NotChecked, actual, null, HashSource.None);
+
+                var expected = expectedSha256.Trim().ToLowerInvariant();
+                return string.Equals(actual, expected, StringComparison.Ordinal)
+                    ? new VerificationResult(VerificationState.Verified, actual, expected, source)
+                    : new VerificationResult(VerificationState.VerificationFailed, actual, expected, source);
+            }
+            finally
+            {
+                Thread.CurrentThread.Priority = previous;
+            }
+        }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Looks for "file.sha256" next to the download, then SHA256SUMS in the same folder.
+    /// These are trusted sources. A hash scraped from a web page is only ever a suggestion.
+    /// </summary>
+    public static async Task<string?> TryFindSidecarAsync(HttpClient client, Uri fileUri, CancellationToken ct)
+    {
+        var fileName = Uri.UnescapeDataString(fileUri.Segments.LastOrDefault() ?? "");
+        if (string.IsNullOrEmpty(fileName)) return null;
+
+        foreach (var candidate in new[] { new Uri(fileUri.GetLeftPart(UriPartial.Path) + ".sha256"), new Uri(fileUri, "SHA256SUMS") })
+        {
+            try
+            {
+                using var resp = await client.GetAsync(candidate, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode) continue;
+                var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                if (text.Length > 1_000_000) continue;
+                foreach (var line in text.Split('\n'))
+                {
+                    var parts = line.Trim().Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length == 0 || parts[0].Length != 64 || !parts[0].All(Uri.IsHexDigit)) continue;
+                    if (parts.Length == 1) return parts[0]; // single-hash .sha256 file
+                    if (parts[1].TrimStart('*').Trim() == fileName) return parts[0];
+                }
+            }
+            catch (HttpRequestException) { }
+        }
+        return null;
+    }
+}
