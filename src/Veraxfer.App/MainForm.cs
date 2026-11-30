@@ -1,5 +1,11 @@
 using System.Drawing;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Win32;
 using Veraxfer.App.Controls;
+using Veraxfer.Delivery;
+using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Download;
 using Veraxfer.Engine.Jobs;
 
@@ -11,20 +17,38 @@ namespace Veraxfer.App;
 /// </summary>
 internal sealed class MainForm : Form
 {
-    private readonly JobManager _manager = new();
-    private readonly Panel _nav = new() { Dock = DockStyle.Left, Width = 180, BackColor = Theme.Surface };
-    private readonly Panel _content = new() { Dock = DockStyle.Fill, BackColor = Theme.Background, Padding = new Padding(20) };
-    private readonly Panel _header = new() { Dock = DockStyle.Top, Height = 56, BackColor = Theme.Background };
-    private readonly Label _title = new() { AutoSize = true, Font = new Font("Segoe UI Semibold", 14f), ForeColor = Theme.Text, Location = new Point(20, 14) };
+    private readonly JobManager _manager;
+    private readonly Panel _nav = new() { Dock = DockStyle.Left, Width = 190, BackColor = Theme.Surface };
+    private readonly Panel _content = new() { Dock = DockStyle.Fill, BackColor = Theme.Background, Padding = new Padding(20, 4, 20, 20) };
+    private readonly Panel _header = new() { Dock = DockStyle.Top, Height = 60, BackColor = Theme.Background };
+    private readonly Label _title = new() { AutoSize = true, Font = new Font("Segoe UI Semibold", 14f), ForeColor = Theme.Text, Location = new Point(20, 16) };
     private readonly Label _totals = new() { AutoSize = true, Font = Theme.Numbers, ForeColor = Theme.Muted };
-    private readonly Button _add = new() { Text = "Add download", FlatStyle = FlatStyle.Flat, BackColor = Theme.Accent, ForeColor = Color.White, Width = 120, Height = 30 };
+    private readonly FlowLayoutPanel _actions = new() { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
+    private readonly Panel _transfersHost = new() { BackColor = Theme.Background };
+    private readonly Panel _banner = new() { Dock = DockStyle.Top, Height = 40, BackColor = Theme.NavSelected, Visible = false, Padding = new Padding(12, 6, 12, 6) };
+    private readonly Label _bannerText = new() { AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
     private readonly FlowLayoutPanel _transfers = new()
     {
         Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, BackColor = Theme.Background,
     };
+    private readonly Label _empty = new()
+    {
+        Text = "No transfers yet. Add a download, drop a file here to upload it, or copy a link.",
+        ForeColor = Theme.Muted, AutoSize = true, Margin = new Padding(4, 12, 0, 0),
+    };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 100 };
     private readonly Dictionary<string, Button> _navButtons = new();
     private readonly Dictionary<string, Control> _sections = new();
+    private readonly NetworkView _network;
+    private readonly ExplorerView _explorer;
+    private readonly DestinationsView _destinations;
+    private readonly HistoryView _history;
+    private readonly CancellationTokenSource _pipeCts = new();
+    private readonly List<TransferJob> _pausedBySleep = new();
+    private ClipboardWatcher? _clipboard;
+    private string? _bannerUrl;
+    private string? _lastClipboard;
+    private string _section = "Transfers";
     private int _tick;
 
     public MainForm()
@@ -32,21 +56,24 @@ internal sealed class MainForm : Form
         Text = "VeraXfer";
         Font = Theme.Body;
         BackColor = Theme.Background;
-        MinimumSize = new Size(820, 520);
-        Size = new Size(1080, 680);
+        MinimumSize = new Size(900, 560);
+        Size = new Size(1140, 720);
         StartPosition = FormStartPosition.CenterScreen;
+        AllowDrop = true;
+
+        _manager = new JobManager();
+        _manager.Secrets = new DpapiSecretStore();
+        _manager.HostKeys.ApproveNewHost = ApproveHost;
+        _manager.TargetFactory = DeliveryTargets.Factory(_manager.Secrets, _manager.HostKeys);
+
+        _network = new NetworkView(_manager);
+        _explorer = new ExplorerView(_manager);
+        _destinations = new DestinationsView(_manager);
+        _history = new HistoryView(_manager);
 
         BuildNav();
+        BuildHeader();
         BuildSections();
-
-        _add.FlatAppearance.BorderSize = 0;
-        _add.Click += (_, _) => AddDownload();
-        _header.Controls.AddRange(new Control[] { _title, _totals, _add });
-        _header.Resize += (_, _) =>
-        {
-            _add.Location = new Point(_header.Width - _add.Width - 20, 13);
-            _totals.Location = new Point(_add.Left - _totals.PreferredWidth - 16, 20);
-        };
 
         var right = new Panel { Dock = DockStyle.Fill };
         right.Controls.Add(_content);
@@ -55,109 +82,404 @@ internal sealed class MainForm : Form
         Controls.Add(new Panel { Dock = DockStyle.Left, Width = 1, BackColor = Theme.Border });
         Controls.Add(_nav);
 
-        _manager.JobAdded += (_, job) => BeginInvoke(new Action(() => AddRow(job)));
-        _transfers.Resize += (_, _) => { foreach (Control c in _transfers.Controls) c.Width = _transfers.ClientSize.Width - 8; };
+        _manager.JobAdded += (_, job) => { if (IsHandleCreated) BeginInvoke(new Action(() => AddRow(job))); };
+        _transfers.Resize += (_, _) => { foreach (Control c in _transfers.Controls) if (c is TransferRow) c.Width = RowWidth; };
         _timer.Tick += (_, _) => OnTick();
         _timer.Start();
 
+        DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
+        DragDrop += (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] files) UploadFiles(files); };
+
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        Load += (_, _) =>
+        {
+            _ = Task.Run(() => PipeServerAsync(_pipeCts.Token));
+            _clipboard = new ClipboardWatcher();
+            _clipboard.Changed += (_, _) => OnClipboard();
+        };
+
         ShowSection("Transfers");
+        UpdateEmpty();
     }
+
+    private int RowWidth => Math.Max(300, _transfers.ClientSize.Width - 8);
 
     private void BuildNav()
     {
-        var brand = new Label
+        _nav.Controls.Add(new Label
         {
-            Text = "VeraXfer", Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Text,
-            Location = new Point(20, 18), AutoSize = true,
-        };
-        _nav.Controls.Add(brand);
+            Text = "VeraXfer", Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Text, Location = new Point(20, 18), AutoSize = true,
+        });
         var y = 70;
         foreach (var name in new[] { "Transfers", "Explorer", "Network", "Destinations", "History" })
         {
-            var b = new Button
-            {
-                Text = name, TextAlign = ContentAlignment.MiddleLeft, FlatStyle = FlatStyle.Flat, Font = Theme.Nav,
-                ForeColor = Theme.Text, BackColor = Theme.Surface, Location = new Point(10, y), Size = new Size(160, 36),
-                Padding = new Padding(10, 0, 0, 0),
-            };
-            b.FlatAppearance.BorderSize = 0;
+            var b = NavButton(name, y);
             b.Click += (_, _) => ShowSection(name);
             _navButtons[name] = b;
-            _nav.Controls.Add(b);
             y += 40;
         }
+        var settings = NavButton("Settings", 0);
+        settings.Dock = DockStyle.Bottom;
+        settings.Click += (_, _) =>
+        {
+            using var dlg = new SettingsDialog(_manager);
+            dlg.ShowDialog(this);
+        };
+    }
+
+    private Button NavButton(string name, int y)
+    {
+        var b = new Button
+        {
+            Text = name, TextAlign = ContentAlignment.MiddleLeft, FlatStyle = FlatStyle.Flat, Font = Theme.Nav,
+            ForeColor = Theme.Text, BackColor = Theme.Surface, Location = new Point(10, y), Size = new Size(170, 36),
+            Padding = new Padding(10, 0, 0, 0),
+        };
+        b.FlatAppearance.BorderSize = 0;
+        _nav.Controls.Add(b);
+        return b;
+    }
+
+    private void BuildHeader()
+    {
+        var add = Ui.Button("Add download", primary: true, width: 130);
+        var upload = Ui.Button("Upload files", width: 110);
+        var manifest = Ui.Button("Import list", width: 100);
+        add.Click += (_, _) => AddDownload(null);
+        upload.Click += (_, _) =>
+        {
+            using var dlg = new OpenFileDialog { Multiselect = true, Title = "Choose files to upload" };
+            if (dlg.ShowDialog(this) == DialogResult.OK) UploadFiles(dlg.FileNames);
+        };
+        manifest.Click += (_, _) => ImportManifest();
+        _actions.Controls.AddRange(new Control[] { add, upload, manifest });
+        _header.Controls.AddRange(new Control[] { _title, _totals, _actions });
+        _header.Resize += (_, _) => LayoutHeader();
+    }
+
+    private void LayoutHeader()
+    {
+        _actions.Location = new Point(_header.Width - _actions.PreferredSize.Width - 12, 14);
+        _totals.Location = new Point(_actions.Left - _totals.PreferredWidth - 16, 22);
     }
 
     private void BuildSections()
     {
-        _sections["Transfers"] = _transfers;
-        _sections["Explorer"] = Placeholder("Local and remote file browser. Arrives with SFTP/SCP/FTP(S) in milestone M4.");
-        _sections["Network"] = Placeholder("Your links, their speed lanes, pinning presets and the Doctor's live view. Milestone M2.");
-        _sections["Destinations"] = Placeholder("Saved servers, SSH keys, jump hosts and the minimum verification level for each. Milestone M4.");
-        _sections["History"] = Placeholder("Transfer records, verification results and receipts. Milestone M3.");
+        var useBanner = Ui.Button("Download", primary: true, width: 100);
+        var dismiss = Ui.Button("Dismiss", width: 80);
+        useBanner.Dock = DockStyle.Right;
+        dismiss.Dock = DockStyle.Right;
+        useBanner.Click += (_, _) => { var u = _bannerUrl; HideBanner(); if (u != null) AddDownload(u); };
+        dismiss.Click += (_, _) => HideBanner();
+        _banner.Controls.Add(_bannerText);
+        _banner.Controls.Add(useBanner);
+        _banner.Controls.Add(dismiss);
+
+        _transfers.Controls.Add(_empty);
+        _transfersHost.Controls.Add(_transfers);
+        _transfersHost.Controls.Add(_banner);
+
+        _sections["Transfers"] = _transfersHost;
+        _sections["Explorer"] = _explorer;
+        _sections["Network"] = _network;
+        _sections["Destinations"] = _destinations;
+        _sections["History"] = _history;
         foreach (var c in _sections.Values) { c.Dock = DockStyle.Fill; c.Visible = false; _content.Controls.Add(c); }
     }
 
-    private static Control Placeholder(string text) => new Label
-    {
-        Text = text, ForeColor = Theme.Muted, Font = Theme.Body, TextAlign = ContentAlignment.TopLeft, Padding = new Padding(4),
-    };
-
     private void ShowSection(string section)
     {
+        _section = section;
         _title.Text = section;
         foreach (var (name, b) in _navButtons) b.BackColor = name == section ? Theme.NavSelected : Theme.Surface;
         foreach (var (name, c) in _sections) c.Visible = name == section; // instant switch, no animation
-        _add.Visible = section == "Transfers";
+        _actions.Visible = section == "Transfers";
         _totals.Visible = section == "Transfers";
+        if (section == "Destinations") _destinations.Reload();
+        if (section == "History") _history.Reload();
+        LayoutHeader();
     }
 
-    private void AddDownload()
+    // ---- adding work -------------------------------------------------------------------
+
+    private void AddDownload(string? url)
     {
-        using var dlg = new AddDownloadDialog();
-        if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Url == null) return;
-        _manager.Add(new DownloadRequest { Url = dlg.Url, OutputFolder = dlg.Folder, ExpectedSha256 = dlg.Sha256 });
+        using var dlg = new AddDownloadDialog(_manager, url);
+        if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Request == null) return;
+        _manager.AddDownload(WithDefaults(dlg.Request));
+        ShowSection("Transfers");
+    }
+
+    private DownloadRequest WithDefaults(DownloadRequest r) => new()
+    {
+        Url = r.Url, OutputFolder = string.IsNullOrWhiteSpace(r.OutputFolder) ? _manager.Settings.DefaultFolder : r.OutputFolder,
+        FileName = r.FileName, CookieHeader = r.CookieHeader, Referrer = r.Referrer, UserAgent = r.UserAgent,
+        ExpectedSha256 = r.ExpectedSha256, AutoFindHash = _manager.Settings.AutoFindHashes, DeliverTo = r.DeliverTo,
+    };
+
+    /// <summary>A URL from the browser extension or the command line: start right away.</summary>
+    public void QueueUrl(string url, string? referrer, string? cookie, string? userAgent, string? fileName = null)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return;
+        void Add() => _manager.AddDownload(new DownloadRequest
+        {
+            Url = uri,
+            OutputFolder = _manager.Settings.DefaultFolder,
+            FileName = string.IsNullOrWhiteSpace(fileName) ? null : Path.GetFileName(fileName),
+            Referrer = Uri.TryCreate(referrer, UriKind.Absolute, out var r) ? r : null,
+            CookieHeader = cookie,
+            UserAgent = userAgent,
+            AutoFindHash = _manager.Settings.AutoFindHashes,
+        });
+        if (IsHandleCreated) BeginInvoke(new Action(() => { Add(); BringToFront(); Activate(); ShowSection("Transfers"); }));
+        else Load += (_, _) => Add();
+    }
+
+    private void UploadFiles(IEnumerable<string> files)
+    {
+        var list = files.Where(File.Exists).ToList();
+        if (list.Count == 0) return;
+        if (_manager.Settings.Destinations.Count == 0)
+        {
+            MessageBox.Show(this, "Add a server under Destinations first.", "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            ShowSection("Destinations");
+            return;
+        }
+        using var pick = new PickDestinationsDialog(_manager);
+        if (pick.ShowDialog(this) != DialogResult.OK || pick.Selected.Count == 0) return;
+        foreach (var f in list) _manager.AddUpload(f, pick.Selected);
+        ShowSection("Transfers");
+    }
+
+    private void ImportManifest()
+    {
+        using var dlg = new OpenFileDialog { Filter = "Transfer list (*.csv;*.json)|*.csv;*.json", Title = "Import a list of URLs, hashes and destinations" };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            var entries = ManifestParser.Parse(dlg.FileName);
+            var unknown = entries.SelectMany(e => e.Destinations).Where(n => _manager.Destination(n) == null).Distinct().ToList();
+            foreach (var e in entries)
+                _manager.AddDownload(new DownloadRequest
+                {
+                    Url = e.Url, OutputFolder = _manager.Settings.DefaultFolder, ExpectedSha256 = e.Sha256,
+                    ExpectedSha256Source = Engine.Verify.HashSource.Manifest, DeliverTo = e.Destinations,
+                    AutoFindHash = _manager.Settings.AutoFindHashes,
+                });
+            var note = unknown.Count > 0 ? $"\n\nUnknown destinations were skipped: {string.Join(", ", unknown)}" : "";
+            MessageBox.Show(this, $"Added {entries.Count} transfer{(entries.Count == 1 ? "" : "s")}.{note}", "VeraXfer");
+        }
+        catch (Exception ex) when (ex is IOException or JsonException)
+        {
+            MessageBox.Show(this, $"Could not read that list: {ex.Message}", "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private void AddRow(TransferJob job)
     {
-        var row = new TransferRow(_manager, job) { Width = _transfers.ClientSize.Width - 8, Margin = new Padding(0, 0, 0, 8) };
+        var row = new TransferRow(_manager, job) { Width = RowWidth, Margin = new Padding(0, 0, 0, 8) };
+        row.DoctorRequested += (_, _) =>
+        {
+            if (job.Downloader == null) return;
+            using var dlg = new DoctorDialog(job);
+            dlg.ShowDialog(this);
+        };
         _transfers.Controls.Add(row);
         _transfers.Controls.SetChildIndex(row, 0); // newest first
+        UpdateEmpty();
     }
+
+    private void UpdateEmpty() => _empty.Visible = !_transfers.Controls.OfType<TransferRow>().Any();
+
+    // ---- host keys ---------------------------------------------------------------------
+
+    private bool ApproveHost(string host, string fingerprint)
+    {
+        bool Ask() => MessageBox.Show(this,
+            $"First connection to {host}.\n\nServer key fingerprint:\n{fingerprint}\n\nTrust this server? If you are not sure, check the fingerprint with the server's administrator.",
+            "VeraXfer — new server key", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+        return InvokeRequired ? (bool)Invoke(new Func<bool>(Ask)) : Ask();
+    }
+
+    // ---- clipboard banner --------------------------------------------------------------
+
+    private void OnClipboard()
+    {
+        if (!_manager.Settings.WatchClipboard) return;
+        try
+        {
+            if (!Clipboard.ContainsText()) return;
+            var text = Clipboard.GetText().Trim();
+            if (text == _lastClipboard || text.Length > 2048) return;
+            _lastClipboard = text;
+            if (!Uri.TryCreate(text, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https")) return;
+            // Only links that look like files, so copying ordinary page links stays quiet.
+            if (!Path.HasExtension(u.AbsolutePath) || u.AbsolutePath.EndsWith(".html", StringComparison.OrdinalIgnoreCase)
+                || u.AbsolutePath.EndsWith(".htm", StringComparison.OrdinalIgnoreCase) || u.AbsolutePath.EndsWith(".php", StringComparison.OrdinalIgnoreCase)) return;
+            _bannerUrl = text;
+            _bannerText.Text = $"Download {Path.GetFileName(u.AbsolutePath)} from {u.Host}?";
+            _banner.Visible = true;
+        }
+        catch (System.Runtime.InteropServices.ExternalException) { }
+    }
+
+    private void HideBanner() { _banner.Visible = false; _bannerUrl = null; }
+
+    // ---- browser handoff pipe ----------------------------------------------------------
+
+    private async Task PipeServerAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await using var server = new NamedPipeServerStream(Program.PipeName, PipeDirection.In, 1,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await server.WaitForConnectionAsync(ct);
+                using var reader = new StreamReader(server, Encoding.UTF8);
+                var text = await reader.ReadToEndAsync(ct);
+                HandleHandoff(text);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex) { Program.Log(ex); await Task.Delay(500, ct).ContinueWith(_ => { }); }
+        }
+    }
+
+    private void HandleHandoff(string text)
+    {
+        var nl = text.IndexOf('\n');
+        var kind = nl < 0 ? text.Trim() : text[..nl].Trim();
+        var body = nl < 0 ? "" : text[(nl + 1)..];
+        switch (kind)
+        {
+            case "show":
+                BeginInvoke(new Action(() => { if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); }));
+                break;
+            case "url":
+                QueueUrl(body.Trim(), null, null, null);
+                break;
+            case "json":
+                using (var doc = JsonDocument.Parse(body))
+                {
+                    var r = doc.RootElement;
+                    string? S(string n) => r.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                    QueueUrl(S("url") ?? "", S("referrer"), S("cookie"), S("userAgent"), S("filename"));
+                }
+                break;
+        }
+    }
+
+    // ---- sleep / wake ------------------------------------------------------------------
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Suspend)
+        {
+            // Pausing flushes data and checkpoints; transfers continue after wake.
+            foreach (var j in _manager.Jobs.Where(j => j.State is JobState.Running or JobState.Delivering))
+            {
+                _pausedBySleep.Add(j);
+                j.Pause();
+            }
+        }
+        else if (e.Mode == PowerModes.Resume)
+        {
+            var jobs = _pausedBySleep.ToList();
+            _pausedBySleep.Clear();
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5)); // let the network come back
+                foreach (var j in jobs) _manager.Resume(j);
+            });
+        }
+    }
+
+    // ---- refresh -----------------------------------------------------------------------
 
     private void OnTick()
     {
         // Nothing is painted while minimised; idle transfers are not refreshed.
-        if (WindowState == FormWindowState.Minimized) return;
+        if (WindowState == FormWindowState.Minimized) { if (++_tick % 10 == 0) UpdateTaskbar(); return; }
         _tick++;
         var jobs = _manager.Jobs;
-        var anyActive = jobs.Any(j => j.Downloader.State is DownloadState.Probing or DownloadState.Downloading or DownloadState.Verifying);
+        var anyActive = jobs.Any(j => j.State is JobState.Running or JobState.Delivering);
 
-        foreach (Control c in _transfers.Controls)
+        if (_section == "Transfers")
         {
-            if (c is not TransferRow row) continue;
-            var state = row.Job.Downloader.State;
-            var active = state is DownloadState.Probing or DownloadState.Downloading or DownloadState.Verifying;
-            if (active || _tick % 10 == 0) row.UpdateFromJob();
+            foreach (Control c in _transfers.Controls)
+            {
+                if (c is not TransferRow row) continue;
+                var active = row.Job.State is JobState.Running or JobState.Delivering or JobState.Queued;
+                if (active || _tick % 10 == 0) row.UpdateFromJob();
+            }
         }
 
         if (_tick % 5 == 0)
         {
-            var total = jobs.Where(j => j.Downloader.State == DownloadState.Downloading).Sum(j => j.Downloader.Speed.Current);
+            var total = jobs.Where(j => j.Downloader?.State == DownloadState.Downloading).Sum(j => j.Downloader!.Speed.Current);
             _totals.Text = anyActive ? $"Down {total / 1_048_576,6:0.0} MB/s" : "";
-            _totals.Location = new Point(_add.Left - _totals.PreferredWidth - 16, 20);
+            LayoutHeader();
+            UpdateTaskbar();
         }
+        if (_tick % 10 == 0 && _section == "Network") _network.Tick();
+    }
+
+    private void UpdateTaskbar()
+    {
+        var active = _manager.Jobs.Where(j => j.State == JobState.Running && j.Downloader?.Length is > 0).ToList();
+        if (active.Count == 0) { TaskbarProgress.Set(Handle, null); return; }
+        var done = active.Sum(j => j.Downloader!.BytesDone);
+        var total = active.Sum(j => j.Downloader!.Length!.Value);
+        TaskbarProgress.Set(Handle, total > 0 ? (double)done / total : null);
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        var busy = _manager.Jobs.Count(j => j.State is JobState.Delivering);
+        if (busy > 0 && MessageBox.Show(this,
+                $"{busy} delivery is still running. Closing stops it; the destination keeps its current file. Close anyway?",
+                "VeraXfer", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+        {
+            e.Cancel = true;
+            return;
+        }
+        base.OnFormClosing(e);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        // Pausing flushes and checkpoints, so everything resumes next time. Give it up to 3 s to finish.
-        var jobs = _manager.Jobs;
-        foreach (var j in jobs) j.Pause();
-        var running = jobs.Select(j => j.Running).OfType<Task>().ToArray();
-        try { Task.WaitAll(running, TimeSpan.FromSeconds(3)); } catch (AggregateException) { }
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        _pipeCts.Cancel();
+        _clipboard?.Dispose();
+        // Pausing flushes and checkpoints, so everything resumes next time. Give it up to 3 s.
+        var running = _manager.Jobs.Select(j => j.Running).OfType<Task>().ToArray();
         _manager.Dispose();
+        try { Task.WaitAll(running, TimeSpan.FromSeconds(3)); } catch (AggregateException) { }
         base.OnFormClosed(e);
+    }
+}
+
+/// <summary>Choose one or more saved servers for an upload.</summary>
+internal sealed class PickDestinationsDialog : FormDialog
+{
+    private readonly JobManager _manager;
+    private readonly CheckedListBox _list;
+    public List<DestinationProfile> Selected { get; } = new();
+
+    public PickDestinationsDialog(JobManager manager) : base("Send to", 460, 300)
+    {
+        _manager = manager;
+        Ok.Text = "Send";
+        _list = Field("Destinations", new CheckedListBox { Height = 160, CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle });
+        foreach (var d in manager.Settings.Destinations) _list.Items.Add(d.Name, manager.Settings.Destinations.Count == 1);
+    }
+
+    protected override bool Validate(out string message)
+    {
+        message = "";
+        Selected.Clear();
+        foreach (string name in _list.CheckedItems) if (_manager.Destination(name) is { } d) Selected.Add(d);
+        if (Selected.Count == 0) { message = "Choose at least one destination."; return false; }
+        return true;
     }
 }

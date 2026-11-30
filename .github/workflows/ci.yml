@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+jobs:
+  linux-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      ssh:
+        image: lscr.io/linuxserver/openssh-server:latest
+        env:
+          PUID: '1000'
+          PGID: '1000'
+          PASSWORD_ACCESS: 'true'
+          USER_NAME: vx
+          USER_PASSWORD: vxpass
+        ports: ['2222:2222']
+      ftp:
+        image: delfer/alpine-ftp-server:latest
+        env:
+          USERS: 'vx|vxpass|/home/vx'
+          ADDRESS: localhost
+        ports: ['21:21', '21000-21010:21000-21010']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Wait for servers
+        run: |
+          for i in $(seq 1 60); do nc -z localhost 2222 && nc -z localhost 21 && break; sleep 2; done
+          sleep 5
+      - name: Engine and SFTP/SCP delivery tests
+        env:
+          VX_SFTP_HOST: localhost
+          VX_SFTP_PORT: '2222'
+          VX_SFTP_USER: vx
+          VX_SFTP_PASSWORD: vxpass
+          VX_SFTP_FOLDER: /config
+        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --filter "FullyQualifiedName!~Ftp_" --logger "console;verbosity=normal"
+      - name: FTP delivery tests
+        env:
+          VX_FTP_HOST: localhost
+          VX_FTP_PORT: '21'
+          VX_FTP_USER: vx
+          VX_FTP_PASSWORD: vxpass
+          VX_FTP_FOLDER: /
+        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --filter "FullyQualifiedName~Ftp_" --logger "console;verbosity=normal"
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Unit and download tests
+        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --logger "console;verbosity=normal"
+
+      - name: Publish app
+        run: dotnet publish src/Veraxfer.App/Veraxfer.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out/app
+
+      - name: Publish CLI
+        run: dotnet publish src/Veraxfer.Cli/Veraxfer.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o out/cli
+
+      - name: Smoke test the real exe
+        shell: pwsh
+        run: |
+          $f = "tests/smoke/srv/big.bin"
+          New-Item -ItemType Directory -Force -Path tests/smoke/srv | Out-Null
+          $bytes = New-Object byte[] (150MB); (New-Object Random 42).NextBytes($bytes); [IO.File]::WriteAllBytes($f, $bytes)
+          (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() + "  big.bin" | Set-Content tests/smoke/big.bin.sha256
+          Copy-Item tests/smoke/big.bin.sha256 tests/smoke/srv/big.bin.sha256
+          $server = Start-Process python -ArgumentList "tests/tools/rangeserver.py tests/smoke/srv 8765 0.002" -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 2
+          try { ./tests/smoke/smoke.ps1 -App "$PWD/out/app/VeraXfer.exe" -Data "$env:RUNNER_TEMP/vxdata" }
+          finally { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path pkg/VeraXfer | Out-Null
+          Copy-Item out/app/VeraXfer.exe pkg/VeraXfer/
+          Copy-Item out/cli/vxcli.exe pkg/VeraXfer/
+          Copy-Item -Recurse browser-extension pkg/VeraXfer/browser-extension
+          Copy-Item docs/START-HERE.txt pkg/VeraXfer/
+          Compress-Archive -Path pkg/VeraXfer -DestinationPath VeraXfer-0.1.0-win-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeraXfer-0.1.0-win-x64
+          path: VeraXfer-0.1.0-win-x64.zip
+          retention-days: 30

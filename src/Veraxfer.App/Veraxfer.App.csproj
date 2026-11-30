@@ -10,6 +10,6 @@
     <RootNamespace>Veraxfer.App</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\Veraxfer.Engine\Veraxfer.Engine.csproj" />
+    <ProjectReference Include="..\Veraxfer.Delivery\Veraxfer.Delivery.csproj" />
   </ItemGroup>
 </Project>

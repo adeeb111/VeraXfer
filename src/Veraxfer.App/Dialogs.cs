@@ -1,0 +1,335 @@
+using System.Drawing;
+using Veraxfer.Engine.Delivery;
+using Veraxfer.Engine.Download;
+using Veraxfer.Engine.Jobs;
+
+namespace Veraxfer.App;
+
+/// <summary>Small form helper: label + control rows, OK/Cancel at the bottom, inline errors.</summary>
+internal abstract class FormDialog : Form
+{
+    protected readonly TableLayoutPanel Grid = new() { Dock = DockStyle.Fill, ColumnCount = 2, AutoScroll = true, Padding = new Padding(16) };
+    protected readonly Label Error = new() { AutoSize = true, ForeColor = Theme.Failure, Font = Theme.Small };
+    protected readonly Button Ok = Ui.Button("Save", primary: true, width: 100);
+
+    protected FormDialog(string title, int width, int height)
+    {
+        Text = title;
+        Font = Theme.Body;
+        BackColor = Theme.Surface;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent;
+        ClientSize = new Size(width, height);
+        Grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
+        Grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+        var cancel = Ui.Button("Cancel", width: 90);
+        cancel.DialogResult = DialogResult.Cancel;
+        Ok.Click += (_, _) => { Error.Text = ""; if (Validate(out var message)) DialogResult = DialogResult.OK; else Error.Text = message; };
+        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(12, 8, 12, 8) };
+        bottom.Controls.AddRange(new Control[] { cancel, Ok, Error });
+        AcceptButton = Ok;
+        CancelButton = cancel;
+        Controls.Add(Grid);
+        Controls.Add(bottom);
+    }
+
+    protected T Field<T>(string label, T control) where T : Control
+    {
+        Grid.Controls.Add(new Label { Text = label, AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(0, 6, 0, 0) });
+        control.Width = Math.Max(control.Width, 300);
+        Grid.Controls.Add(control);
+        return control;
+    }
+
+    protected abstract bool Validate(out string message);
+}
+
+internal sealed class DestinationDialog : FormDialog
+{
+    private readonly JobManager _manager;
+    private readonly DestinationProfile? _existing;
+    private readonly TextBox _name, _host, _user, _password, _key, _folder, _jumpHost, _jumpUser, _jumpPassword;
+    private readonly ComboBox _protocol, _auth, _check, _link;
+    private readonly NumericUpDown _port, _jumpPort;
+    private readonly CheckBox _backup;
+
+    public DestinationProfile Profile { get; private set; } = new();
+
+    public DestinationDialog(JobManager manager, DestinationProfile? existing) : base(existing == null ? "Add server" : "Edit server", 560, 600)
+    {
+        _manager = manager;
+        _existing = existing;
+        var p = existing ?? new DestinationProfile();
+
+        _name = Field("Name", new TextBox { Text = p.Name });
+        _protocol = Field("Protocol", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
+        _protocol.Items.AddRange(Enum.GetNames<DeliveryProtocol>());
+        _protocol.SelectedItem = p.Protocol.ToString();
+        _host = Field("Server", new TextBox { Text = p.Host });
+        _port = Field("Port", new NumericUpDown { Minimum = 1, Maximum = 65535, Value = p.Port, Width = 100 });
+        _protocol.SelectedIndexChanged += (_, _) =>
+        {
+            var proto = Enum.Parse<DeliveryProtocol>((string)_protocol.SelectedItem!);
+            _port.Value = proto is DeliveryProtocol.Ftp or DeliveryProtocol.Ftps ? 21 : 22;
+        };
+        _user = Field("User name", new TextBox { Text = p.Username });
+        _auth = Field("Sign in with", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
+        _auth.Items.AddRange(new object[] { "Password", "PrivateKey" });
+        _auth.SelectedItem = p.Auth.ToString();
+        _password = Field("Password / passphrase", new TextBox { UseSystemPasswordChar = true, PlaceholderText = existing != null ? "(unchanged)" : "" });
+        _key = Field("Private key file", new TextBox { Text = p.KeyPath ?? "", PlaceholderText = "Only for key sign-in" });
+        _folder = Field("Remote folder", new TextBox { Text = p.RemoteFolder });
+        _jumpHost = Field("Jump host (optional)", new TextBox { Text = p.JumpHost ?? "", PlaceholderText = "bastion.example.com" });
+        _jumpPort = Field("Jump port", new NumericUpDown { Minimum = 1, Maximum = 65535, Value = p.JumpPort, Width = 100 });
+        _jumpUser = Field("Jump user", new TextBox { Text = p.JumpUser ?? "", PlaceholderText = "Same as user name" });
+        _jumpPassword = Field("Jump password", new TextBox { UseSystemPasswordChar = true, PlaceholderText = "Same as above if empty" });
+        _check = Field("Minimum check", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
+        _check.Items.AddRange(Enum.GetNames<RemoteCheckLevel>());
+        _check.SelectedItem = p.MinimumCheck.ToString();
+        _link = Field("Network link", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
+        _link.Items.Add("Auto");
+        foreach (var l in manager.Links.Discover()) _link.Items.Add(l.Name);
+        _link.SelectedItem = manager.Links.Discover().FirstOrDefault(l => l.Id == p.LinkId)?.Name ?? "Auto";
+        _backup = Field("", new CheckBox { Text = "Keep a backup of the file being replaced", Checked = p.KeepBackup, AutoSize = true });
+    }
+
+    protected override bool Validate(out string message)
+    {
+        message = "";
+        if (string.IsNullOrWhiteSpace(_name.Text)) { message = "Give the server a name."; return false; }
+        if (_existing == null && _manager.Destination(_name.Text.Trim()) != null) { message = "A server with that name already exists."; return false; }
+        if (string.IsNullOrWhiteSpace(_host.Text) || string.IsNullOrWhiteSpace(_user.Text)) { message = "Server and user name are required."; return false; }
+        if (!_folder.Text.StartsWith('/')) { message = "Remote folder must start with /."; return false; }
+        if ((string)_auth.SelectedItem! == "PrivateKey" && !File.Exists(_key.Text)) { message = "Private key file not found."; return false; }
+
+        var p = _existing ?? new DestinationProfile();
+        p.Name = _name.Text.Trim();
+        p.Protocol = Enum.Parse<DeliveryProtocol>((string)_protocol.SelectedItem!);
+        p.Host = _host.Text.Trim();
+        p.Port = (int)_port.Value;
+        p.Username = _user.Text.Trim();
+        p.Auth = Enum.Parse<AuthMethod>((string)_auth.SelectedItem!);
+        p.KeyPath = string.IsNullOrWhiteSpace(_key.Text) ? null : _key.Text.Trim();
+        p.RemoteFolder = _folder.Text.Trim();
+        p.JumpHost = string.IsNullOrWhiteSpace(_jumpHost.Text) ? null : _jumpHost.Text.Trim();
+        p.JumpPort = (int)_jumpPort.Value;
+        p.JumpUser = string.IsNullOrWhiteSpace(_jumpUser.Text) ? null : _jumpUser.Text.Trim();
+        p.MinimumCheck = Enum.Parse<RemoteCheckLevel>((string)_check.SelectedItem!);
+        p.LinkId = _manager.Links.Discover().FirstOrDefault(l => l.Name == (string)_link.SelectedItem!)?.Id;
+        p.KeepBackup = _backup.Checked;
+        if (_password.Text.Length > 0) _manager.Secrets.Set(p.SecretKey, _password.Text);
+        if (_jumpPassword.Text.Length > 0) _manager.Secrets.Set(p.JumpSecretKey, _jumpPassword.Text);
+        Profile = p;
+        return true;
+    }
+}
+
+/// <summary>URL, save folder, optional trusted SHA-256 and optional delivery destinations.</summary>
+internal sealed class AddDownloadDialog : FormDialog
+{
+    private readonly TextBox _url, _folder, _sha;
+    private readonly CheckedListBox _deliver;
+
+    public DownloadRequest? Request { get; private set; }
+
+    public AddDownloadDialog(JobManager manager, string? url = null) : base("Add download", 600, 380)
+    {
+        Ok.Text = "Download";
+        _url = Field("URL", new TextBox { Width = 400, Text = url ?? "" });
+        if (url == null && Clipboard.ContainsText() && Uri.TryCreate(Clipboard.GetText().Trim(), UriKind.Absolute, out var clip)
+            && (clip.Scheme == Uri.UriSchemeHttp || clip.Scheme == Uri.UriSchemeHttps))
+            _url.Text = clip.ToString();
+        _folder = Field("Save to", new TextBox { Text = manager.Settings.DefaultFolder, Width = 400 });
+        _sha = Field("SHA-256 (optional)", new TextBox { PlaceholderText = "Paste the publisher's SHA-256", Width = 400 });
+        _deliver = Field("Then deliver to", new CheckedListBox { Height = 90, CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle });
+        foreach (var d in manager.Settings.Destinations) _deliver.Items.Add(d.Name);
+        if (manager.Settings.Destinations.Count == 0) _deliver.Items.Add("(add servers under Destinations)", false);
+        _deliver.Enabled = manager.Settings.Destinations.Count > 0;
+    }
+
+    protected override bool Validate(out string message)
+    {
+        message = "";
+        if (!Uri.TryCreate(_url.Text.Trim(), UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            message = "Enter an http or https address.";
+            return false;
+        }
+        var sha = _sha.Text.Trim();
+        if (sha.Length > 0 && (sha.Length != 64 || !sha.All(Uri.IsHexDigit)))
+        {
+            message = "A SHA-256 is 64 hexadecimal characters.";
+            return false;
+        }
+        Request = new DownloadRequest
+        {
+            Url = uri,
+            OutputFolder = _folder.Text.Trim(),
+            ExpectedSha256 = sha.Length > 0 ? sha : null,
+            DeliverTo = _deliver.Enabled ? _deliver.CheckedItems.Cast<string>().ToList() : null,
+        };
+        return true;
+    }
+}
+
+internal sealed class SettingsDialog : FormDialog
+{
+    private readonly JobManager _manager;
+    private readonly TextBox _folder;
+    private readonly NumericUpDown _jobs;
+    private readonly CheckBox _clipboard, _hashes;
+    private readonly Label _browser;
+
+    public SettingsDialog(JobManager manager) : base("Settings", 560, 360)
+    {
+        _manager = manager;
+        var s = manager.Settings;
+        _folder = Field("Default folder", new TextBox { Text = s.DefaultFolder, Width = 360 });
+        _jobs = Field("Transfers at once", new NumericUpDown { Minimum = 1, Maximum = 10, Value = s.MaxConcurrentJobs, Width = 80 });
+        _clipboard = Field("", new CheckBox { Text = "Offer to download links I copy", Checked = s.WatchClipboard, AutoSize = true });
+        _hashes = Field("", new CheckBox { Text = "Look for a .sha256 file next to each download", Checked = s.AutoFindHashes, AutoSize = true });
+        var connect = Field("Browser", Ui.Button("Connect browser", width: 150));
+        _browser = Field("", new Label { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) });
+        UpdateBrowserText();
+        connect.Click += (_, _) =>
+        {
+            try
+            {
+                NativeHost.Register();
+                UpdateBrowserText();
+            }
+            catch (Exception ex) { _browser.Text = ex.Message; }
+        };
+    }
+
+    private void UpdateBrowserText() => _browser.Text = NativeHost.IsRegistered()
+        ? "Connected for Chrome and Edge. Load the browser-extension folder from the VeraXfer zip in chrome://extensions (Developer mode › Load unpacked)."
+        : "Not connected yet. Click Connect browser (no admin needed).";
+
+    protected override bool Validate(out string message)
+    {
+        message = "";
+        if (!Directory.Exists(_folder.Text)) { message = "That folder does not exist."; return false; }
+        var s = _manager.Settings;
+        s.DefaultFolder = _folder.Text;
+        s.MaxConcurrentJobs = (int)_jobs.Value;
+        s.WatchClipboard = _clipboard.Checked;
+        s.AutoFindHashes = _hashes.Checked;
+        _manager.SaveSettings();
+        return true;
+    }
+}
+
+/// <summary>Transfer Doctor detail: the verdict, the connection waterfall and per-link speeds.</summary>
+internal sealed class DoctorDialog : Form
+{
+    public DoctorDialog(TransferJob job)
+    {
+        Text = "Transfer Doctor";
+        Font = Theme.Body;
+        BackColor = Theme.Surface;
+        StartPosition = FormStartPosition.CenterParent;
+        ClientSize = new Size(560, 380);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+
+        var d = job.Downloader!;
+        var verdict = job.CurrentVerdict();
+        var stack = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(16), AutoScroll = true };
+        stack.Controls.Add(Ui.Heading(verdict?.ToString() ?? "No problems found"));
+        stack.Controls.Add(Ui.Note(verdict?.Confidence == Engine.Doctor.Confidence.Suspected
+            ? "Suspected: the measurements point this way but cannot prove the cause."
+            : verdict != null ? "Measured: seen directly while the transfer ran." : "The transfer looks healthy, so the Doctor stays quiet."));
+
+        stack.Controls.Add(Ui.Heading("Connection"));
+        var t = d.FirstConnection;
+        stack.Controls.Add(new WaterfallControl(new (string, TimeSpan?)[]
+        {
+            ("DNS lookup", t?.Dns),
+            ("TCP connect", t?.TcpConnect),
+            ("TLS and server response", d.FirstByte is { } fb && t != null ? fb - (t.Dns ?? TimeSpan.Zero) - (t.TcpConnect ?? TimeSpan.Zero) : d.FirstByte),
+        }) { Width = 510, Height = 84 });
+        if (t?.RemoteAddress != null) stack.Controls.Add(Ui.Note($"Server address: {t.RemoteAddress}"));
+
+        stack.Controls.Add(Ui.Heading("Links"));
+        lock (d.PerLinkSpeed)
+            foreach (var (id, meter) in d.PerLinkSpeed)
+                stack.Controls.Add(Ui.Note($"{d.LinkNames.GetValueOrDefault(id, id)}: {meter.Current / 1_048_576:0.0} MB/s now" +
+                                           (d.DroppedLinks.Contains(id) ? " · dropped (added nothing)" : "")));
+        stack.Controls.Add(Ui.Note($"Connections used: {d.Segments.Count(s => s.active)} · disk busy {d.DiskShare:P0} of the time"));
+        Controls.Add(stack);
+    }
+}
+
+/// <summary>Browser-style timing bars. Drawn once, no animation.</summary>
+internal sealed class WaterfallControl : Control
+{
+    private readonly (string label, TimeSpan? time)[] _rows;
+
+    public WaterfallControl((string, TimeSpan?)[] rows)
+    {
+        _rows = rows;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+        BackColor = Theme.Surface;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        var total = _rows.Sum(r => r.time?.TotalMilliseconds ?? 0);
+        var x0 = 190f;
+        var width = Width - x0 - 70;
+        var offset = 0.0;
+        using var bar = new SolidBrush(Theme.Accent);
+        using var text = new SolidBrush(Theme.Text);
+        using var muted = new SolidBrush(Theme.Muted);
+        for (var i = 0; i < _rows.Length; i++)
+        {
+            var y = 6 + i * 26;
+            g.DrawString(_rows[i].label, Theme.Small, muted, 0, y);
+            var ms = _rows[i].time?.TotalMilliseconds;
+            if (ms is not > 0 || total <= 0) { g.DrawString("—", Theme.Small, muted, x0, y); continue; }
+            var start = x0 + (float)(offset / total * width);
+            var w = Math.Max(2f, (float)(ms.Value / total * width));
+            g.FillRectangle(bar, start, y + 2, w, 12);
+            g.DrawString($"{ms:0} ms", Theme.Small, text, start + w + 6, y);
+            offset += ms.Value;
+        }
+    }
+}
+
+/// <summary>Per-link throughput over the last 60 s. Each Push adds one column; nothing loops.</summary>
+internal sealed class SparklineControl : Control
+{
+    private readonly double[] _values = new double[60];
+    private int _count;
+
+    public SparklineControl()
+    {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+        BackColor = Theme.Surface;
+    }
+
+    public void Push(double bytesPerSecond)
+    {
+        Array.Copy(_values, 1, _values, 0, _values.Length - 1);
+        _values[^1] = bytesPerSecond;
+        _count = Math.Min(_values.Length, _count + 1);
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        var max = Math.Max(1, _values.Max());
+        var step = (Width - 70f) / (_values.Length - 1);
+        var pts = _values.Select((v, i) => new PointF(i * step, Height - 4 - (float)(v / max) * (Height - 8))).ToArray();
+        using var pen = new Pen(Theme.Accent, 1.5f);
+        if (_count > 1) g.DrawLines(pen, pts);
+        using var text = new SolidBrush(Theme.Text);
+        g.DrawString($"{_values[^1] / 1_048_576,5:0.0} MB/s", Theme.Numbers, text, Width - 68, Height / 2f - 8);
+    }
+}

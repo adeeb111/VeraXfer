@@ -2,3 +2,7 @@ bin/
 obj/
 *.user
 .vs/
+tests/smoke/srv/
+tests/smoke/big.bin.sha256
+out/
+pkg/
