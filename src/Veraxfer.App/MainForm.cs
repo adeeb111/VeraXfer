@@ -57,7 +57,8 @@ internal sealed class MainForm : Form
         Font = Theme.Body;
         BackColor = Theme.Background;
         MinimumSize = new Size(900, 560);
-        Size = new Size(1140, 720);
+        var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 800);
+        Size = new Size(Math.Min(1140, (int)(area.Width * 0.92)), Math.Min(720, (int)(area.Height * 0.92)));
         StartPosition = FormStartPosition.CenterScreen;
         AllowDrop = true;
 

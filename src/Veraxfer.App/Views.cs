@@ -130,7 +130,7 @@ internal sealed class NetworkView : Panel
                 allow.CheckedChanged += (_, _) => { _manager.Links.AllowMetered(id, allow.Checked); _manager.SaveSettings(); };
                 row.Controls.Add(allow);
             }
-            var lane = new SparklineControl { Location = new Point(500, 8), Size = new Size(250, 28) };
+            var lane = new SparklineControl { Location = new Point(480, 8), Size = new Size(272, 28) };
             _lanes[link.Id] = lane;
             row.Controls.Add(lane);
             _links.Controls.Add(row);
