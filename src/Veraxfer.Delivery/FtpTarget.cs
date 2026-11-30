@@ -58,7 +58,11 @@ public sealed class FtpTarget : IDeliveryTarget
             try
             {
                 await client.Connect(ct).ConfigureAwait(false);
+                // CA5398 is about choosing protocols in code; here the OS chooses and this line only enforces the floor
+                // that the security guideline requires (TLS 1.2+). It is the one suppression in the code base.
+#pragma warning disable CA5398
                 if (Encrypted && client.SslProtocolActive < System.Security.Authentication.SslProtocols.Tls12)
+#pragma warning restore CA5398
                 {
                     await client.Disconnect(ct).ConfigureAwait(false);
                     throw new System.Security.Authentication.AuthenticationException(
