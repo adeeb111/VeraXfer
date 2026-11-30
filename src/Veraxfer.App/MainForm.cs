@@ -595,8 +595,8 @@ internal sealed partial class MainForm : Form
             _lastClipboard = text;
             if (!Uri.TryCreate(text, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https")) return;
             // Only links that look like files, so copying ordinary page links stays quiet.
-            if (!Path.HasExtension(u.AbsolutePath) || u.AbsolutePath.EndsWith(".html", StringComparison.OrdinalIgnoreCase)
-                || u.AbsolutePath.EndsWith(".htm", StringComparison.OrdinalIgnoreCase) || u.AbsolutePath.EndsWith(".php", StringComparison.OrdinalIgnoreCase)) return;
+            if (CloudLinks.ToDirect(u) == null && (!Path.HasExtension(u.AbsolutePath) || u.AbsolutePath.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+                || u.AbsolutePath.EndsWith(".htm", StringComparison.OrdinalIgnoreCase) || u.AbsolutePath.EndsWith(".php", StringComparison.OrdinalIgnoreCase))) return;
             /* Already in the list: no second offer. */
             if (_manager.Jobs.Any(j => j.Request?.Url == u)) return;
             _bannerUrl = text;
