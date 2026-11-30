@@ -292,7 +292,8 @@ internal sealed class TransferMap : Control
             var icon = upload ? Glyph.Upload : name.Contains("wi", StringComparison.OrdinalIgnoreCase) ? "" : Glyph.Globe;
             Text(g, icon, Theme.IconSmall, dropped ? Theme.Muted : Theme.Text, r.X + 14, y + 2, 18);
             Text(g, name, Theme.BodyStrong, dropped ? Theme.Muted : Theme.Text, r.X + 34, y, r.Width * 0.5f);
-            var detail = dropped ? "dropped" : $"{Units.Speed(shown).Trim()}{(connections.TryGetValue(id, out var n) ? $" · {n}" : "")}";
+            var rtt = d != null && d.LinkLatencyMs.TryGetValue(id, out var ms) ? ms : (double?)null;
+            var detail = dropped ? "dropped" : $"{Units.Speed(shown).Trim()}{(connections.TryGetValue(id, out var n) ? $" · {n}" : "")}{(rtt is { } lat ? $" · {lat:0} ms" : "")}";
             Text(g, detail, Theme.Small, Theme.Muted, r.X + 14, y + 1, r.Width - 28, right: true);
             var bar = new RectangleF(r.X + 14, y + 24, r.Width - 28, 6);
             using (var path = Theme.Rounded(bar, 3)) using (var empty = new SolidBrush(Theme.CellEmpty)) g.FillPath(empty, path);
@@ -304,7 +305,8 @@ internal sealed class TransferMap : Control
                 g.FillPath(brush, path);
             }
             Hit(new RectangleF(r.X + 10, y - 2, r.Width - 20, 34), dropped ? $"{name} added less than 5% speed, so it was dropped."
-                : connections.TryGetValue(id, out var c) ? $"{name}: {c} connection{(c == 1 ? "" : "s")} right now." : name);
+                : (connections.TryGetValue(id, out var c) ? $"{name}: {c} connection{(c == 1 ? "" : "s")} right now" : name)
+                  + (rtt is { } rt ? $", round trip {rt:0} ms." : "."));
             y += 42;
         }
         var limit = upload ? _uploadLimit() : _downloadLimit();

@@ -455,6 +455,9 @@ internal sealed partial class MainForm : Form
 
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
+        /* Unplugged or plugged in: the "pause on battery" setting decides (a download you start on battery runs). */
+        if (e.Mode == PowerModes.StatusChange)
+            _manager.PowerChanged(SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline);
         if (e.Mode == PowerModes.Suspend)
         {
             _store.Lock();

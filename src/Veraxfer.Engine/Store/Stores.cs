@@ -147,6 +147,12 @@ public sealed class Settings
     public int MaxConcurrentJobs { get; set; } = 3;
     public string DefaultFolder { get; set; } = AppPaths.DefaultDownloads;
     public List<DestinationProfile> Destinations { get; set; } = new();
+    /// <summary>When a cable is plugged in, don't use Wi-Fi or mobile links.</summary>
+    public bool PreferWired { get; set; }
+    /// <summary>Pause transfers while the PC runs on battery; continue them on power.</summary>
+    public bool PauseOnBattery { get; set; }
+    /// <summary>Retry a download that stopped because the network went away, once it is back.</summary>
+    public bool ResumeWhenOnline { get; set; } = true;
     public List<Recipe> Recipes { get; set; } = new();
     /// <summary>Recipe for downloads sent from the browser; null = none.</summary>
     public string? BrowserRecipe { get; set; }

@@ -34,6 +34,9 @@ public sealed class LinkManager
 
     public event EventHandler? LinksChanged;
 
+    /// <summary>When a cable is plugged in, use only wired links (keeps Wi-Fi and mobile free).</summary>
+    public bool PreferWired { get; set; }
+
     public LinkManager()
     {
         NetworkChange.NetworkAddressChanged += (_, _) => LinksChanged?.Invoke(this, EventArgs.Empty);

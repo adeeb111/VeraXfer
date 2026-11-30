@@ -304,7 +304,7 @@ internal sealed class SettingsDialog : FormDialog
     private readonly JobManager _manager;
     private readonly TextBox _folder;
     private readonly NumericUpDown _jobs;
-    private readonly CheckBox _clipboard, _hashes;
+    private readonly CheckBox _clipboard, _hashes, _wired, _battery, _online;
     private readonly Label _browser;
 
     private readonly ComboBox _units, _proxy, _browserRecipe;
@@ -313,7 +313,7 @@ internal sealed class SettingsDialog : FormDialog
     private readonly DpapiSecretStore _store;
     private readonly Label _masterState = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) };
 
-    public SettingsDialog(JobManager manager, DpapiSecretStore store) : base("Settings", 580, 560)
+    public SettingsDialog(JobManager manager, DpapiSecretStore store) : base("Settings", 580, 640)
     {
         _manager = manager;
         _store = store;
@@ -322,6 +322,10 @@ internal sealed class SettingsDialog : FormDialog
         _jobs = Field("Transfers at once", new NumericUpDown { Minimum = 1, Maximum = 10, Value = s.MaxConcurrentJobs, Width = 80 });
         _clipboard = Field("", new CheckBox { Text = "Offer to download links I copy", Checked = s.WatchClipboard, AutoSize = true });
         _hashes = Field("", new CheckBox { Text = "Look for a .sha256 file next to each download", Checked = s.AutoFindHashes, AutoSize = true });
+        _wired = Field("When", new CheckBox { Text = "A cable is plugged in: don't use Wi-Fi or mobile", Checked = s.PreferWired, AutoSize = true });
+        _battery = Field("", new CheckBox { Text = "On battery: pause transfers, continue on power", Checked = s.PauseOnBattery, AutoSize = true });
+        _online = Field("", new CheckBox { Text = "The network comes back: continue stopped downloads", Checked = s.ResumeWhenOnline, AutoSize = true });
+        new ToolTip().SetToolTip(_online, $"Up to {JobManager.MaxAutoRetries} times in a row, only for downloads that stopped because the network went away.");
         _units = Field("Show speeds in", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 });
         _units.Items.AddRange(new object[] { "MB/s - megabytes, how file sizes are measured", "Mbps - megabits, how internet plans are sold" });
         _units.SelectedIndex = s.SpeedInBits ? 1 : 0;
@@ -481,6 +485,9 @@ internal sealed class SettingsDialog : FormDialog
         s.MaxConcurrentJobs = (int)_jobs.Value;
         s.WatchClipboard = _clipboard.Checked;
         s.AutoFindHashes = _hashes.Checked;
+        s.PreferWired = _wired.Checked;
+        s.PauseOnBattery = _battery.Checked;
+        s.ResumeWhenOnline = _online.Checked;
         s.SpeedInBits = _units.SelectedIndex == 1;
         s.BrowserRecipe = _browserRecipe.SelectedItem is Recipe recipe ? recipe.Name : null;
         var mode = (Veraxfer.Engine.Links.ProxyMode)_proxy.SelectedIndex;
@@ -507,7 +514,7 @@ internal sealed class DoctorDialog : Form
         Font = Theme.Body;
         BackColor = Theme.Surface;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(560, 380);
+        ClientSize = new Size(560, 480);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
 
@@ -539,8 +546,34 @@ internal sealed class DoctorDialog : Form
         lock (d.PerLinkSpeed)
             foreach (var (id, meter) in d.PerLinkSpeed)
                 stack.Controls.Add(Ui.Note($"{d.LinkNames.GetValueOrDefault(id, id)}: {Units.Speed(meter.Current).Trim()} now" +
+                                           (d.LinkLatencyMs.TryGetValue(id, out var rtt) ? $" · round trip {rtt:0} ms" : "") +
                                            (d.DroppedLinks.Contains(id) ? " · dropped (added nothing)" : "")));
-        stack.Controls.Add(Ui.Note($"Connections used: {d.Segments.Count(s => s.active)} · disk busy {d.DiskShare:P0} of the time"));
+        stack.Controls.Add(Ui.Note($"Connections used: {d.Segments.Count(s => s.active)} · disk busy {d.DiskShare:P0} of the time" +
+                                   (d.DiskBytesPerSecond is { } disk ? $" · disk about {disk / 1e6:0} MB/s" : "")));
+
+        stack.Controls.Add(Ui.Heading("Checks"));
+        stack.Controls.Add(Ui.Note(d.CanResume switch
+        {
+            true => "Pieces: the server sends parts of the file, so several connections and links can share it.",
+            false => "Pieces: the server sends the file in one piece only, so one connection carries it.",
+            _ => "Pieces: not asked yet.",
+        }));
+        var host = (job.Request?.Url ?? new Uri("http://localhost")).IdnHost;
+        var mtuButton = Ui.Button("Test packet size (MTU)", width: 190);
+        var mtuResult = Ui.Note("For transfers that stall at the same point. Sends a few pings to " + host + ".");
+        mtuButton.Click += async (_, _) =>
+        {
+            mtuButton.Enabled = false;
+            mtuResult.Text = "Testing…";
+            string text;
+            try { text = (await Engine.Doctor.MtuProbe.FindAsync(host, CancellationToken.None)).Text; }
+            catch (Exception ex) when (ex is System.Net.NetworkInformation.PingException or InvalidOperationException) { text = "The test could not run: " + ex.Message; }
+            /* The window may have been closed while testing. */
+            if (!mtuResult.IsDisposed) mtuResult.Text = text;
+            finally { if (!mtuButton.IsDisposed) mtuButton.Enabled = true; }
+        };
+        stack.Controls.Add(mtuButton);
+        stack.Controls.Add(mtuResult);
         Controls.Add(stack);
     }
 }
