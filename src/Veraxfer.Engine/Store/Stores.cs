@@ -218,6 +218,10 @@ public sealed class TransferRecord
     public List<DeliveryRecord> Deliveries { get; set; } = new();
     public string? Error { get; set; }
     public string? Recipe { get; set; }
+    /// <summary>What the hash check proves, in words (who the expected hash came from).</summary>
+    public string? Proof { get; set; }
+    /// <summary>How the file travelled, e.g. "HTTPS → SFTP".</summary>
+    public string? Transport { get; set; }
 
     /// <summary>
     /// A URL safe to write to disk: no user name or password (user:password@host),
