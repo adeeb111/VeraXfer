@@ -61,7 +61,9 @@ Start-Sleep -Seconds 3
 Alive $p
 Shot "inspector"
 $ic = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
-foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $ic)) {
+# An owned window can sit under the main window or under the desktop in the UI Automation tree: look in both.
+$found = @($win.FindAll([System.Windows.Automation.TreeScope]::Children, $ic)) + @($root.FindAll([System.Windows.Automation.TreeScope]::Children, $ic))
+foreach ($w in $found) {
   if ($w.Current.Name -like "What's happening*") {
     Write-Host "STEP: inspector window found"
     $w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
