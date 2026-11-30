@@ -7,7 +7,7 @@ namespace Veraxfer.App.Controls;
 
 /// <summary>
 /// "What's happening": one download explained live. Speed in both units with the ×8 worked out on the
-/// real number, the counters that matter, a large segment map with a colour per link, and the engine's own
+/// real number, the counters that matter, the transfer map (source, links, this PC, destinations), and the engine's own
 /// story as it happens. Refreshes twice a second; only labels whose text changed repaint.
 /// </summary>
 internal sealed class InspectorForm : Form
@@ -30,20 +30,25 @@ internal sealed class InspectorForm : Form
     };
 
     private readonly (Label value, Label caption)[] _stats;
-    private readonly SegmentMapControl _map = new() { Height = 30 };
-    private readonly FlowLayoutPanel _legend = new() { AutoSize = true, WrapContents = true, BackColor = Theme.Surface };
+    private readonly TransferMap _map;
+    private readonly Panel _mapHost = new() { Dock = DockStyle.Top, BackColor = Theme.Background };
+    private readonly CardPanel _speedCard = new() { Dock = DockStyle.Top, Height = 196 };
+    private readonly CardPanel _statsCard = new() { Dock = DockStyle.Top, Height = 92 };
+    private readonly Panel _speedGap = Gap(), _statsGap = Gap();
     private readonly ListBox _story = new()
     {
         BorderStyle = BorderStyle.None, DrawMode = DrawMode.OwnerDrawVariable, BackColor = Theme.Surface, IntegralHeight = false,
         SelectionMode = SelectionMode.None, Font = Theme.Body,
     };
     private readonly Dictionary<string, int> _linkIndex = new();
-    private readonly Dictionary<string, Label> _legendSpeed = new();
     private int _storyCount;
 
-    public InspectorForm(TransferJob job)
+    public InspectorForm(TransferJob job, JobManager manager)
     {
         _job = job;
+        _map = new TransferMap(job, () => manager.Limiter.LimitMbps, () => manager.UploadLimiter.LimitMbps) { Dock = DockStyle.Fill, LinkIndex = IndexOfLink };
+        _mapHost.Controls.Add(_map);
+        _mapHost.Height = _map.PreferredHeight;
         Text = "What's happening - " + job.DisplayName;
         Font = Theme.Body;
         BackColor = Theme.Background;
@@ -51,17 +56,17 @@ internal sealed class InspectorForm : Form
         ShowInTaskbar = false;
         MinimizeBox = false;
         var area = Screen.FromPoint(Cursor.Position).WorkingArea;
-        Size = new Size(Math.Min(760, area.Width - 40), Math.Min(820, area.Height - 40));
-        MinimumSize = new Size(600, 560);
+        Size = new Size(Math.Min(880, area.Width - 40), Math.Min(820, area.Height - 40));
+        MinimumSize = new Size(720, 560);
         Padding = new Padding(24, 18, 24, 20);
         AutoScroll = true;
         Theme.ApplyChrome(this, Theme.Background);                              /* short screens scroll instead of cutting the story off */
-        AutoScrollMinSize = new Size(0, 780);
+        AutoScrollMinSize = new Size(0, 860);
 
         _stats = new[] { Stat("connections"), Stat("links helping"), Stat("checkpoints"), Stat("done"), Stat("left") };
 
         // Speed card: both units side by side, the maths under them.
-        var speed = new CardPanel { Dock = DockStyle.Top, Height = 196 };
+        var speed = _speedCard;
         speed.Controls.AddRange(new Control[] { _MBs, _MBsCaption, _mbps, _mbpsCaption, _maths, _explain });
         speed.Resize += (_, _) =>
         {
@@ -72,7 +77,7 @@ internal sealed class InspectorForm : Form
             _explain.SetBounds(24, 120, w, 56);
         };
 
-        var stats = new CardPanel { Dock = DockStyle.Top, Height = 92 };
+        var stats = _statsCard;
         foreach (var (v, c) in _stats) stats.Controls.AddRange(new Control[] { v, c });
         stats.Resize += (_, _) =>
         {
@@ -82,18 +87,6 @@ internal sealed class InspectorForm : Form
                 _stats[i].value.SetBounds(24 + i * w, 16, w - 8, 32);
                 _stats[i].caption.SetBounds(24 + i * w, 50, w - 8, 20);
             }
-        };
-
-        var mapCard = new CardPanel { Dock = DockStyle.Top, Height = 132 };
-        var mapTitle = Title("The file, piece by piece");
-        var mapNote = Cap("Each cell is 1/96 of the file, coloured by the link that carried it. The dark line is a connection writing right now.");
-        mapCard.Controls.AddRange(new Control[] { mapTitle, mapNote, _map, _legend });
-        mapCard.Resize += (_, _) =>
-        {
-            var w = mapCard.Width - 48;
-            mapTitle.SetBounds(24, 14, w, 22); mapNote.SetBounds(24, 36, w, 20);
-            _map.SetBounds(24, 62, w, 30);
-            _legend.Location = new Point(22, 98); _legend.MaximumSize = new Size(w, 0);
         };
 
         var storyCard = new CardPanel { Dock = DockStyle.Fill };
@@ -118,9 +111,9 @@ internal sealed class InspectorForm : Form
 
         // Docked top-to-bottom: added in reverse.
         Controls.Add(storyCard);
-        Controls.Add(Gap()); Controls.Add(mapCard);
-        Controls.Add(Gap()); Controls.Add(stats);
-        Controls.Add(Gap()); Controls.Add(speed);
+        Controls.Add(_statsGap); Controls.Add(stats);
+        Controls.Add(_speedGap); Controls.Add(speed);
+        Controls.Add(Gap()); Controls.Add(_mapHost);
         Controls.Add(head);
 
         _timer.Tick += (_, _) => Refresh2Hz();
@@ -151,8 +144,15 @@ internal sealed class InspectorForm : Form
             JobState.Failed => "Stopped: " + (_job.Error ?? "failed"),
             JobState.VerificationFailed => "Verification failed",
             JobState.PartlyDelivered => "Partly delivered",
+            JobState.Delivering => "Delivering",
+            JobState.Running when _job.Kind == JobKind.Upload => "Checking your file",
             _ => _job.State.ToString(),
         });
+        _map.Sync();
+        if (_mapHost.Height != _map.PreferredHeight) _mapHost.Height = _map.PreferredHeight;
+        /* Speed in both units and the counters belong to a web download; other transfers show the map and the story. */
+        foreach (var c in new Control[] { _speedCard, _statsCard, _speedGap, _statsGap })
+            if (c.Visible != (d != null)) c.Visible = d != null;
         if (d == null) return;
 
         var bps = d.State == DownloadState.Downloading ? d.Speed.Current : 0;
@@ -172,8 +172,6 @@ internal sealed class InspectorForm : Form
         Set(_stats[3].value, total > 0 ? $"{100.0 * d.BytesDone / total:0}%" : Units.Size(d.BytesDone));
         Set(_stats[4].value, bps > 0 && total > d.BytesDone && d.State == DownloadState.Downloading ? Units.Duration((total - d.BytesDone) / bps) : "-");
 
-        if (total > 0) _map.SetSegments(total, d.Segments, IndexOfLink);
-        UpdateLegend(d);
 
         var story = d.Story;
         if (story.Count != _storyCount)
@@ -187,25 +185,6 @@ internal sealed class InspectorForm : Form
             _story.EndUpdate();
             _storyCount = story.Count;
             if (atBottom) _story.TopIndex = Math.Max(0, _story.Items.Count - 1);
-        }
-    }
-
-    private void UpdateLegend(SegmentedDownloader d)
-    {
-        foreach (var (id, name) in d.LinkNames)
-        {
-            if (!_legendSpeed.TryGetValue(id, out var speed))
-            {
-                var swatch = new Panel { Size = new Size(12, 12), BackColor = Theme.LinkShade(IndexOfLink(id)), Margin = new Padding(2, 5, 6, 0) };
-                var label = new Label { AutoSize = true, Font = Theme.BodyStrong, ForeColor = Theme.Text, Text = name, Margin = new Padding(0, 2, 6, 0), BackColor = Theme.Surface };
-                speed = new Label { AutoSize = true, Font = Theme.Numbers, ForeColor = Theme.Muted, Margin = new Padding(0, 2, 18, 0), BackColor = Theme.Surface };
-                _legend.Controls.AddRange(new Control[] { swatch, label, speed });
-                _legendSpeed[id] = speed;
-            }
-            double now;
-            lock (d.PerLinkSpeed) now = d.PerLinkSpeed.TryGetValue(id, out var m) ? m.Current : 0;
-            var dropped = d.DroppedLinks.Contains(id);
-            Set(speed, dropped ? "dropped - added no speed" : Units.Speed(now).Trim());
         }
     }
 
