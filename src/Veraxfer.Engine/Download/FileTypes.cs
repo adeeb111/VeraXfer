@@ -33,21 +33,22 @@ public static class FileTypes
     /// <summary>What the first bytes say, when they say something certain; null otherwise.</summary>
     public static FileCategory? FromContent(ReadOnlySpan<byte> head, string? name)
     {
-        bool Starts(ReadOnlySpan<byte> magic) => head.Length >= magic.Length && head[..magic.Length].SequenceEqual(magic);
-        if (Starts("MZ"u8)) return FileCategory.Software;
-        if (Starts("%PDF"u8)) return FileCategory.Documents;
-        if (Starts([0x7F, (byte)'E', (byte)'L', (byte)'F'])) return FileCategory.Software;
+        if (Starts(head, "MZ"u8)) return FileCategory.Software;
+        if (Starts(head, "%PDF"u8)) return FileCategory.Documents;
+        if (Starts(head, [0x7F, (byte)'E', (byte)'L', (byte)'F'])) return FileCategory.Software;
         /* ZIP is also the container of Office files and app packages: the name decides between them. */
-        if (Starts("PK\u0003\u0004"u8))
+        if (Starts(head, "PK\u0003\u0004"u8))
             return FromName(name) is FileCategory.Documents or FileCategory.Software ? FromName(name) : FileCategory.Archives;
-        if (Starts([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) || Starts("Rar!"u8) || Starts([0x1F, 0x8B]) || Starts([0xFD, (byte)'7', (byte)'z', (byte)'X', (byte)'Z', 0x00])
-            || Starts([0x28, 0xB5, 0x2F, 0xFD]) || Starts("BZh"u8)) return FileCategory.Archives;
-        if (Starts([0x89, (byte)'P', (byte)'N', (byte)'G']) || Starts([0xFF, 0xD8, 0xFF]) || Starts("GIF8"u8)
+        if (Starts(head, [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) || Starts(head, "Rar!"u8) || Starts(head, [0x1F, 0x8B]) || Starts(head, [0xFD, (byte)'7', (byte)'z', (byte)'X', (byte)'Z', 0x00])
+            || Starts(head, [0x28, 0xB5, 0x2F, 0xFD]) || Starts(head, "BZh"u8)) return FileCategory.Archives;
+        if (Starts(head, [0x89, (byte)'P', (byte)'N', (byte)'G']) || Starts(head, [0xFF, 0xD8, 0xFF]) || Starts(head, "GIF8"u8)
             || (head.Length >= 12 && head[..4].SequenceEqual("RIFF"u8) && (head[8..12].SequenceEqual("WEBP"u8) || head[8..12].SequenceEqual("WAVE"u8) || head[8..12].SequenceEqual("AVI "u8)))
-            || (head.Length >= 8 && head[4..8].SequenceEqual("ftyp"u8)) || Starts("ID3"u8) || Starts("fLaC"u8) || Starts("OggS"u8)
-            || Starts([0x1A, 0x45, 0xDF, 0xA3])) return FileCategory.Media;
+            || (head.Length >= 8 && head[4..8].SequenceEqual("ftyp"u8)) || Starts(head, "ID3"u8) || Starts(head, "fLaC"u8) || Starts(head, "OggS"u8)
+            || Starts(head, [0x1A, 0x45, 0xDF, 0xA3])) return FileCategory.Media;
         return null;
     }
+
+    private static bool Starts(ReadOnlySpan<byte> head, ReadOnlySpan<byte> magic) => head.Length >= magic.Length && head[..magic.Length].SequenceEqual(magic);
 
     /// <summary>The tab for a finished file: its content wins over its name when the content is certain.</summary>
     public static FileCategory FromFile(string path)
