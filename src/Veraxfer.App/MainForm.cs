@@ -24,7 +24,7 @@ internal sealed class MainForm : Form
     private readonly Label _title = new() { AutoSize = true, Font = Theme.PageTitle, ForeColor = Theme.Text, Location = new Point(28, 22) };
     private readonly Label _totals = new() { AutoSize = true, Font = Theme.Numbers, ForeColor = Theme.Muted };
     private readonly SegmentedToggle _units = new("MB/s", "Mbps");
-    private readonly FlowLayoutPanel _actions = new() { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
+    private readonly FlowLayoutPanel _actions = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
     private readonly Panel _transfersHost = new() { BackColor = Theme.Background };
     private readonly Panel _banner = new() { Dock = DockStyle.Top, Height = 40, BackColor = Theme.NavSelected, Visible = false, Padding = new Padding(12, 6, 12, 6) };
     private readonly Label _bannerText = new() { AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
@@ -177,7 +177,9 @@ internal sealed class MainForm : Form
         var full = _actions.Controls.OfType<PillButton>().Sum(b => b.PreferredWidthFor() + b.Margin.Horizontal);
         var compact = _header.Width - 20 - full - 16 - _units.Width < titleW;
         foreach (var b in _actions.Controls.OfType<PillButton>()) b.Compact = compact;
-        _actions.Location = new Point(_header.Width - _actions.PreferredSize.Width - 20, 22);
+        _actions.PerformLayout();
+        _actions.Size = _actions.PreferredSize;          // sized from its buttons now, never a stale wider box
+        _actions.Location = new Point(_header.Width - _actions.Width - 20, 22);
         var titleRight = _title.Left + TextRenderer.MeasureText(_title.Text, _title.Font).Width + 20;
         _units.Location = new Point(Math.Max(titleRight, _actions.Left - _units.Width - 16), 23);
         _units.BringToFront();
