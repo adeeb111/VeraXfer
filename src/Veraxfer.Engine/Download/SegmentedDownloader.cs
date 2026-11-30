@@ -242,6 +242,7 @@ public sealed class SegmentedDownloader
                         && resume.StrongETag == probe.StrongETag
                         && resume.SafeLastModified == probe.SafeLastModified;
 
+        LocalFiles.EnsureNotLink(PartPath!);
         _file = new FileStream(PartPath!, canResume ? FileMode.Open : FileMode.Create,
             FileAccess.ReadWrite, FileShare.Read, bufferSize: 1, FileOptions.Asynchronous);
         if (!canResume) _file.SetLength(length);
@@ -443,6 +444,7 @@ public sealed class SegmentedDownloader
         using var resp = await client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
 
+        LocalFiles.EnsureNotLink(PartPath!);
         _file = new FileStream(PartPath!, FileMode.Create, FileAccess.ReadWrite, FileShare.Read, bufferSize: 1, FileOptions.Asynchronous);
         var length = _probe.Length ?? resp.Content.Headers.ContentLength ?? 0;
         _plan = new SegmentPlan(Math.Max(length, 1));
@@ -528,7 +530,7 @@ public sealed class SegmentedDownloader
             return;
         }
 
-        if (File.Exists(FinalPath!)) FinalPath = UniquePath(FinalPath!);
+        if (File.Exists(FinalPath!) || LocalFiles.IsLink(FinalPath!)) FinalPath = UniquePath(FinalPath!);
         File.Move(PartPath!, FinalPath!, overwrite: false);
         Checkpoint.Delete(PartPath!);
         MarkOfTheWeb.Apply(FinalPath!, _probe!.FinalUri, _request.Referrer);
@@ -587,6 +589,7 @@ public sealed class SegmentedDownloader
         var full = Path.GetFullPath(Path.Combine(root, SafeName(name)));
         if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || full.Length <= root.Length)
             throw new UnauthorizedAccessException("The server sent a file name that points outside the chosen folder.");
+        if (LocalFiles.IsLink(full)) throw new UnauthorizedAccessException("A link with that name is in the folder; VeraXfer will not write through it.");
         return full;
     }
 
@@ -601,6 +604,33 @@ public sealed class SegmentedDownloader
         {
             var candidate = Path.Combine(dir, $"{stem} ({i}){ext}");
             if (!File.Exists(candidate)) return candidate;
+        }
+    }
+}
+
+
+/// <summary>Never write through a symbolic link, junction or other reparse point VeraXfer did not create.</summary>
+public static class LocalFiles
+{
+    public static bool IsLink(string path)
+    {
+        var info = new FileInfo(path);
+        if (info.LinkTarget != null) return true;
+        return info.Exists && info.Attributes.HasFlag(FileAttributes.ReparsePoint);
+    }
+
+    /// <summary>Throws when the path is a link, or when any folder between <paramref name="root"/> and it is one.</summary>
+    public static void EnsureNotLink(string path, string? root = null)
+    {
+        if (IsLink(path))
+            throw new UnauthorizedAccessException($"Refusing to write through a link: {path}");
+        if (root == null) return;
+        var stop = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
+        for (var dir = Path.GetDirectoryName(Path.GetFullPath(path)); dir != null && dir.Length > stop.Length; dir = Path.GetDirectoryName(dir))
+        {
+            var d = new DirectoryInfo(dir);
+            if (d.LinkTarget != null || (d.Exists && d.Attributes.HasFlag(FileAttributes.ReparsePoint)))
+                throw new UnauthorizedAccessException($"Refusing to write through a linked folder: {dir}");
         }
     }
 }

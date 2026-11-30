@@ -9,6 +9,7 @@ namespace Veraxfer.Tests;
 /// Transactional delivery against real servers. CI starts an SSH/SFTP container and an FTP
 /// container and sets VX_SFTP_* / VX_FTP_*; locally these tests are skipped.
 /// </summary>
+[Trait("Category", "Security")]
 public sealed class DeliveryTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "vxdeliver-" + Guid.NewGuid().ToString("N"));
@@ -159,6 +160,7 @@ public sealed class DeliveryTests : IDisposable
 }
 
 
+[Trait("Category", "Security")]
 public class PlainFtpGuardTests
 {
     [Fact]
@@ -171,6 +173,7 @@ public class PlainFtpGuardTests
     }
 }
 
+[Trait("Category", "Security")]
 public class SshAlgorithmTests
 {
     [Fact]

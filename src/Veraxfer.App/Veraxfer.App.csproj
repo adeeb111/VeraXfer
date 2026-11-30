@@ -8,6 +8,8 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>VeraXfer</AssemblyName>
     <RootNamespace>Veraxfer.App</RootNamespace>
+    <!-- lets the Linux security jobs restore and inventory this Windows app (no effect on Windows builds) -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
   <ItemGroup>
     <!-- AdeeboMeter's exact Barlow files (SIL OFL 1.1), embedded and loaded in-process; nothing is installed. -->

@@ -1,0 +1,13 @@
+{
+  "_how": "An exception lets one advisory through the release gate until it expires. Every field is required; an expired or incomplete exception blocks the release. Keep them short-lived (30-90 days) and review on expiry.",
+  "_example": {
+    "id": "CVE-2026-00000",
+    "package": "Some.Package",
+    "justification": "Why it does not affect VeraXfer (e.g. the vulnerable function is never called).",
+    "owner": "Who follows up",
+    "approved_by": "Who accepted the risk",
+    "expires": "2026-12-31",
+    "mitigation": "What limits the risk until it is fixed."
+  },
+  "exceptions": []
+}

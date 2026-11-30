@@ -1,0 +1,23 @@
+# Dependabot version and security updates. Pull requests only: nothing is merged automatically - every update goes
+# through CI (unit, protocol security tests, smoke test, vulnerability scan) and a human merge.
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    groups:
+      ssh-ftp:
+        patterns: ['SSH.NET', 'SshNet.*', 'FluentFTP']
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+  - package-ecosystem: pip
+    directory: /security
+    schedule:
+      interval: weekly
+      day: monday

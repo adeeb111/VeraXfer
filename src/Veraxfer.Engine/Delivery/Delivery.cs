@@ -203,8 +203,28 @@ public interface IDeliveryTarget : IAsyncDisposable
 
 public static class RemotePath
 {
-    public static string Combine(string folder, string name) =>
-        (folder.EndsWith('/') ? folder : folder + "/") + name.TrimStart('/');
+    /// <summary>
+    /// folder + one name. The name must be a single segment (no '/', '\\', "." or "..") and nothing in either part may
+    /// hold a control character: a CR/LF in a name would otherwise become a second FTP command.
+    /// </summary>
+    public static string Combine(string folder, string name)
+    {
+        CheckText(folder, nameof(folder));
+        CheckText(name, nameof(name));
+        if (name.Length == 0 || name is "." or ".." || name.Contains('/') || name.Contains('\\'))
+            throw new ArgumentException($"Not a single file name: '{Printable(name)}'.", nameof(name));
+        return (folder.EndsWith('/') ? folder : folder + "/") + name;
+    }
+
+    /// <summary>Rejects control characters (CR, LF, NUL, ESC ...) anywhere in a remote path.</summary>
+    public static void CheckText(string value, string what)
+    {
+        foreach (var c in value)
+            if (char.IsControl(c)) throw new ArgumentException($"The {what} holds a control character: '{Printable(value)}'.", what);
+    }
+
+    /// <summary>A name safe to show in a message or log: control characters become '?'.</summary>
+    public static string Printable(string value) => new(value.Select(c => char.IsControl(c) ? '?' : c).ToArray());
 
     public static string Folder(string path)
     {
@@ -388,10 +408,17 @@ public static class ManifestParser
 {
     public sealed record Entry(Uri Url, string? Sha256, IReadOnlyList<string> Destinations);
 
-    public static IReadOnlyList<Entry> Parse(string path) =>
-        Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase)
+    /// <summary>Bounds for an imported list, so a huge or hostile file cannot exhaust memory.</summary>
+    public const long MaxFileBytes = 5_000_000;
+    public const int MaxEntries = 10_000;
+
+    public static IReadOnlyList<Entry> Parse(string path)
+    {
+        if (new FileInfo(path).Length > MaxFileBytes) throw new InvalidDataException($"The list is larger than {MaxFileBytes / 1_000_000} MB.");
+        return Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase)
             ? ParseJson(File.ReadAllText(path))
             : ParseCsv(File.ReadAllLines(path));
+    }
 
     public static IReadOnlyList<Entry> ParseCsv(IEnumerable<string> lines)
     {
@@ -405,9 +432,12 @@ public static class ManifestParser
             var sha = cols.Length > 1 && cols[1].Trim().Length == 64 ? cols[1].Trim() : null;
             var dests = cols.Length > 2 ? cols[2].Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : Array.Empty<string>();
             result.Add(new Entry(uri, sha, dests));
+            if (result.Count > MaxEntries) throw new InvalidDataException($"The list has more than {MaxEntries} entries.");
         }
         return result;
     }
+
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true, MaxDepth = 8 };
 
     private sealed class JsonEntry
     {
@@ -418,9 +448,17 @@ public static class ManifestParser
 
     public static IReadOnlyList<Entry> ParseJson(string json)
     {
-        var items = JsonSerializer.Deserialize<List<JsonEntry>>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
+        if (json.Length > MaxFileBytes) throw new InvalidDataException($"The list is larger than {MaxFileBytes / 1_000_000} MB.");
+        var items = JsonSerializer.Deserialize<List<JsonEntry>>(json, JsonOptions) ?? new();
+        if (items.Count > MaxEntries) throw new InvalidDataException($"The list has more than {MaxEntries} entries.");
         return items.Where(i => Uri.TryCreate(i.Url, UriKind.Absolute, out _))
             .Select(i => new Entry(new Uri(i.Url!), i.Sha256?.Length == 64 ? i.Sha256 : null, (IReadOnlyList<string>?)i.Destinations ?? Array.Empty<string>()))
             .ToList();
     }
+}
+
+/// <summary>Bounds on what a remote server can make VeraXfer hold in memory.</summary>
+public static class RemoteLimits
+{
+    public const int MaxListing = 10_000;
 }

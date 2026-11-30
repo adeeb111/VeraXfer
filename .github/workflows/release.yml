@@ -1,0 +1,51 @@
+name: release
+# Push a tag vX.Y.Z to release. Nothing is published unless every gate passes:
+#  CI (unit, protocol security tests on real SSH/FTP/FTPS servers, smoke test), the vulnerability gate (critical,
+#  unexcepted high, known-exploited), scanner health, the secret scan of the actual package, and the SBOM's presence.
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: read
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    with:
+      enforce: true
+      rescan-releases: true
+  publish:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: VeraXfer-0.1.0-win-x64
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vuln-results
+          path: results
+      - name: Secret scan of the package itself
+        run: |
+          bash security/install-scanners.sh "$RUNNER_TEMP/bin"
+          mkdir -p unpacked && cd unpacked && unzip -q ../dist/*.zip && cd ..
+          "$RUNNER_TEMP/bin/gitleaks" dir unpacked --config .gitleaks.toml --redact --exit-code 1
+      - name: Release assets (immutable SBOM for this release, inventory, checksums)
+        run: |
+          sbom="results/${{ needs.ci.outputs.sbom }}"
+          test -s "$sbom" || { echo "::error::release SBOM missing"; exit 2; }
+          mkdir -p assets
+          cp dist/*.zip assets/
+          cp "$sbom" "assets/sbom-$TAG.cdx.json"
+          cp results/inventory.json assets/nuget-inventory.json
+          cp results/SECURITY-STATUS.md "assets/SECURITY-STATUS-$TAG.md"
+          (cd assets && sha256sum * > SHA256SUMS)
+      - name: Create the release
+        run: gh release create "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --title "VeraXfer $TAG" --notes-file assets/SECURITY-STATUS-$TAG.md --verify-tag
