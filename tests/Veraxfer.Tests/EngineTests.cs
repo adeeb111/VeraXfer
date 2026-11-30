@@ -116,7 +116,7 @@ public class ParsingTests
 /// <summary>End to end against an in-process HTTP server with ranges, ETags and If-Range.</summary>
 public sealed class DownloadTests : IDisposable
 {
-    private readonly HttpListener _listener = new();
+    private readonly HttpListener _listener;
     private readonly string _prefix;
     private readonly byte[] _file = RandomNumberGenerator.GetBytes(12_000_000);
     private string _etag = "\"v1\"";
@@ -126,10 +126,7 @@ public sealed class DownloadTests : IDisposable
     public DownloadTests()
     {
         Environment.SetEnvironmentVariable("VERAXFER_DATA", Path.Combine(_out, "data"));
-        var port = RandomNumberGenerator.GetInt32(20000, 40000);
-        _prefix = $"http://localhost:{port}/";
-        _listener.Prefixes.Add(_prefix);
-        _listener.Start();
+        (_listener, _prefix) = TestHttp.Start(20000, 40000);
         _ = Task.Run(Serve);
     }
 
@@ -337,5 +334,21 @@ public class RateLimiterTests
         await limiter.WaitAsync(128 * 1024, cts.Token);
         /* Two pieces at 62,500 B/s: the second has to wait for the first's debt, so roughly 2-4 s. */
         Assert.InRange(sw.Elapsed.TotalSeconds, 1.5, 9);
+    }
+}
+
+/// <summary>Starts a local test web server on a free random port, trying another if one is taken.</summary>
+internal static class TestHttp
+{
+    public static (HttpListener Listener, string Prefix) Start(int low, int high)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var prefix = $"http://localhost:{RandomNumberGenerator.GetInt32(low, high)}/";
+            var listener = new HttpListener();
+            listener.Prefixes.Add(prefix);
+            try { listener.Start(); return (listener, prefix); }
+            catch (HttpListenerException) when (attempt < 20) { listener.Close(); }
+        }
     }
 }

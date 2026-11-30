@@ -376,7 +376,7 @@ internal sealed class FakeFtpServer : IAsyncDisposable
 [Trait("Category", "Security")]
 public sealed class DownloadSecurityTests : IDisposable
 {
-    private readonly HttpListener _listener = new();
+    private readonly HttpListener _listener;
     private readonly string _prefix;
     private readonly byte[] _file = RandomNumberGenerator.GetBytes(6_000_000);
     private readonly string _out = Path.Combine(Path.GetTempPath(), "vxdlsec-" + Guid.NewGuid().ToString("N"));
@@ -385,10 +385,7 @@ public sealed class DownloadSecurityTests : IDisposable
     public DownloadSecurityTests()
     {
         Directory.CreateDirectory(_out);
-        var port = RandomNumberGenerator.GetInt32(40001, 60000);
-        _prefix = $"http://localhost:{port}/";
-        _listener.Prefixes.Add(_prefix);
-        _listener.Start();
+        (_listener, _prefix) = TestHttp.Start(40001, 60000);
         _ = Task.Run(Serve);
     }
 
