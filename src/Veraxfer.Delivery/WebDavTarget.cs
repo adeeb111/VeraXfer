@@ -185,7 +185,9 @@ public sealed class WebDavTarget : IDeliveryTarget
         foreach (XmlElement response in doc.GetElementsByTagName("response", "DAV:"))
         {
             var href = response.GetElementsByTagName("href", "DAV:").OfType<XmlElement>().FirstOrDefault()?.InnerText ?? "";
-            var path = Uri.TryCreate(href, UriKind.Absolute, out var abs) ? abs.AbsolutePath : href;
+            /* A full address only when it is http(s): on Linux "/dav/x" would otherwise read as a file:// address. */
+            var path = href.StartsWith("http", StringComparison.OrdinalIgnoreCase) && Uri.TryCreate(href, UriKind.Absolute, out var abs)
+                && (abs.Scheme == Uri.UriSchemeHttps || abs.Scheme == Uri.UriSchemeHttp) ? abs.AbsolutePath : href;
             path = Uri.UnescapeDataString(path).TrimEnd('/');
             if (path.Length == 0 || string.Equals(path, self, StringComparison.Ordinal)) continue;
             var name = path[(path.LastIndexOf('/') + 1)..];
