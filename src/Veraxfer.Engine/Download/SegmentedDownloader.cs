@@ -388,7 +388,7 @@ public sealed class SegmentedDownloader
 
         var client = _clients!.For(link);
         var buffer = new byte[128 * 1024];
-        var stalls = 0;   // timeouts in a row that brought no new bytes
+        var stalls = 0;   /* timeouts in a row that brought no new bytes */
 
         while (!ct.IsCancellationRequested && !IsDropped(link))
         {
@@ -405,10 +405,10 @@ public sealed class SegmentedDownloader
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(RequestTimeout);
                 using var resp = await client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
-                if (resp.StatusCode == HttpStatusCode.OK) throw new SourceChangedException(); // If-Range failed: a whole new file
+                if (resp.StatusCode == HttpStatusCode.OK) throw new SourceChangedException(); /* If-Range failed: a whole new file */
                 if (resp.StatusCode == HttpStatusCode.Forbidden && link != null && LinkNames.Keys.First() != key)
                 {
-                    DropLink(key); // IP-bound URL: drop this link for this job only
+                    DropLink(key); /* IP-bound URL: drop this link for this job only */
                     return;
                 }
                 resp.EnsureSuccessStatusCode();
@@ -420,12 +420,12 @@ public sealed class SegmentedDownloader
                 while (true)
                 {
                     var allowance = _plan.Allowance(seg);
-                    if (allowance <= 0) break; // another worker took the rest of this range
+                    if (allowance <= 0) break; /* another worker took the rest of this range */
                     var want = (int)Math.Min(buffer.Length, allowance);
                     await _limiter.WaitAsync(want, ct).ConfigureAwait(false);
 
                     using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    idle.CancelAfter(TimeSpan.FromSeconds(30)); // a stalled connection gives its range back
+                    idle.CancelAfter(TimeSpan.FromSeconds(30)); /* a stalled connection gives its range back */
                     var read = await body.ReadAsync(buffer.AsMemory(0, want), idle.Token).ConfigureAwait(false);
                     if (read == 0) break;
 
@@ -520,7 +520,7 @@ public sealed class SegmentedDownloader
                 _file.Flush(flushToDisk: true);
                 new Checkpoint
                 {
-                    Url = _probe.FinalUri.GetLeftPart(UriPartial.Path), // tokens in the query are never written
+                    Url = _probe.FinalUri.GetLeftPart(UriPartial.Path), /* tokens in the query are never written */
                     Length = _probe.Length.Value,
                     StrongETag = _probe.StrongETag,
                     SafeLastModified = _probe.SafeLastModified,
@@ -632,7 +632,7 @@ public sealed class SegmentedDownloader
     /// <summary>Never overwrite a finished file: append (1), (2) ... instead.</summary>
     public static string UniquePath(string path)
     {
-        if (!File.Exists(path)) return path; // a leftover .part is resumed or replaced, never a finished file
+        if (!File.Exists(path)) return path; /* a leftover .part is resumed or replaced, never a finished file */
         var dir = Path.GetDirectoryName(path)!;
         var stem = Path.GetFileNameWithoutExtension(path);
         var ext = Path.GetExtension(path);

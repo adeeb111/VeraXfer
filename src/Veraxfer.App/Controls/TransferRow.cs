@@ -53,7 +53,7 @@ internal sealed class TransferRow : CardPanel
     private void LayoutChildren()
     {
         var w = ClientSize.Width - Padding.Horizontal;
-        if (w < 300) return; // not laid out yet
+        if (w < 300) return; /* not laid out yet */
         var x = Padding.Left;
         var top = Padding.Top;
         var showMap = _job.Kind == JobKind.Download;

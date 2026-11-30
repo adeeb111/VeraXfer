@@ -40,7 +40,7 @@ public sealed class FtpTarget : IDeliveryTarget
                            ?? throw new UnauthorizedAccessException($"No password for {Profile.Name}. VeraXfer asks for it only when someone is there to type it.");
             var client = new AsyncFtpClient(Profile.Host, Profile.Username, password, Profile.Port);
             client.Config.ConnectTimeout = 20000;
-            client.Config.ReadTimeout = 20000;              // a server that stops answering cannot hold VeraXfer forever
+            client.Config.ReadTimeout = 20000;              /* a server that stops answering cannot hold VeraXfer forever */
             client.Config.DataConnectionConnectTimeout = 20000;
             client.Config.DataConnectionReadTimeout = 30000;
             client.Config.EncryptionMode = Encrypted ? FtpEncryptionMode.Explicit : FtpEncryptionMode.None;

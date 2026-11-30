@@ -66,7 +66,7 @@ public sealed class DeliveryTests : IDisposable
         Assert.True(first.AtomicPublish);
 
         var again = await Deliver(p, path, sha, keys);
-        Assert.True(again.Skipped, again.Message); // same hash already there
+        Assert.True(again.Skipped, again.Message); /* same hash already there */
 
         File.WriteAllBytes(path, RandomNumberGenerator.GetBytes(1_000_000));
         var newSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
@@ -79,7 +79,7 @@ public sealed class DeliveryTests : IDisposable
         Assert.Equal(newSha, await t.RemoteSha256Async(first.RemotePath!, CancellationToken.None));
         Assert.True(await t.ExistsAsync(replaced.BackupPath!, CancellationToken.None));
         var leftovers = (await t.ListAsync(p.RemoteFolder, CancellationToken.None)).Where(e => e.Name.StartsWith(".vx-")).ToList();
-        Assert.Empty(leftovers); // no staged or probe files left behind
+        Assert.Empty(leftovers); /* no staged or probe files left behind */
     }
 
     [Fact]
@@ -135,7 +135,7 @@ public sealed class DeliveryTests : IDisposable
         var (path, sha) = LocalFile($"ftp-{Guid.NewGuid():N}.bin", 500_000);
         var run = await Deliver(p, path, sha, TrustingStore());
         Assert.True(run.Succeeded, run.Message);
-        Assert.Equal(RemoteCheckLevel.Verified, run.Check); // HASH command or read-back compare
+        Assert.Equal(RemoteCheckLevel.Verified, run.Check); /* HASH command or read-back compare */
         Assert.False(run.AtomicPublish);
     }
 

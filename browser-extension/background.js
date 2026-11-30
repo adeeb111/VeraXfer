@@ -1,7 +1,7 @@
 // VeraXfer browser extension: hands downloads to the VeraXfer app through native messaging.
 // Only the cookies a download needs are sent, only to the app, and they are never stored.
 const HOST = "com.veraxfer.host";
-const MIN_BYTES = 1024 * 1024; // small files stay with the browser
+const MIN_BYTES = 1024 * 1024; /* small files stay with the browser */
 
 async function settings() {
   const s = await chrome.storage.local.get({ capture: true });

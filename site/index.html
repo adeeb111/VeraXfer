@@ -401,7 +401,7 @@ footer a{color:var(--on-ink)}
   // A faithful miniature of the app: probe, split into 96 cells, ramp connections on link 0 while speed rises >10%,
   // link 1 on trial (dropped if it adds <5%), checkpoints, SHA-256. Time is compressed; numbers are real-scale.
   const cv = $("simCanvas"), ctx = cv.getContext("2d");
-  const CELLS = 96, FILE_MB = 6200;            // a 6.2 GB disk image
+  const CELLS = 96, FILE_MB = 6200;            /* a 6.2 GB disk image */
   const colors = ["#5B5BF7", "#0DAFA0", "#F0961E"];
   const LINK_NAMES = ["Wi-Fi", "5G"];
   let S, raf = 0, last = 0, visible = true;
@@ -466,7 +466,7 @@ footer a{color:var(--on-ink)}
   function linkSpeed(li) {
     const L = S.links[li]; if (!L.on || L.dropped) return 0;
     const n = S.workers.filter(w => w.link === li && w.pos < w.end).length;
-    return L.cap * Math.min(1, 0.3 * n) ;            // Mbps carried by this link
+    return L.cap * Math.min(1, 0.3 * n) ;            /* Mbps carried by this link */
   }
 
   function step(dt) {
@@ -614,7 +614,7 @@ footer a{color:var(--on-ink)}
   let readoutT = 0;
   function readout(dt) {
     S.smooth += (S.speed - S.smooth) * Math.min(1, dt * 3);
-    readoutT += dt; if (readoutT < .25) return; readoutT = 0;   // numbers change 4× a second, readable
+    readoutT += dt; if (readoutT < .25) return; readoutT = 0;   /* numbers change 4× a second, readable */
     const mbps = S.smooth, MBps = mbps / 8;
     $("rMB").textContent = fmt(MBps); $("rMb").textContent = fmt(mbps);
     $("rConn").textContent = S.workers.filter(w => w.pos < w.end).length;

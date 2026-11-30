@@ -20,7 +20,7 @@ internal static class NativeHost
     public static int Run(string callerOrigin)
     {
         if (!string.Equals(callerOrigin.TrimEnd('/'), $"chrome-extension://{ExtensionId}", StringComparison.OrdinalIgnoreCase))
-            return 1; // not our extension
+            return 1; /* not our extension */
 
         using var stdin = Console.OpenStandardInput();
         using var stdout = Console.OpenStandardOutput();

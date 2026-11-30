@@ -74,7 +74,7 @@ public sealed class SegmentPlan
 
             var mid = largest.Next + largest.Remaining / 2;
             var fresh = new Segment { Id = _nextId++, Start = mid, Next = mid, End = largest.End, Active = true, LinkId = linkId };
-            largest.End = mid; // shrink only; the owner stops at its new End
+            largest.End = mid; /* shrink only; the owner stops at its new End */
             _segments.Add(fresh);
             return fresh;
         }

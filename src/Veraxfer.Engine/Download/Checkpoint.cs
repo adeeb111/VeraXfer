@@ -14,7 +14,7 @@ public sealed class Checkpoint
     public long Length { get; set; }
     public string? StrongETag { get; set; }
     public DateTimeOffset? SafeLastModified { get; set; }
-    public List<long[]> Segments { get; set; } = new(); // [start, next, end]
+    public List<long[]> Segments { get; set; } = new(); /* [start, next, end] */
 
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = false };
 
@@ -24,11 +24,11 @@ public sealed class Checkpoint
     {
         var path = PathFor(partFile);
         if (!File.Exists(path) || !File.Exists(partFile)) return null;
-        if (new FileInfo(path).Length > 4_000_000) return null;   // a real checkpoint is a few KB
+        if (new FileInfo(path).Length > 4_000_000) return null;   /* a real checkpoint is a few KB */
         try
         {
             var cp = JsonSerializer.Deserialize<Checkpoint>(File.ReadAllText(path), Options);
-            return cp != null && cp.IsConsistent() ? cp : null;   // a damaged or forged checkpoint is ignored: start clean
+            return cp != null && cp.IsConsistent() ? cp : null;   /* a damaged or forged checkpoint is ignored: start clean */
         }
         catch (JsonException) { return null; }
     }

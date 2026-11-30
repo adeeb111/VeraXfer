@@ -59,7 +59,7 @@ internal sealed class SegmentMapControl : Control
             var f = Math.Clamp(fill[c] / (float)cellBytes, 0f, 1f);
             if (Math.Abs(f - _fill[c]) < 0.01f && link[c] == _link[c] && live[c] == _live[c]) continue;
             _fill[c] = f; _link[c] = link[c]; _live[c] = live[c];
-            Invalidate(new Rectangle((int)(c * cellWidth), 0, (int)Math.Ceiling(cellWidth) + 1, Height)); // narrow redraw
+            Invalidate(new Rectangle((int)(c * cellWidth), 0, (int)Math.Ceiling(cellWidth) + 1, Height)); /* narrow redraw */
         }
     }
 

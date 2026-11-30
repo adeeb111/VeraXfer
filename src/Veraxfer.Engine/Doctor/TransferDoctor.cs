@@ -56,7 +56,7 @@ public static class TransferDoctor
         if (last.Connections > first.Connections && last.BytesPerSecond < first.BytesPerSecond * 1.10)
             return new Verdict("Probably a source-side limit — try a mirror if the source lists one", Confidence.Suspected);
 
-        return null; // healthy: the Doctor stays quiet
+        return null; /* healthy: the Doctor stays quiet */
     }
 
     /// <summary>"About 2.4× faster than one connection (estimated)" for History only.</summary>

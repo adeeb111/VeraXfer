@@ -67,7 +67,7 @@ public sealed class LinkManager
 
             IPInterfaceProperties props;
             try { props = nic.GetIPProperties(); } catch (NetworkInformationException) { continue; }
-            if (props.GatewayAddresses.Count == 0) continue; // no route out, not a link
+            if (props.GatewayAddresses.Count == 0) continue; /* no route out, not a link */
 
             IPAddress? v4 = null, v6 = null;
             foreach (var ua in props.UnicastAddresses)

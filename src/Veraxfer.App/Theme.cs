@@ -78,15 +78,15 @@ internal static class Theme
             var asm = typeof(Theme).Assembly;
             var pfc = new PrivateFontCollection();
             foreach (var w in new[] { "Barlow-SemiBold", "Barlow-Bold", "BarlowSemiCondensed-SemiBold", "BarlowSemiCondensed-Bold" })
-                try   // each font on its own: a damaged one never takes the others with it
+                try   /* each font on its own: a damaged one never takes the others with it */
                 {
                     using var rs = asm.GetManifestResourceStream("VeraXfer.font." + w);
                     if (rs == null) continue;
                     using var ms = new MemoryStream(); rs.CopyTo(ms); var data = ms.ToArray();
-                    var mem = Marshal.AllocCoTaskMem(data.Length);   // kept for the process lifetime: GDI+ and GDI read from it
+                    var mem = Marshal.AllocCoTaskMem(data.Length);   /* kept for the process lifetime: GDI+ and GDI read from it */
                     Marshal.Copy(data, 0, mem, data.Length);
                     pfc.AddMemoryFont(mem, data.Length);
-                    AddFontMemResourceEx(mem, (uint)data.Length, IntPtr.Zero, out _);   // same font for GDI (TextRenderer, labels, text boxes)
+                    AddFontMemResourceEx(mem, (uint)data.Length, IntPtr.Zero, out _);   /* same font for GDI (TextRenderer, labels, text boxes) */
                 }
                 catch { /* GDI+ reports a bad font file as OutOfMemoryException too */ }
             _brand = pfc;
@@ -172,12 +172,12 @@ internal static class Theme
         {
             try
             {
-                var round = 2; // DWMWCP_ROUND
+                var round = 2; /* DWMWCP_ROUND */
                 DwmSetWindowAttribute(form.Handle, 33, ref round, sizeof(int));
                 var c = caption.R | (caption.G << 8) | (caption.B << 16);
-                DwmSetWindowAttribute(form.Handle, 35, ref c, sizeof(int)); // DWMWA_CAPTION_COLOR (Windows 11)
+                DwmSetWindowAttribute(form.Handle, 35, ref c, sizeof(int)); /* DWMWA_CAPTION_COLOR (Windows 11) */
                 var text = Text.R | (Text.G << 8) | (Text.B << 16);
-                DwmSetWindowAttribute(form.Handle, 36, ref text, sizeof(int)); // DWMWA_TEXT_COLOR
+                DwmSetWindowAttribute(form.Handle, 36, ref text, sizeof(int)); /* DWMWA_TEXT_COLOR */
             }
             catch (Exception) { /* older Windows: square corners, default caption */ }
         };
