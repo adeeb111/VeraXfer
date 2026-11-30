@@ -24,6 +24,10 @@ var commands = new Dictionary<string, (string[] Values, string[] Flags, string H
     ["sums"] = (new[] { "--out" }, new[] { "--quiet" },
         "vxcli sums make <folder> [--out <file>]  |  vxcli sums check <SHA256SUMS>\n" +
         "  Make a SHA256SUMS list for every file in a folder, or check one. check exits 0 only if every file matches."),
+    ["release"] = (new[] { "--tag" }, new[] { "--quiet" },
+        "vxcli release <owner/repo or GitHub link> [--tag <tag>]\n" +
+        "  List the files of a GitHub release (latest unless --tag) with their SHA-256 when one is found: name, size, sha256, address.\n" +
+        "  vxcli get <address> then checks that SHA-256 by itself."),
     ["verify-receipt"] = (new[] { "--key" }, new[] { "--quiet" },
         "vxcli verify-receipt <receipt.json> [--key <public key or key ID>]\n" +
         "  Check a signed receipt. Exit 0 if the signature is good (and from --key, when given), 1 if not."),
@@ -103,6 +107,26 @@ if (command == "sums")
     }
     catch (OperationCanceledException) { return Paused; }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+    {
+        Console.Error.WriteLine("vxcli: " + ex.Message);
+        return Failed;
+    }
+}
+
+if (command == "release")
+{
+    if (positional.Count != 1 || !GitHubReleases.TryParse(positional[0], out var owner, out var repo, out var tagInLink, out _))
+        return Fail("release needs owner/repo or a github.com link.");
+    try
+    {
+        using var http = GitHubReleases.CreateClient();
+        var rel = await GitHubReleases.GetAsync(http, owner, repo, Last("--tag") ?? tagInLink, CancellationToken.None);
+        if (!quiet) Console.Error.WriteLine($"{owner}/{repo} {rel.Tag}");
+        Console.WriteLine("name\tsize\tsha256\turl");
+        foreach (var a in rel.Assets) Console.WriteLine($"{a.Name}\t{a.Size}\t{a.Sha256 ?? "-"}\t{a.Url}");
+        return Ok;
+    }
+    catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or InvalidDataException or System.Text.Json.JsonException or TaskCanceledException)
     {
         Console.Error.WriteLine("vxcli: " + ex.Message);
         return Failed;

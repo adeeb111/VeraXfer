@@ -20,6 +20,9 @@ public sealed record LinkInfo(
     /// <summary>The adapter's reported speed in bits per second (for Wi-Fi the radio rate, an upper bound).</summary>
     public long SpeedBps { get; init; }
 
+    /// <summary>A lane that uses Windows' own route instead of being pinned to an interface (a mirror on the default route).</summary>
+    public bool Unbound { get; init; }
+
     public override string ToString() => $"{Name} ({Kind}{(LooksMetered ? ", metered" : "")})";
 }
 

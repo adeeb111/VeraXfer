@@ -40,7 +40,7 @@ public sealed class LinkHttpClientFactory : IDisposable
             AllowAutoRedirect = false, /* redirects are followed by hand so auth headers never leak across origins */
             UseCookies = false,
         };
-        if (link != null)
+        if (link is { Unbound: false })
             handler.ConnectCallback = (ctx, ct) => ConnectBoundAsync(link, ctx, ct);
         NetworkProxy.Apply(handler);
 
