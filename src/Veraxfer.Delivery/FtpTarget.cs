@@ -43,8 +43,8 @@ public sealed class FtpTarget : IDeliveryTarget
             client.Config.EncryptionMode = Encrypted ? FtpEncryptionMode.Explicit : FtpEncryptionMode.None;
             if (Encrypted)
             {
-                // TLS 1.2 or newer on both the command and the data channel; the server cannot negotiate it away.
-                client.Config.SslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13;
+                // Windows picks the TLS version (so newer versions arrive without a rebuild); anything older than
+                // TLS 1.2 is refused right after connecting, below. The data channel is always encrypted too.
                 client.Config.DataConnectionEncryption = true;
             }
             var fingerprint = "";
@@ -58,6 +58,12 @@ public sealed class FtpTarget : IDeliveryTarget
             try
             {
                 await client.Connect(ct).ConfigureAwait(false);
+                if (Encrypted && client.SslProtocolActive < System.Security.Authentication.SslProtocols.Tls12)
+                {
+                    await client.Disconnect(ct).ConfigureAwait(false);
+                    throw new System.Security.Authentication.AuthenticationException(
+                        $"{Profile.Name} only offers {client.SslProtocolActive}. VeraXfer needs TLS 1.2 or newer.");
+                }
             }
             catch (FtpAuthenticationException)
             {
