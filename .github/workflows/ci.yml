@@ -20,11 +20,13 @@ jobs:
           USER_PASSWORD: vxpass
         ports: ['2222:2222']
       ftp:
-        image: delfer/alpine-ftp-server:latest
+        image: stilliard/pure-ftpd:latest
         env:
-          USERS: 'vx|vxpass|/home/vx'
-          ADDRESS: 127.0.0.1
-        ports: ['21:21', '21000-21010:21000-21010']
+          PUBLICHOST: localhost
+          FTP_USER_NAME: vx
+          FTP_USER_PASS: vxpass
+          FTP_USER_HOME: /home/ftpusers/vx
+        ports: ['21:21', '30000-30009:30000-30009']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
