@@ -14,14 +14,19 @@ internal sealed class SshSession : IDisposable
 {
     private readonly SshClient? _jump;
     private readonly ForwardedPortLocal? _tunnel;
-    public SshClient Shell { get; }
-    public SftpClient Sftp { get; }
+    private SshClient? _shell;
+    private bool _shellUnavailable;
+    public SftpClient Sftp { get; } = null!;
     public string Fingerprint { get; private set; } = "";
 
     public SshSession(DestinationProfile p, ISecretStore secrets, HostKeyStore hostKeys, TimeSpan timeout)
     {
+        _hostKeys = hostKeys;
+        _profile = p;
         var host = p.Host;
         var port = p.Port;
+        try
+        {
 
         if (!string.IsNullOrWhiteSpace(p.JumpHost))
         {
@@ -40,15 +45,42 @@ internal sealed class SshSession : IDisposable
         }
 
         Info = Connection(host, port, p.Username, p, secrets, p.SecretKey, $"Password for {p.Username}@{p.Host} ({p.Name})", timeout);
-        Shell = new SshClient(Info);
+        // SFTP is the one connection a transfer needs; the command channel is opened later, only if used, so
+        // SFTP-only servers (ForceCommand internal-sftp) work. The host key is checked against the real
+        // destination name, even through a tunnel.
         Sftp = new SftpClient(Info) { OperationTimeout = TimeSpan.FromMinutes(2) };
-        // The host key is checked against the real destination name, even through a tunnel.
-        _hostKeys = hostKeys;
-        AttachHostKeyCheck(Shell, p.Host, p.Port, hostKeys, fp => Fingerprint = fp, Refused);
-        AttachHostKeyCheck(Sftp, p.Host, p.Port, hostKeys, _ => { }, Refused);
-        Authenticate(Shell, secrets, p.SecretKey);
+        AttachHostKeyCheck(Sftp, p.Host, p.Port, hostKeys, fp => Fingerprint = fp, Refused);
         Authenticate(Sftp, secrets, p.SecretKey);
-        _profile = p;
+        }
+        catch
+        {
+            // a failure halfway (jump host up, destination refused) must not leave connections or the tunnel open
+            Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The SSH command channel, connected on first use. Null when the server allows SFTP only: callers then fall back
+    /// to SFTP-only behaviour (read-back verification, SFTP rename).
+    /// </summary>
+    private SshClient? Shell()
+    {
+        if (_shell != null || _shellUnavailable) return _shell;
+        var shell = new SshClient(Info);
+        AttachHostKeyCheck(shell, _profile.Host, _profile.Port, _hostKeys, _ => { }, Refused);
+        try
+        {
+            shell.Connect();
+            return _shell = shell;
+        }
+        catch (Exception ex) when (ex is SshException or System.Net.Sockets.SocketException)
+        {
+            shell.Dispose();
+            if (_refusedHost != null) throw new HostKeyRejectedException(_refusedHost);
+            _shellUnavailable = true;
+            return null;
+        }
     }
 
     private readonly HostKeyStore _hostKeys;
@@ -142,18 +174,29 @@ internal sealed class SshSession : IDisposable
     }
 
     /// <summary>Runs a command and returns stdout, or null when it exits non-zero.</summary>
+    /// <summary>Runs a command and returns stdout, or null when it fails or the server allows no commands (SFTP only).</summary>
     public string? Run(string command)
     {
-        using var cmd = Shell.CreateCommand(command);
-        cmd.CommandTimeout = TimeSpan.FromMinutes(30);
-        var output = cmd.Execute();
-        return cmd.ExitStatus == 0 ? output : null;
+        if (Shell() is not { } shell) return null;
+        try
+        {
+            using var cmd = shell.CreateCommand(command);
+            cmd.CommandTimeout = TimeSpan.FromMinutes(30);
+            var output = cmd.Execute();
+            return cmd.ExitStatus == 0 ? output : null;
+        }
+        catch (SshException)
+        {
+            // exec refused (SFTP-only account) or the channel closed: treat as "command not available"
+            _shellUnavailable = true;
+            return null;
+        }
     }
 
     public void Dispose()
     {
-        try { Sftp.Dispose(); } catch (Exception) { }
-        try { Shell.Dispose(); } catch (Exception) { }
+        try { Sftp?.Dispose(); } catch (Exception) { }
+        try { _shell?.Dispose(); } catch (Exception) { }
         try { _tunnel?.Stop(); } catch (Exception) { }
         try { _jump?.Dispose(); } catch (Exception) { }
     }
@@ -180,8 +223,19 @@ public class SftpTarget : IDeliveryTarget
 
     internal SshSession Session => _session ?? throw new InvalidOperationException("Not connected.");
 
-    private Task<T> Io<T>(Func<T> work, CancellationToken ct) => Task.Run(work, ct);
-    private Task Io(Action work, CancellationToken ct) => Task.Run(work, ct);
+    /// <summary>
+    /// SSH.NET calls block. Cancelling closes the connection, which makes the blocked call return at once; the
+    /// target is then finished (a cancelled delivery is retried with a new connection).
+    /// </summary>
+    private async Task<T> Io<T>(Func<T> work, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var stop = ct.Register(() => { try { _session?.Dispose(); } catch (Exception) { } });
+        try { return await Task.Run(work, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
+    }
+
+    private Task Io(Action work, CancellationToken ct) => Io<bool>(() => { work(); return true; }, ct);
 
     public Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct) => Io(() =>
     {
@@ -244,8 +298,8 @@ public class SftpTarget : IDeliveryTarget
         if (_hasSha256sum)
         {
             var output = Session.Run($"sha256sum -- {RemotePath.ShellQuote(remotePath)}");
-            var hash = output?.Split(' ', 2)[0].Trim();
-            return hash is { Length: 64 } ? hash.ToLowerInvariant() : null;
+            // the server's answer is untrusted text: only exactly 64 hex characters count as a hash
+            if (Sha256Text.TryParse(output?.Split(' ', 2)[0], out var hash)) return hash;
         }
         // Read-back compare: stream the remote file and hash it here.
         using var sha = System.Security.Cryptography.SHA256.Create();

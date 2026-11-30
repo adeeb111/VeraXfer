@@ -312,9 +312,13 @@ internal sealed class DoctorDialog : Form
         var verdict = job.CurrentVerdict();
         var stack = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(16), AutoScroll = true };
         stack.Controls.Add(Ui.Heading(verdict?.ToString() ?? "No problems found"));
-        stack.Controls.Add(Ui.Note(verdict?.Confidence == Engine.Doctor.Confidence.Suspected
-            ? "Suspected: the measurements point this way but cannot prove the cause."
-            : verdict != null ? "Measured: seen directly while the transfer ran." : "The transfer looks healthy, so the Doctor stays quiet."));
+        stack.Controls.Add(Ui.Note(verdict?.Confidence switch
+        {
+            Engine.Doctor.Confidence.Tested => "Tested: VeraXfer changed one thing during this transfer and measured the result.",
+            Engine.Doctor.Confidence.Inferred => "Inferred: read from measurements taken during the transfer; the cause itself was not tested.",
+            Engine.Doctor.Confidence.Suspected => "Suspected: a weak signal points this way; it cannot prove the cause.",
+            _ => "The transfer looks healthy, so the Doctor stays quiet.",
+        }));
 
         stack.Controls.Add(Ui.Heading("Connection"));
         var t = d.FirstConnection;

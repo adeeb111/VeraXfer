@@ -1,7 +1,7 @@
 name: website
 on:
   push:
-    branches: [main, v0.1-dev]
+    branches: [main]   # GitHub Pages publishes from main only
     paths: ['site/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:

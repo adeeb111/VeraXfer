@@ -114,13 +114,17 @@ public sealed class FtpTarget : IDeliveryTarget
             try
             {
                 var hash = await Client.GetChecksum(remotePath, FtpHashAlgorithm.SHA256, ct).ConfigureAwait(false);
-                if (hash.IsValid) return hash.Value.ToLowerInvariant();
+                // the server's reply is untrusted text: only exactly 64 hex characters count
+                if (hash.IsValid && Sha256Text.TryParse(hash.Value, out var hex)) return hex;
             }
             catch (FtpCommandException) { }
         }
-        // Read-back compare: download the remote copy and hash it here.
-        var bytes = await Client.DownloadBytes(remotePath, token: ct).ConfigureAwait(false);
-        return bytes == null ? null : Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        // Read-back compare: stream the remote copy through a hash (never the whole file in memory).
+        using var sha = SHA256.Create();
+        await using var sink = new HashingStream(sha);
+        if (!await Client.DownloadStream(sink, remotePath, token: ct).ConfigureAwait(false)) return null;
+        sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+        return Convert.ToHexString(sha.Hash!).ToLowerInvariant();
     }
 
     public async Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct)

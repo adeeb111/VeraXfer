@@ -62,10 +62,10 @@ public class DoctorTests
     [Fact] public void Quiet_when_healthy() => Assert.Null(TransferDoctor.Evaluate(Ramp((1, 10), (1, 10), (1, 10)), null, 0, 0));
 
     [Fact]
-    public void More_connections_helped_is_measured()
+    public void More_connections_helped_is_tested()
     {
         var v = TransferDoctor.Evaluate(Ramp((1, 10), (2, 18), (4, 30)), null, 0, 0)!;
-        Assert.Equal(Confidence.Measured, v.Confidence);
+        Assert.Equal(Confidence.Tested, v.Confidence);
         Assert.Contains("now using 4", v.Text);
     }
 
@@ -75,6 +75,14 @@ public class DoctorTests
         var v = TransferDoctor.Evaluate(Ramp((1, 10), (2, 10.2), (4, 10.4)), null, 0, 0)!;
         Assert.Equal(Confidence.Suspected, v.Confidence);
         Assert.EndsWith("(suspected)", v.ToString());
+    }
+
+    [Fact]
+    public void Disk_bottleneck_is_inferred_not_tested()
+    {
+        var v = TransferDoctor.Evaluate(Ramp((1, 10), (2, 10)), null, 0.9, 0)!;
+        Assert.Contains("Disk", v.Text);
+        Assert.Equal(Confidence.Inferred, v.Confidence);
     }
 
     [Fact] public void Dropped_link_is_reported() => Assert.Contains("added nothing", TransferDoctor.Evaluate(Ramp((1, 10)), null, 0, 0, droppedLinks: 1)!.Text);
