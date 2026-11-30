@@ -127,7 +127,7 @@ public sealed class DeliveryTests : IDisposable
         if (Env("VX_FTP_HOST") is not { } host) return;
         var p = new DestinationProfile
         {
-            Name = "ci-ftp", Protocol = DeliveryProtocol.Ftp, Host = host, Port = int.Parse(Env("VX_FTP_PORT") ?? "21"),
+            Name = "ci-ftp", Protocol = DeliveryProtocol.Ftp, PlainFtpAccepted = true, Host = host, Port = int.Parse(Env("VX_FTP_PORT") ?? "21"),
             Username = Env("VX_FTP_USER")!, RemoteFolder = Env("VX_FTP_FOLDER") ?? "/", MinimumCheck = RemoteCheckLevel.Verified,
         };
         _secrets.Set(p.SecretKey, Env("VX_FTP_PASSWORD"));
@@ -155,5 +155,18 @@ public sealed class DeliveryTests : IDisposable
     public void Dispose()
     {
         try { Directory.Delete(_dir, true); } catch (Exception) { }
+    }
+}
+
+
+public class PlainFtpGuardTests
+{
+    [Fact]
+    public async Task Plain_ftp_is_refused_until_confirmed()
+    {
+        var p = new DestinationProfile { Name = "legacy", Protocol = DeliveryProtocol.Ftp, Host = "192.0.2.1", Username = "u" };
+        var target = Veraxfer.Delivery.DeliveryTargets.Factory(new MemorySecretStore(), new HostKeyStore(Path.GetTempFileName()))(p);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => target.PreflightAsync(1, CancellationToken.None));
+        Assert.Contains("unencrypted", ex.Message);
     }
 }

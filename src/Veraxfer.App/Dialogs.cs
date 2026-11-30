@@ -21,7 +21,8 @@ internal abstract class FormDialog : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(width, height);
+        ClientSize = new Size(width, height + 40);
+        Theme.ApplyChrome(this, Theme.Surface);
         Grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
         Grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
@@ -38,9 +39,10 @@ internal abstract class FormDialog : Form
 
     protected T Field<T>(string label, T control) where T : Control
     {
-        Grid.Controls.Add(new Label { Text = label, AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(0, 6, 0, 0) });
+        Grid.Controls.Add(new Label { Text = label, AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(0, 11, 0, 0), BackColor = Theme.Surface });
         control.Width = Math.Max(control.Width, 300);
-        Grid.Controls.Add(control);
+        if (control is TextBox tb) Grid.Controls.Add(new RoundedInput(tb) { Width = tb.Width + 28, Margin = new Padding(0, 3, 0, 5) });
+        else Grid.Controls.Add(control);
         return control;
     }
 
@@ -54,7 +56,7 @@ internal sealed class DestinationDialog : FormDialog
     private readonly TextBox _name, _host, _user, _password, _key, _folder, _jumpHost, _jumpUser, _jumpPassword;
     private readonly ComboBox _protocol, _auth, _check, _link;
     private readonly NumericUpDown _port, _jumpPort;
-    private readonly CheckBox _backup;
+    private readonly CheckBox _backup, _remember, _remoteHash;
 
     public DestinationProfile Profile { get; private set; } = new();
 
@@ -77,9 +79,24 @@ internal sealed class DestinationDialog : FormDialog
         };
         _user = Field("User name", new TextBox { Text = p.Username });
         _auth = Field("Sign in with", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
-        _auth.Items.AddRange(new object[] { "Password", "PrivateKey" });
-        _auth.SelectedItem = p.Auth.ToString();
-        _password = Field("Password / passphrase", new TextBox { UseSystemPasswordChar = true, PlaceholderText = existing != null ? "(unchanged)" : "" });
+        _auth.Items.AddRange(new object[] { "Password", "Key file", "SSH agent (key stays in the agent)" });
+        _auth.SelectedIndex = (int)p.Auth;
+        var saved = existing != null && manager.Secrets is SecretBroker b0 && b0.IsSaved(p.SecretKey);
+        _password = Field("Password / passphrase", new TextBox
+        {
+            UseSystemPasswordChar = true,
+            PlaceholderText = saved ? "(saved on this PC)" : "Leave empty to be asked when needed",
+        });
+        _remember = Field("", new CheckBox
+        {
+            Text = "Remember on this PC (encrypted for your Windows account)", Checked = p.RememberSecret, AutoSize = true,
+        });
+        _auth.SelectedIndexChanged += (_, _) =>
+        {
+            var agent = _auth.SelectedIndex == (int)AuthMethod.Agent;
+            _password.Enabled = _remember.Enabled = !agent;
+            _key.Enabled = _auth.SelectedIndex == (int)AuthMethod.PrivateKey;
+        };
         _key = Field("Private key file", new TextBox { Text = p.KeyPath ?? "", PlaceholderText = "Only for key sign-in" });
         _folder = Field("Remote folder", new TextBox { Text = p.RemoteFolder });
         _jumpHost = Field("Jump host (optional)", new TextBox { Text = p.JumpHost ?? "", PlaceholderText = "bastion.example.com" });
@@ -94,6 +111,12 @@ internal sealed class DestinationDialog : FormDialog
         foreach (var l in manager.Links.Discover()) _link.Items.Add(l.Name);
         _link.SelectedItem = manager.Links.Discover().FirstOrDefault(l => l.Id == p.LinkId)?.Name ?? "Auto";
         _backup = Field("", new CheckBox { Text = "Keep a backup of the file being replaced", Checked = p.KeepBackup, AutoSize = true });
+        _remoteHash = Field("", new CheckBox
+        {
+            Text = "Check the file on the server with sha256sum (off: read it back instead)", Checked = p.AllowRemoteHashCommand, AutoSize = true,
+        });
+        _key.Enabled = p.Auth == AuthMethod.PrivateKey;
+        _password.Enabled = _remember.Enabled = p.Auth != AuthMethod.Agent;
     }
 
     protected override bool Validate(out string message)
@@ -103,15 +126,31 @@ internal sealed class DestinationDialog : FormDialog
         if (_existing == null && _manager.Destination(_name.Text.Trim()) != null) { message = "A server with that name already exists."; return false; }
         if (string.IsNullOrWhiteSpace(_host.Text) || string.IsNullOrWhiteSpace(_user.Text)) { message = "Server and user name are required."; return false; }
         if (!_folder.Text.StartsWith('/')) { message = "Remote folder must start with /."; return false; }
-        if ((string)_auth.SelectedItem! == "PrivateKey" && !File.Exists(_key.Text)) { message = "Private key file not found."; return false; }
+        var auth = (AuthMethod)_auth.SelectedIndex;
+        var proto = Enum.Parse<DeliveryProtocol>((string)_protocol.SelectedItem!);
+        if (auth == AuthMethod.PrivateKey && !File.Exists(_key.Text)) { message = "Private key file not found."; return false; }
+        if (auth != AuthMethod.Password && proto is DeliveryProtocol.Ftp or DeliveryProtocol.Ftps) { message = "FTP servers sign in with a password."; return false; }
+
+        // Plain FTP: one explicit confirmation per server, default answer No.
+        var ftpAccepted = _existing?.PlainFtpAccepted == true && _existing.Protocol == DeliveryProtocol.Ftp;
+        if (proto == DeliveryProtocol.Ftp && !ftpAccepted)
+        {
+            var ok = MessageBox.Show(this,
+                "Plain FTP sends your password and the file unencrypted. Anyone on the network path can read or change them.\n\n" +
+                "Use SFTP or FTPS if the server supports it. Use plain FTP for this server anyway?",
+                "Unencrypted connection", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            if (!ok) { message = "Pick SFTP or FTPS, or confirm plain FTP."; return false; }
+            ftpAccepted = true;
+        }
 
         var p = _existing ?? new DestinationProfile();
         p.Name = _name.Text.Trim();
-        p.Protocol = Enum.Parse<DeliveryProtocol>((string)_protocol.SelectedItem!);
+        p.Protocol = proto;
+        p.PlainFtpAccepted = proto == DeliveryProtocol.Ftp && ftpAccepted;
         p.Host = _host.Text.Trim();
         p.Port = (int)_port.Value;
         p.Username = _user.Text.Trim();
-        p.Auth = Enum.Parse<AuthMethod>((string)_auth.SelectedItem!);
+        p.Auth = auth;
         p.KeyPath = string.IsNullOrWhiteSpace(_key.Text) ? null : _key.Text.Trim();
         p.RemoteFolder = _folder.Text.Trim();
         p.JumpHost = string.IsNullOrWhiteSpace(_jumpHost.Text) ? null : _jumpHost.Text.Trim();
@@ -120,8 +159,17 @@ internal sealed class DestinationDialog : FormDialog
         p.MinimumCheck = Enum.Parse<RemoteCheckLevel>((string)_check.SelectedItem!);
         p.LinkId = _manager.Links.Discover().FirstOrDefault(l => l.Name == (string)_link.SelectedItem!)?.Id;
         p.KeepBackup = _backup.Checked;
-        if (_password.Text.Length > 0) _manager.Secrets.Set(p.SecretKey, _password.Text);
-        if (_jumpPassword.Text.Length > 0) _manager.Secrets.Set(p.JumpSecretKey, _jumpPassword.Text);
+        p.AllowRemoteHashCommand = _remoteHash.Checked;
+        p.RememberSecret = auth != AuthMethod.Agent && _remember.Checked;
+        if (_manager.Secrets is SecretBroker broker)
+        {
+            // Typed now: kept for this session, and on disk only if Remember is ticked. Unticking removes the saved copy.
+            foreach (var (key, box) in new[] { (p.SecretKey, _password), (p.JumpSecretKey, _jumpPassword) })
+            {
+                if (box.Text.Length > 0) broker.Keep(key, box.Text, p.RememberSecret);
+                else if (!p.RememberSecret && broker.IsSaved(key)) broker.Keep(key, broker.Get(key), remember: false);
+            }
+        }
         Profile = p;
         return true;
     }
@@ -343,5 +391,40 @@ internal sealed class SparklineControl : Control
         if (_count > 1) g.DrawLines(pen, pts);
         using var text = new SolidBrush(Theme.Text);
         g.DrawString(Units.Speed(_values[^1]), Theme.Numbers, text, Width - 92, Height / 2f - 8);
+    }
+}
+
+/// <summary>Asks for one password or passphrase when a transfer needs it. Nothing typed here is written to disk.</summary>
+internal sealed class SecretPrompt : Form
+{
+    private readonly TextBox _box = new() { UseSystemPasswordChar = true, Width = 360, Font = Theme.Body };
+    public string Secret => _box.Text;
+
+    public SecretPrompt(string prompt)
+    {
+        Text = "VeraXfer needs a password";
+        Font = Theme.Body;
+        BackColor = Theme.Surface;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent;
+        ShowInTaskbar = false;
+        TopMost = true;
+        ClientSize = new Size(440, 196);
+        Theme.ApplyChrome(this, Theme.Surface);
+        var label = new Label { Text = prompt, AutoSize = false, Location = new Point(24, 20), Size = new Size(392, 44), ForeColor = Theme.Text, Font = Theme.BodyStrong };
+        var note = new Label { Text = "Used for this session only. To keep it, edit the server and tick Remember.", AutoSize = false, Location = new Point(24, 100), Size = new Size(392, 36), ForeColor = Theme.Muted, Font = Theme.Small };
+        var wrap = new RoundedInput(_box) { Location = new Point(24, 64), Width = 392 };
+        var ok = Ui.Button("Connect", primary: true, width: 100);
+        var cancel = Ui.Button("Cancel", width: 90);
+        ok.DialogResult = DialogResult.OK;
+        cancel.DialogResult = DialogResult.Cancel;
+        ok.Location = new Point(ClientSize.Width - 24 - ok.Width, 146);
+        cancel.Location = new Point(ok.Left - 8 - cancel.Width, 146);
+        Controls.AddRange(new Control[] { label, wrap, note, ok, cancel });
+        AcceptButton = ok;
+        CancelButton = cancel;
+        Shown += (_, _) => _box.Focus();
+        FormClosed += (_, _) => _box.Clear();
     }
 }

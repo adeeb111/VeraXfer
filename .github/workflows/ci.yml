@@ -53,6 +53,44 @@ jobs:
           VX_FTP_FOLDER: /
         run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --filter "FullyQualifiedName~DeliveryTests.Ftp_" --logger "console;verbosity=normal"
 
+  security:
+    # Nokia DFSEC gate (same idea as topogram's release.py): SAST runs in every build through the .NET security
+    # analyzers (Directory.Build.props, 94 rules as errors) and CodeQL (codeql.yml); this job adds the dependency
+    # audit, bandit, a secret scan of the whole history and the SBOM.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Dependency audit (known vulnerable NuGet packages, direct and transitive)
+        run: |
+          dotnet restore Veraxfer.sln -p:EnableWindowsTargeting=true
+          dotnet list Veraxfer.sln package --vulnerable --include-transitive | tee vuln.txt
+          if grep -q "has the following vulnerable packages" vuln.txt; then echo "::error::Vulnerable packages found"; exit 1; fi
+      - name: bandit (Python, medium severity and up)
+        run: |
+          pip install --quiet bandit
+          bandit -q -ll -r tests/tools
+      - name: Secret scan (gitleaks, full history)
+        run: |
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz | tar xz gitleaks
+          ./gitleaks detect --source . --config .gitleaks.toml --redact --verbose --exit-code 1
+      - name: SBOM (CycloneDX)
+        run: |
+          dotnet tool install --global CycloneDX --version 6.3.2
+          dotnet-CycloneDX src/Veraxfer.App/Veraxfer.App.csproj -o sbom -fn veraxfer-sbom.json -F Json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeraXfer-security
+          path: |
+            sbom/veraxfer-sbom.json
+            vuln.txt
+          retention-days: 30
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 25
@@ -92,6 +130,10 @@ jobs:
           Copy-Item out/cli/vxcli.exe pkg/VeraXfer/
           Copy-Item -Recurse browser-extension pkg/VeraXfer/browser-extension
           Copy-Item docs/START-HERE.txt pkg/VeraXfer/
+          Copy-Item src/Veraxfer.App/assets/fonts/OFL-Barlow.txt pkg/VeraXfer/
+          dotnet tool install --global CycloneDX --version 6.3.2
+          dotnet-CycloneDX src/Veraxfer.App/Veraxfer.App.csproj -o pkg/VeraXfer -fn sbom.json -F Json
+          Get-ChildItem pkg/VeraXfer -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } | Set-Content pkg/VeraXfer/SHA256SUMS.txt
           Compress-Archive -Path pkg/VeraXfer -DestinationPath VeraXfer-0.1.0-win-x64.zip
 
       - uses: actions/upload-artifact@v4

@@ -18,6 +18,7 @@ namespace Veraxfer.App;
 internal sealed class MainForm : Form
 {
     private readonly JobManager _manager;
+    private readonly SecretBroker _broker;
     private readonly Panel _nav = new() { Dock = DockStyle.Left, Width = 212, BackColor = Theme.Sidebar };
     private readonly Panel _content = new() { Dock = DockStyle.Fill, BackColor = Theme.Background, Padding = new Padding(28, 4, 28, 24) };
     private readonly Panel _header = new() { Dock = DockStyle.Top, Height = 76, BackColor = Theme.Background };
@@ -62,9 +63,12 @@ internal sealed class MainForm : Form
         Size = new Size(Math.Min(1140, (int)(area.Width * 0.92)), Math.Min(720, (int)(area.Height * 0.92)));
         StartPosition = FormStartPosition.CenterScreen;
         AllowDrop = true;
+        Theme.ApplyChrome(this, Theme.Background);
 
         _manager = new JobManager();
-        _manager.Secrets = new DpapiSecretStore();
+        // Passwords: this session's memory, then the encrypted store only for servers set to Remember, then ask.
+        _broker = new SecretBroker(new DpapiSecretStore()) { Ask = AskSecret };
+        _manager.Secrets = _broker;
         _manager.HostKeys.ApproveNewHost = ApproveHost;
         _manager.TargetFactory = DeliveryTargets.Factory(_manager.Secrets, _manager.HostKeys);
 
@@ -338,6 +342,20 @@ internal sealed class MainForm : Form
     }
 
     private void UpdateEmpty() => _empty.Visible = !_transfers.Controls.OfType<TransferRow>().Any();
+
+    // ---- secrets -----------------------------------------------------------------------
+
+    /// <summary>Asked on the UI thread when a transfer needs a password nobody saved. Kept in memory for this session only.</summary>
+    private string? AskSecret(string key, string prompt)
+    {
+        string? Ask()
+        {
+            using var dlg = new SecretPrompt(prompt);
+            return dlg.ShowDialog(this) == DialogResult.OK ? dlg.Secret : null;
+        }
+        if (IsDisposed) return null;
+        return InvokeRequired ? (string?)Invoke(new Func<string?>(Ask)) : Ask();
+    }
 
     // ---- host keys ---------------------------------------------------------------------
 

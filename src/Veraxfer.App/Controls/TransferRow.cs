@@ -36,7 +36,7 @@ internal sealed class TransferRow : CardPanel
     {
         _manager = manager;
         _job = job;
-        Padding = new Padding(22, 12, 26, 14);
+        Padding = new Padding(24, 14, 28, 22);
         Margin = new Padding(0, 0, 0, 6);
         _pause.Click += (_, _) => TogglePause();
         _inspect.Click += (_, _) => InspectRequested?.Invoke(this, EventArgs.Empty);
@@ -92,7 +92,7 @@ internal sealed class TransferRow : CardPanel
         var menu = new ContextMenuStrip();
         if (_job.LocalPath != null && File.Exists(_job.LocalPath))
             menu.Items.Add("Show in folder", null, (_, _) =>
-                System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{_job.LocalPath}\""));
+                Shell.Reveal(_job.LocalPath));
         if (_job.LocalSha256 != null)
             menu.Items.Add("Copy SHA-256", null, (_, _) => Clipboard.SetText(_job.LocalSha256));
         if (_job.Downloader != null)

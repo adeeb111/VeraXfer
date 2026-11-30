@@ -18,7 +18,7 @@ internal static class Theme
     public static readonly Color SidebarSelected = Color.FromArgb(32, 40, 78);
     public static readonly Color SidebarText = Color.FromArgb(203, 213, 225);
     public static readonly Color SidebarMuted = Color.FromArgb(100, 116, 139);
-    public static readonly Color Background = Color.FromArgb(244, 246, 251);
+    public static readonly Color Background = Color.FromArgb(243, 245, 250);
     public static readonly Color Surface = Color.White;
     public static readonly Color SurfaceHover = Color.FromArgb(249, 250, 253);
     public static readonly Color Border = Color.FromArgb(228, 231, 240);
@@ -145,17 +145,45 @@ internal static class Theme
         return path;
     }
 
-    /// <summary>A soft drop shadow: offset downward with a short blur made of stacked alpha layers.</summary>
-    public static void SoftShadow(Graphics g, RectangleF r, float radius)
+    /// <summary>
+    /// Two-layer depth like a real light: a tight contact shadow right under the edge plus a wide, very soft
+    /// ambient one that drops a little lower. Offset downward, never a halo.
+    /// </summary>
+    public static void SoftShadow(Graphics g, RectangleF r, float radius, float lift = 1f)
     {
-        for (var i = 0; i < 4; i++)
+        // ambient: wide and faint, pushed down
+        for (var i = 0; i < 6; i++)
         {
-            var spread = 1 + i * 1.5f;
-            using var path = Rounded(new RectangleF(r.X - spread / 2, r.Y + 1 + i, r.Width + spread, r.Height + spread / 2), radius + spread / 2);
-            using var brush = new SolidBrush(Color.FromArgb(7 - i, Shadow));
+            var spread = (2 + i * 2.2f) * lift;
+            using var path = Rounded(new RectangleF(r.X - spread / 2, r.Y + spread * 0.55f, r.Width + spread, r.Height + spread * 0.5f), radius + spread / 2);
+            using var brush = new SolidBrush(Color.FromArgb((int)(Math.Max(1, 6 - i) * lift), Shadow));
             g.FillPath(brush, path);
         }
+        // contact: tight and slightly darker
+        using var contact = Rounded(new RectangleF(r.X, r.Y + 1, r.Width, r.Height), radius);
+        using var cb = new SolidBrush(Color.FromArgb(14, Shadow));
+        g.FillPath(cb, contact);
     }
+
+    /// <summary>Windows 11 window chrome: rounded corners and a caption that matches the page, so the window reads as one surface.</summary>
+    public static void ApplyChrome(Form form, Color caption)
+    {
+        form.HandleCreated += (_, _) =>
+        {
+            try
+            {
+                var round = 2; // DWMWCP_ROUND
+                DwmSetWindowAttribute(form.Handle, 33, ref round, sizeof(int));
+                var c = caption.R | (caption.G << 8) | (caption.B << 16);
+                DwmSetWindowAttribute(form.Handle, 35, ref c, sizeof(int)); // DWMWA_CAPTION_COLOR (Windows 11)
+                var text = Text.R | (Text.G << 8) | (Text.B << 16);
+                DwmSetWindowAttribute(form.Handle, 36, ref text, sizeof(int)); // DWMWA_TEXT_COLOR
+            }
+            catch (Exception) { /* older Windows: square corners, default caption */ }
+        };
+    }
+
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 }
 
 /// <summary>Icon glyphs from the Windows icon font (Segoe Fluent Icons / MDL2), one family everywhere.</summary>

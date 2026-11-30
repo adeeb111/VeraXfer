@@ -7,27 +7,37 @@ namespace Veraxfer.App.Controls;
 /// <summary>White rounded card with a soft offset shadow. Children sit inside its padding.</summary>
 internal class CardPanel : Panel
 {
-    public int Radius { get; set; } = 12;
+    public int Radius { get; set; } = 18;
     public Color Fill { get; set; } = Theme.Surface;
 
     public CardPanel()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         BackColor = Theme.Background;
-        Padding = new Padding(18, 14, 18, 14);
+        Padding = new Padding(22, 16, 22, 18);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        var r = new RectangleF(3, 1, Width - 7, Height - 7);
+        g.Clear(Parent?.BackColor ?? Theme.Background);
+        var r = new RectangleF(4, 2, Width - 9, Height - 10);
         Theme.SoftShadow(g, r, Radius);
         using var path = Theme.Rounded(r, Radius);
         using var fill = new SolidBrush(Fill);
         g.FillPath(fill, path);
-        using var border = new Pen(Theme.Border);
-        g.DrawPath(border, path);
+        // a hairline lighter at the top than at the bottom: the card reads as lit from above
+        using var border = new LinearGradientBrush(new PointF(0, r.Top), new PointF(0, r.Bottom + 1), Color.FromArgb(236, 239, 246), Color.FromArgb(220, 224, 234));
+        using var pen = new Pen(border, 1f);
+        g.DrawPath(pen, path);
+    }
+
+    /// <summary>Children with a plain surface colour sit on the card without a box of their own.</summary>
+    protected override void OnControlAdded(ControlEventArgs e)
+    {
+        base.OnControlAdded(e);
+        if (e.Control is Label or CheckBox or FlowLayoutPanel && e.Control.BackColor == Theme.Background) e.Control.BackColor = Fill;
     }
 }
 
@@ -43,7 +53,7 @@ internal class PillButton : Button
     public PillKind Kind { get; set; } = PillKind.Secondary;
     public string? IconGlyph { get; set; }
     /// <summary>Icon only (narrow windows). The text stays as the accessible name and tooltip.</summary>
-    public bool Compact { get => _compact; set { if (_compact == value) return; _compact = value; Width = value ? 40 : PreferredWidthFor(); _tip.SetToolTip(this, value ? Text : null); Invalidate(); } }
+    public bool Compact { get => _compact; set { if (_compact == value) return; _compact = value; Width = value ? 42 : PreferredWidthFor(); _tip.SetToolTip(this, value ? Text : null); Invalidate(); } }
     private bool _compact;
     private static readonly ToolTip _tip = new();
 
@@ -52,7 +62,7 @@ internal class PillButton : Button
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
-        Height = 34;
+        Height = 38;
         Font = Theme.BodyStrong;
         Cursor = Cursors.Hand;
     }
@@ -65,7 +75,7 @@ internal class PillButton : Button
     protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
 
-    public int PreferredWidthFor() => TextRenderer.MeasureText(Text, Font).Width + 32 + (IconGlyph != null ? 22 : 0);
+    public int PreferredWidthFor() => TextRenderer.MeasureText(Text, Font).Width + 40 + (IconGlyph != null ? 22 : 0);
 
     protected Color ParentBack => Parent?.BackColor is { } c && c != Color.Transparent ? c : Theme.Background;
 
@@ -83,29 +93,49 @@ internal class PillButton : Button
         };
         if (!Enabled) { fill = Theme.Background; border = Theme.Border; text = Theme.Muted; }
 
-        var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-        using var path = Theme.Rounded(r, Math.Min(10, Height / 2f - 1));
-        if (fill != Color.Empty) { using var b = new SolidBrush(fill); g.FillPath(b, path); }
+        var raised = Kind is PillKind.Primary or PillKind.Secondary or PillKind.Danger && Enabled;
+        var r = new RectangleF(1.5f, Down ? 1.5f : 0.5f, Width - 3.5f, Height - 3.5f);   // pressed: sinks 1 px, shadow tightens
+        var radius = r.Height / 2f;                                                         // fully round ends
+        if (raised && !Down)
+        {
+            using var sh = Theme.Rounded(new RectangleF(r.X + 1, r.Y + 2, r.Width - 2, r.Height), radius);
+            using var sb = new SolidBrush(Color.FromArgb(Kind == PillKind.Secondary ? 16 : 60, Kind == PillKind.Secondary ? Theme.Shadow : fill));
+            g.FillPath(sb, sh);
+        }
+        using var path = Theme.Rounded(r, radius);
+        if (fill != Color.Empty)
+        {
+            if (Kind is PillKind.Primary or PillKind.Danger && Enabled)
+            {
+                // lit from above: a touch lighter at the top edge
+                using var grad = new LinearGradientBrush(new PointF(0, r.Top), new PointF(0, r.Bottom), ControlPaint.Light(fill, 0.18f), fill);
+                g.FillPath(grad, path);
+                using var hi = new Pen(Color.FromArgb(60, Color.White), 1f);
+                g.DrawLine(hi, r.X + radius, r.Y + 1, r.Right - radius, r.Y + 1);
+            }
+            else { using var b = new SolidBrush(fill); g.FillPath(b, path); }
+        }
         if (border != Color.Empty) { using var p = new Pen(border); g.DrawPath(p, path); }
         if (Focused && ShowFocusCues)
         {
-            using var focus = new Pen(Kind == PillKind.Primary ? Color.FromArgb(180, 180, 255) : Theme.Accent, 2f);
-            using var ring = Theme.Rounded(new RectangleF(2f, 2f, Width - 4.5f, Height - 4.5f), Math.Min(8, Height / 2f - 3));
+            using var focus = new Pen(Kind == PillKind.Primary ? Color.FromArgb(190, 190, 255) : Theme.Accent, 2f);
+            using var ring = Theme.Rounded(new RectangleF(r.X + 1.5f, r.Y + 1.5f, r.Width - 3, r.Height - 3), radius - 1.5f);
             g.DrawPath(focus, ring);
         }
 
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        var textRect = Rectangle.Round(r);
         if (_compact && IconGlyph != null)
         {
-            TextRenderer.DrawText(g, IconGlyph, Theme.Icon, ClientRectangle, text, flags | TextFormatFlags.HorizontalCenter);
+            TextRenderer.DrawText(g, IconGlyph, Theme.Icon, textRect, text, flags | TextFormatFlags.HorizontalCenter);
             return;
         }
         var textSize = TextRenderer.MeasureText(g, Text, Font, Size.Empty, flags);
         var iconW = IconGlyph != null ? 20 : 0;
         var x = Math.Max(4, (Width - textSize.Width - iconW) / 2);
         if (IconGlyph != null)
-            TextRenderer.DrawText(g, IconGlyph, Theme.IconSmall, new Rectangle(x, 0, 18, Height), text, flags | TextFormatFlags.HorizontalCenter);
-        TextRenderer.DrawText(g, Text, Font, new Rectangle(x + iconW, 0, Width - x - iconW, Height), text, flags);
+            TextRenderer.DrawText(g, IconGlyph, Theme.IconSmall, new Rectangle(x, textRect.Y, 18, textRect.Height), text, flags | TextFormatFlags.HorizontalCenter);
+        TextRenderer.DrawText(g, Text, Font, new Rectangle(x + iconW, textRect.Y, Width - x - iconW, textRect.Height), text, flags);
     }
 }
 
@@ -118,7 +148,7 @@ internal sealed class NavItem : PillButton
 
     public NavItem()
     {
-        Height = 40;
+        Height = 44;
         Font = Theme.Nav;
         BackColor = Theme.Sidebar;
     }
@@ -128,23 +158,31 @@ internal sealed class NavItem : PillButton
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Theme.Sidebar);
-        var r = new RectangleF(10, 2, Width - 20, Height - 4);
-        if (_selected || Hover)
+        var r = new RectangleF(12, 3, Width - 24, Height - 6);
+        if (_selected)
         {
-            using var path = Theme.Rounded(r, 9);
-            using var b = new SolidBrush(_selected ? Theme.SidebarSelected : Theme.SidebarHover);
+            using var path = Theme.Rounded(r, 13);
+            using var b = new LinearGradientBrush(new PointF(r.Left, 0), new PointF(r.Right, 0), Color.FromArgb(48, 50, 112), Theme.SidebarSelected);
+            g.FillPath(b, path);
+            using var edge = new Pen(Color.FromArgb(40, 165, 165, 255), 1f);
+            g.DrawPath(edge, path);
+        }
+        else if (Hover)
+        {
+            using var path = Theme.Rounded(r, 13);
+            using var b = new SolidBrush(Theme.SidebarHover);
             g.FillPath(b, path);
         }
         if (Focused && ShowFocusCues)
         {
-            using var path = Theme.Rounded(r, 9);
+            using var path = Theme.Rounded(r, 13);
             using var p = new Pen(Theme.Accent, 1.5f);
             g.DrawPath(p, path);
         }
         var fg = _selected ? Color.White : Theme.SidebarText;
         var iconColor = _selected ? Color.FromArgb(165, 165, 255) : Theme.SidebarMuted;
-        TextRenderer.DrawText(g, Glyph, Theme.Icon, new Rectangle(24, 0, 22, Height), iconColor, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
-        TextRenderer.DrawText(g, Text, Font, new Rectangle(54, 0, Width - 60, Height), fg, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, Glyph, Theme.Icon, new Rectangle(26, 0, 22, Height), iconColor, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+        TextRenderer.DrawText(g, Text, Font, new Rectangle(58, 0, Width - 64, Height), fg, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
     }
 }
 
@@ -210,13 +248,13 @@ internal sealed class SegmentedToggle : Panel
     public SegmentedToggle(params string[] options)
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-        Size = new Size(70 * options.Length + 6, 34);
+        Size = new Size(72 * options.Length + 6, 38);
         BackColor = Theme.Background;
         _buttons = options.Select((o, i) => new SegButton { Text = o, On = i == 0, AccessibleName = "Show speeds in " + o }).ToArray();
         for (var i = 0; i < _buttons.Length; i++)
         {
             var index = i;
-            _buttons[i].SetBounds(3 + i * 70, 3, 70, Height - 6);
+            _buttons[i].SetBounds(3 + i * 72, 3, 72, Height - 6);
             _buttons[i].Click += (_, _) => SelectedIndex = index;
             Controls.Add(_buttons[i]);
         }
@@ -227,7 +265,7 @@ internal sealed class SegmentedToggle : Panel
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Parent?.BackColor ?? Theme.Background);
-        using var track = Theme.Rounded(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 10);
+        using var track = Theme.Rounded(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), (Height - 1.5f) / 2f);
         using var b = new SolidBrush(Theme.CellEmpty);
         g.FillPath(b, track);
     }
@@ -252,13 +290,13 @@ internal sealed class SegmentedToggle : Panel
             var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 2.5f);
             if (_on)
             {
-                using var shadow = Theme.Rounded(new RectangleF(r.X, r.Y + 1, r.Width, r.Height), 8);
-                using (var sb = new SolidBrush(Color.FromArgb(18, Theme.Shadow))) g.FillPath(sb, shadow);
-                using var path = Theme.Rounded(r, 8);
+                using var shadow = Theme.Rounded(new RectangleF(r.X, r.Y + 1.5f, r.Width, r.Height), r.Height / 2f);
+                using (var sb = new SolidBrush(Color.FromArgb(22, Theme.Shadow))) g.FillPath(sb, shadow);
+                using var path = Theme.Rounded(r, r.Height / 2f);
                 using var b = new SolidBrush(Theme.Surface);
                 g.FillPath(b, path);
             }
-            if (Focused && ShowFocusCues) { using var p = new Pen(Theme.Accent, 1.5f); using var path = Theme.Rounded(r, 8); g.DrawPath(p, path); }
+            if (Focused && ShowFocusCues) { using var p = new Pen(Theme.Accent, 1.5f); using var path = Theme.Rounded(r, r.Height / 2f); g.DrawPath(p, path); }
             TextRenderer.DrawText(g, Text, Font, ClientRectangle, _on ? Theme.Text : Theme.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
@@ -292,4 +330,56 @@ internal static class Units
         < 3600 => $"{(int)(seconds / 60)} min {(int)(seconds % 60)} s",
         _ => $"{seconds / 3600:0.0} h",
     };
+}
+
+
+/// <summary>
+/// A text box in a rounded field: soft fill, hairline border, accent ring while typing. The real TextBox stays inside,
+/// so typing, paste, password masking and accessibility are all native.
+/// </summary>
+internal sealed class RoundedInput : Panel
+{
+    public TextBox Box { get; }
+
+    public RoundedInput(TextBox box)
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        Box = box;
+        box.BorderStyle = BorderStyle.None;
+        box.BackColor = Color.FromArgb(248, 249, 252);
+        box.ForeColor = Theme.Text;
+        Height = Math.Max(38, box.PreferredHeight + 18);
+        Width = Math.Max(box.Width + 28, 200);
+        Margin = box.Margin;
+        Padding = new Padding(14, (Height - box.PreferredHeight) / 2, 14, 0);
+        box.Dock = DockStyle.Fill;
+        Controls.Add(box);
+        box.GotFocus += (_, _) => Invalidate();
+        box.LostFocus += (_, _) => Invalidate();
+        box.EnabledChanged += (_, _) => Invalidate();
+        Click += (_, _) => box.Focus();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Parent?.BackColor ?? Theme.Surface);
+        var r = new RectangleF(1, 1, Width - 3, Height - 3);
+        using var path = Theme.Rounded(r, 12);
+        using (var b = new SolidBrush(Box.Enabled ? Box.BackColor : Theme.Background)) g.FillPath(b, path);
+        if (Box.Focused)
+        {
+            using var ring = Theme.Rounded(new RectangleF(0.5f, 0.5f, Width - 2, Height - 2), 12.5f);
+            using var halo = new Pen(Color.FromArgb(70, Theme.Accent), 3f);
+            g.DrawPath(halo, ring);
+            using var p = new Pen(Theme.Accent, 1.2f);
+            g.DrawPath(p, path);
+        }
+        else
+        {
+            using var p = new Pen(Theme.Border, 1f);
+            g.DrawPath(p, path);
+        }
+    }
 }

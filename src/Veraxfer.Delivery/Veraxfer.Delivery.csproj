@@ -6,7 +6,9 @@
     <RootNamespace>Veraxfer.Delivery</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="SSH.NET" Version="2024.2.0" />
+    <!-- 2026.0.0+: fixes CVE-2026-48798 and CVE-2026-85756 in the SCP client -->
+    <PackageReference Include="SSH.NET" Version="2026.0.0" />
+    <PackageReference Include="SshNet.Agent" Version="2026.0.0" />
     <PackageReference Include="FluentFTP" Version="50.0.1" />
   </ItemGroup>
   <ItemGroup>

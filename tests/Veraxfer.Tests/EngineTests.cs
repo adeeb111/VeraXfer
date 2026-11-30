@@ -269,3 +269,43 @@ public class HostileNameTests
         }
     }
 }
+
+/// <summary>Passwords: asked when unknown, kept in memory only, written to disk only when Remember was chosen.</summary>
+public class SecretBrokerTests
+{
+    [Fact]
+    public void Asks_once_then_keeps_it_in_memory_only()
+    {
+        var disk = new MemorySecretStore();
+        var asked = 0;
+        var broker = new SecretBroker(disk) { Ask = (_, _) => { asked++; return "pw"; } };
+        Assert.Equal("pw", broker.Obtain("dest:a", "Password"));
+        Assert.Equal("pw", broker.Obtain("dest:a", "Password"));
+        Assert.Equal(1, asked);
+        Assert.Null(disk.Get("dest:a"));
+    }
+
+    [Fact]
+    public void Remember_writes_to_disk_and_forget_removes_everywhere()
+    {
+        var disk = new MemorySecretStore();
+        var broker = new SecretBroker(disk);
+        broker.Keep("dest:a", "pw", remember: true);
+        Assert.Equal("pw", disk.Get("dest:a"));
+        broker.Forget("dest:a");
+        Assert.Null(disk.Get("dest:a"));
+        Assert.Null(broker.Get("dest:a"));
+    }
+
+    [Fact]
+    public void Rejected_secret_is_asked_again_and_nobody_present_means_null()
+    {
+        var broker = new SecretBroker(new MemorySecretStore()) { Ask = (_, _) => "wrong" };
+        broker.Obtain("dest:a", "Password");
+        broker.Reject("dest:a");
+        broker.Ask = (_, _) => "right";
+        Assert.Equal("right", broker.Obtain("dest:a", "Password"));
+        var unattended = new SecretBroker(new MemorySecretStore());
+        Assert.Null(unattended.Obtain("dest:b", "Password"));
+    }
+}
