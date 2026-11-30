@@ -35,6 +35,12 @@ public sealed class SpeedMeter
         }
     }
 
+    /// <summary>Back to zero: used when a transfer stops, so a finished job never shows speed.</summary>
+    public void Reset()
+    {
+        lock (_lock) { _bytesPerSecond = 0; _bytesSinceTick = 0; _lastTick = DateTime.UtcNow; }
+    }
+
     public double Current
     {
         get { lock (_lock) return _bytesPerSecond; }

@@ -69,6 +69,7 @@ public sealed class SegmentPlan
             }
 
             // 2. Split the largest active segment.
+            Compact();
             var largest = _segments.Where(s => s.Active && !s.Done).OrderByDescending(s => s.Remaining).FirstOrDefault();
             if (largest == null || largest.Remaining < MinSplit * 2) return null;
 
@@ -77,6 +78,26 @@ public sealed class SegmentPlan
             largest.End = mid; /* shrink only; the owner stops at its new End */
             _segments.Add(fresh);
             return fresh;
+        }
+    }
+
+    /// <summary>
+    /// Finished neighbours are merged into one, so a very long download never builds up
+    /// thousands of segments (every progress read and checkpoint walks the whole list).
+    /// </summary>
+    private void Compact()
+    {
+        if (_segments.Count < 256) return;
+        _segments.Sort((a, b) => a.Start.CompareTo(b.Start));
+        for (var i = _segments.Count - 1; i > 0; i--)
+        {
+            var a = _segments[i - 1];
+            var b = _segments[i];
+            if (a.Done && !a.Active && b.Done && !b.Active && a.End == b.Start)
+            {
+                _segments[i - 1] = new Segment { Id = a.Id, Start = a.Start, Next = b.End, End = b.End };
+                _segments.RemoveAt(i);
+            }
         }
     }
 

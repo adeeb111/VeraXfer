@@ -62,7 +62,16 @@ public sealed class SegmentedDownloader
     public double RetransmitRatio { get; private set; }
     public double AverageBytesPerSecond => _wall.Elapsed.TotalSeconds > 0 ? Interlocked.Read(ref _totalBytes) / _wall.Elapsed.TotalSeconds : 0;
     public Dictionary<string, SpeedMeter> PerLinkSpeed { get; } = new();
-    public Dictionary<string, string> LinkNames { get; } = new();
+    /// <summary>Written by the download, read by the UI on another thread: a concurrent map.</summary>
+    public System.Collections.Concurrent.ConcurrentDictionary<string, string> LinkNames { get; } = new();
+    private string? _primaryKey;
+
+    /// <summary>
+    /// Data is forced to disk and a checkpoint written every this many bytes. Each is a full
+    /// disk flush, so not too often (a slow USB drive would become the limit); a crash loses at
+    /// most this much, which is fetched again on resume.
+    /// </summary>
+    private const long CheckpointEvery = 32L * 1024 * 1024;
     public HashSet<string> LinksThatHelped { get; } = new();
     public IReadOnlyCollection<string> DroppedLinks { get { lock (_droppedLinks) return _droppedLinks.ToList(); } }
 
@@ -75,8 +84,13 @@ public sealed class SegmentedDownloader
     /// <summary>Milestones so far (probe, split, each connection, links added or dropped, checkpoints, hash).</summary>
     public IReadOnlyList<(DateTime At, string Text)> Story { get { lock (_story) return _story.ToList(); } }
     /// <summary>TCP connections opened for this download.</summary>
-    public int Connections => Math.Max(Volatile.Read(ref _connections), Volatile.Read(ref _workersStarted));
+    /// <summary>Connections downloading right now (the same number the Doctor's ramp records).</summary>
+    public int Connections => Volatile.Read(ref _liveWorkers);
     private int _workersStarted;
+    private int _liveWorkers;
+
+    /// <summary>The request's per-link limit, kept within 1-32 whatever was asked.</summary>
+    private int MaxConnectionsPerLink => Math.Clamp(_request.MaxConnectionsPerLink, 1, 32);
     private volatile string? _lastLinkError;
     /// <summary>Times the progress was flushed to disk and the checkpoint rewritten.</summary>
     public int Checkpoints => Volatile.Read(ref _checkpoints);
@@ -125,6 +139,7 @@ public sealed class SegmentedDownloader
         {
             var links = ChooseLinks();
             foreach (var l in links) LinkNames[l?.Id ?? "default"] = l?.Name ?? "Default route";
+            _primaryKey = links.FirstOrDefault()?.Id ?? "default";
             var primary = links.FirstOrDefault();
 
             SetState(DownloadState.Probing);
@@ -141,7 +156,11 @@ public sealed class SegmentedDownloader
                 Tell("This server cannot continue a download part-way, so pausing it means starting again from the beginning.");
 
             Directory.CreateDirectory(_request.OutputFolder);
-            FinalPath ??= UniquePath(Path.Combine(_request.OutputFolder, SafeName(_request.FileName ?? _probe.FileName ?? NameFromUrl(_probe.FinalUri))));
+            if (FinalPath == null)
+            {
+                FinalPath = UniquePath(Path.Combine(_request.OutputFolder, SafeName(_request.FileName ?? _probe.FileName ?? NameFromUrl(_probe.FinalUri))), reserve: true);
+                _reservedPath = FinalPath;
+            }
             PartPath = FinalPath + ".part";
 
             if (_probe.Length is { } len) EnsureDiskSpace(_request.OutputFolder, len);
@@ -181,8 +200,11 @@ public sealed class SegmentedDownloader
             lock (_fileLock) { _file?.Dispose(); _file = null; }
             _clients.Dispose();
             _sockets.Clear();
+            ReleasePath(_reservedPath);
         }
     }
+
+    private string? _reservedPath;
 
     private void OnConnectionOpened(LinkInfo link, Socket socket, PhaseTimings timings)
     {
@@ -205,13 +227,25 @@ public sealed class SegmentedDownloader
             while (!ct.IsCancellationRequested)
             {
                 await Task.Delay(500, ct).ConfigureAwait(false);
-                Speed.Tick();
-                lock (PerLinkSpeed) foreach (var m in PerLinkSpeed.Values) m.Tick();
-                if (++n % 4 == 0) SampleTcp();
-                Changed?.Invoke(this, EventArgs.Empty);
+                /* One bad sample or one throwing listener must not stop the speed display for
+                   the rest of the download. */
+                try
+                {
+                    Speed.Tick();
+                    lock (PerLinkSpeed) foreach (var m in PerLinkSpeed.Values) m.Tick();
+                    if (++n % 4 == 0) SampleTcp();
+                    Changed?.Invoke(this, EventArgs.Empty);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException) { }
             }
         }
         catch (OperationCanceledException) { }
+        finally
+        {
+            /* Finished, paused or failed: nothing is moving any more, so speeds read zero. */
+            Speed.Reset();
+            lock (PerLinkSpeed) foreach (var m in PerLinkSpeed.Values) m.Reset();
+        }
     }
 
     private void SampleTcp()
@@ -219,8 +253,13 @@ public sealed class SegmentedDownloader
         ulong retrans = 0, sent = 0, received = 0;
         foreach (var socket in _sockets.Keys)
         {
-            if (!socket.Connected) { _sockets.TryRemove(socket, out _); continue; }
-            var info = TcpInfo.TryRead(socket);
+            TcpInfoSnapshot? info;
+            try
+            {
+                if (!socket.Connected) { _sockets.TryRemove(socket, out _); continue; }
+                info = TcpInfo.TryRead(socket);
+            }
+            catch (ObjectDisposedException) { _sockets.TryRemove(socket, out _); continue; }
             if (info == null) continue;
             retrans += info.BytesRetransmitted;
             sent += info.BytesOut;
@@ -263,7 +302,8 @@ public sealed class SegmentedDownloader
         var resume = Checkpoint.TryLoad(PartPath!);
         var canResume = resume != null && resume.Length == length
                         && resume.StrongETag == probe.StrongETag
-                        && resume.SafeLastModified == probe.SafeLastModified;
+                        && resume.SafeLastModified == probe.SafeLastModified
+                        && string.Equals(resume.Url, Store.TransferRecord.Redact(probe.FinalUri), StringComparison.Ordinal);
 
         LocalFiles.EnsureNotLink(PartPath!);
         _file = new FileStream(PartPath!, canResume ? FileMode.Open : FileMode.Create,
@@ -276,14 +316,23 @@ public sealed class SegmentedDownloader
             : $"Reserved {Bytes(length)} on disk as a .part file. Each connection takes the largest piece nobody owns yet.");
 
         using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var workers = new List<Task>();
-        var perLink = links.ToDictionary(l => l?.Id ?? "default", _ => 0);
+        var workers = new List<(string Key, Task Task)>();
+        var keys = links.Select(l => l?.Id ?? "default").ToList();
+        /* Connections that are running right now, per link: finished or failed workers no
+           longer count, so the ramp, the Doctor and the Inspector see the real number. */
+        int Live(string key) => workers.Count(w => w.Key == key && !w.Task.IsCompleted);
+        int LiveTotal() => workers.Count(w => !w.Task.IsCompleted);
+        IEnumerable<Task> Tasks() => workers.Select(w => w.Task);
 
         void Spawn(LinkInfo? link)
         {
-            perLink[link?.Id ?? "default"]++;
             Interlocked.Increment(ref _workersStarted);
-            workers.Add(Task.Run(() => WorkerAsync(link, jobCts.Token), jobCts.Token));
+            workers.Add((link?.Id ?? "default", Task.Run(async () =>
+            {
+                Interlocked.Increment(ref _liveWorkers);
+                try { await WorkerAsync(link, jobCts.Token).ConfigureAwait(false); }
+                finally { Interlocked.Decrement(ref _liveWorkers); }
+            }, jobCts.Token)));
         }
 
         // Ramp: start on the first link alone so the Doctor can measure what each step adds,
@@ -295,13 +344,16 @@ public sealed class SegmentedDownloader
         var roundsWithoutProgress = 0;
         var progressAtLastRetry = -1L;
         LinkInfo? probation = null;
+        var probationWindows = 0;
         var speedBeforeProbation = 0.0;
+        try
+        {
         while (!_plan.AllDone)
         {
-            await Task.WhenAny(Task.WhenAll(workers), Task.Delay(2000, ct)).ConfigureAwait(false);
-            if (workers.All(w => w.IsCompleted))
+            await Task.WhenAny(Task.WhenAll(Tasks()), Task.Delay(2000, ct)).ConfigureAwait(false);
+            if (workers.All(w => w.Task.IsCompleted))
             {
-                var faulted = workers.FirstOrDefault(w => w.IsFaulted);
+                var faulted = Tasks().FirstOrDefault(w => w.IsFaulted);
                 if (faulted?.Exception?.InnerException is SourceChangedException sce) throw sce;
                 if (_plan.AllDone) break;
                 var alive = links.Where(l => !IsDropped(l)).ToList();
@@ -319,16 +371,17 @@ public sealed class SegmentedDownloader
                 progressAtLastRetry = _plan.Completed;
                 await Task.Delay(TimeSpan.FromSeconds(Math.Min(8, 1 << roundsWithoutProgress)), ct).ConfigureAwait(false);
                 workers.Clear();
-                foreach (var k in perLink.Keys.ToList()) perLink[k] = 0;
                 foreach (var l in alive) Spawn(l);
                 continue;
             }
 
             var total = Speed.Current;
-            Ramp.Record(perLink.Values.Sum(), perLink.Count(kv => kv.Value > 0), total);
+            Ramp.Record(LiveTotal(), keys.Count(k => Live(k) > 0), total);
 
             // A link on probation that added no measurable speed is dropped (shared uplink).
-            if (probation != null)
+            // It is judged after three 2-second windows, not one: the smoothed meter lags and
+            // a new link may still be connecting.
+            if (probation != null && ++probationWindows >= 3)
             {
                 if (total < speedBeforeProbation * 1.05)
                 {
@@ -342,15 +395,16 @@ public sealed class SegmentedDownloader
                 }
                 probation = null;
             }
+            if (probation != null) continue;
 
             var rising = lastTotal == 0 || total > lastTotal * 1.10;
             lastTotal = total;
             if (!rising) continue;
 
-            if (pendingLinks.Count > 0)
+            if (pendingLinks.Count > 0 && pendingLinks.Dequeue() is { } next)
             {
-                var next = pendingLinks.Dequeue();
                 probation = next;
+                probationWindows = 0;
                 speedBeforeProbation = total;
                 Spawn(next);
                 Tell($"Speed was still rising, so {LinkName(next)} joined on trial.");
@@ -359,18 +413,27 @@ public sealed class SegmentedDownloader
 
             var candidates = links
                 .Where(l => !IsDropped(l))
-                .Where(l => perLink[l?.Id ?? "default"] < _request.MaxConnectionsPerLink)
-                .OrderBy(l => perLink[l?.Id ?? "default"])
+                .Where(l => Live(l?.Id ?? "default") < MaxConnectionsPerLink)
+                .OrderBy(l => Live(l?.Id ?? "default"))
                 .ToList();
             if (candidates.Count > 0)
             {
                 Spawn(candidates[0]);
-                Tell($"Speed rose more than 10%, so another connection was added on {LinkName(candidates[0])} ({perLink.Values.Sum()} in total).");
+                Tell($"Speed rose more than 10%, so another connection was added on {LinkName(candidates[0])} ({LiveTotal()} in total).");
             }
         }
+        }
+        catch
+        {
+            /* Stop and wait for every worker before the file and connections are closed, so none
+               is still writing to a closed file. */
+            jobCts.Cancel();
+            await Task.WhenAll(Tasks().Select(w => w.ContinueWith(_ => { }, TaskScheduler.Default))).ConfigureAwait(false);
+            throw;
+        }
 
-        await Task.WhenAll(workers.Select(w => w.ContinueWith(_ => { }, TaskScheduler.Default))).ConfigureAwait(false);
-        var hard = workers.FirstOrDefault(w => w.IsFaulted && w.Exception!.InnerException is SourceChangedException);
+        await Task.WhenAll(Tasks().Select(w => w.ContinueWith(_ => { }, TaskScheduler.Default))).ConfigureAwait(false);
+        var hard = Tasks().FirstOrDefault(w => w.IsFaulted && w.Exception!.InnerException is SourceChangedException);
         if (hard != null) throw hard.Exception!.InnerException!;
         if (!_plan.AllDone) throw new IOException("Download stopped before all segments finished.");
         FlushAndCheckpoint();
@@ -434,8 +497,11 @@ public sealed class SegmentedDownloader
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(RequestTimeout);
                 using var resp = await client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
-                if (resp.StatusCode == HttpStatusCode.OK) throw new SourceChangedException(); /* If-Range failed: a whole new file */
-                if (resp.StatusCode == HttpStatusCode.Forbidden && link != null && LinkNames.Keys.First() != key)
+                /* 200 to a ranged request (If-Range failed), 412 (validator no longer matches) and
+                   416 (the file shrank) all mean the file on the server is not the one being resumed. */
+                if (resp.StatusCode is HttpStatusCode.OK or HttpStatusCode.PreconditionFailed or HttpStatusCode.RequestedRangeNotSatisfiable)
+                    throw new SourceChangedException();
+                if (resp.StatusCode == HttpStatusCode.Forbidden && link != null && key != _primaryKey)
                 {
                     DropLink(key); /* IP-bound URL: drop this link for this job only */
                     return;
@@ -446,6 +512,8 @@ public sealed class SegmentedDownloader
 
                 await using var body = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                 var offset = seg.Next;
+                /* One idle timer per request, re-armed on every read (not a new one per 128 KB). */
+                using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 while (true)
                 {
                     var allowance = _plan.Allowance(seg);
@@ -453,21 +521,29 @@ public sealed class SegmentedDownloader
                     var want = (int)Math.Min(buffer.Length, allowance);
                     await _limiter.WaitAsync(want, ct).ConfigureAwait(false);
 
-                    using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     idle.CancelAfter(TimeSpan.FromSeconds(30)); /* a stalled connection gives its range back */
                     var read = await body.ReadAsync(buffer.AsMemory(0, want), idle.Token).ConfigureAwait(false);
-                    if (read == 0) break;
+                    if (read < want) _limiter.Refund(want - read);
+                    /* The body ended before the range did: an error (retried with a pause), never a
+                       silent re-request in a tight loop. */
+                    if (read == 0) throw new IOException("The server ended the connection early.");
+
+                    /* The range may have been shrunk while reading (split for another worker): write
+                       only what is still ours; the rest is fetched by the new owner. */
+                    var keep = (int)Math.Min(read, _plan.Allowance(seg));
+                    if (keep <= 0) break;
 
                     var t0 = Stopwatch.GetTimestamp();
-                    await RandomAccess.WriteAsync(_file!.SafeFileHandle, buffer.AsMemory(0, read), offset, ct).ConfigureAwait(false);
+                    await RandomAccess.WriteAsync(_file!.SafeFileHandle, buffer.AsMemory(0, keep), offset, ct).ConfigureAwait(false);
                     Interlocked.Add(ref _writeTicks, Stopwatch.GetTimestamp() - t0);
 
-                    offset += read;
-                    _plan.Advance(seg, read);
-                    Interlocked.Add(ref _totalBytes, read);
-                    Speed.Add(read);
-                    linkSpeed.Add(read);
-                    if (Interlocked.Add(ref _bytesSinceCheckpoint, read) >= 4 * 1024 * 1024) FlushAndCheckpoint();
+                    offset += keep;
+                    _plan.Advance(seg, keep);
+                    Interlocked.Add(ref _totalBytes, keep);
+                    Speed.Add(keep);
+                    linkSpeed.Add(keep);
+                    if (Interlocked.Add(ref _bytesSinceCheckpoint, keep) >= CheckpointEvery) FlushAndCheckpoint();
+                    if (keep < read) break;
                 }
             }
             catch (SourceChangedException) { throw; }
@@ -514,6 +590,13 @@ public sealed class SegmentedDownloader
     {
         // No strong validator or no ranges: one connection, start over on every attempt.
         Interlocked.Increment(ref _workersStarted);
+        Interlocked.Increment(ref _liveWorkers);
+        try { await RunSingleCoreAsync(link, ct).ConfigureAwait(false); }
+        finally { Interlocked.Decrement(ref _liveWorkers); }
+    }
+
+    private async Task RunSingleCoreAsync(LinkInfo? link, CancellationToken ct)
+    {
         var client = _clients!.For(link);
         using var msg = new HttpRequestMessage(HttpMethod.Get, _probe!.FinalUri);
         RangeProbe.ApplyHeaders(msg, _request, RangeProbe.SameOrigin(_request.Url, _probe.FinalUri));
@@ -566,7 +649,11 @@ public sealed class SegmentedDownloader
             /* Size unknown: keep checking there is room as the file grows. */
             if (length == 0 && (offset + read) / UnknownSizeCheckEvery != offset / UnknownSizeCheckEvery)
                 EnsureDiskSpace(_request.OutputFolder, UnknownSizeCheckEvery);
+            if (read < buffer.Length) _limiter.Refund(buffer.Length - read);
+            /* Timed like the segmented path, so the Doctor's disk rule works here too. */
+            var t0 = Stopwatch.GetTimestamp();
             await RandomAccess.WriteAsync(_file.SafeFileHandle, buffer.AsMemory(0, read), offset, ct).ConfigureAwait(false);
+            Interlocked.Add(ref _writeTicks, Stopwatch.GetTimestamp() - t0);
             offset += read;
             if (length > 0) _plan.Advance(seg, read);
             Interlocked.Add(ref _totalBytes, read);
@@ -585,6 +672,9 @@ public sealed class SegmentedDownloader
             if (_file == null || _plan == null || _probe?.Length == null || PartPath == null || !_probe.CanSegment) return;
             try
             {
+                /* The progress is read BEFORE the flush: workers keep writing meanwhile, and the
+                   checkpoint must never claim a byte that the flush did not cover. */
+                var segments = _plan.Snapshot().Select(s => new[] { s.start, s.next, s.end }).ToList();
                 _file.Flush(flushToDisk: true);
                 new Checkpoint
                 {
@@ -592,13 +682,14 @@ public sealed class SegmentedDownloader
                     Length = _probe.Length.Value,
                     StrongETag = _probe.StrongETag,
                     SafeLastModified = _probe.SafeLastModified,
-                    Segments = _plan.Snapshot().Select(s => new[] { s.start, s.next, s.end }).ToList(),
+                    Segments = segments,
                 }.Save(PartPath);
                 Interlocked.Exchange(ref _bytesSinceCheckpoint, 0);
                 Interlocked.Increment(ref _checkpoints);
             }
             catch (ObjectDisposedException) { }
             catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 
@@ -614,7 +705,8 @@ public sealed class SegmentedDownloader
         {
             try
             {
-                expected = await HashVerifier.TryFindSidecarAsync(_clients!.For(primary), _probe!.FinalUri, ct).ConfigureAwait(false);
+                expected = await HashVerifier.TryFindSidecarAsync(_clients!.For(primary), _probe!.FinalUri, ct,
+                    m => RangeProbe.ApplyHeaders(m, _request, RangeProbe.SameOrigin(_request.Url, m.RequestUri!))).ConfigureAwait(false);
                 if (expected != null) source = HashSource.Sidecar;
             }
             catch (Exception) { expected = null; }
@@ -687,7 +779,12 @@ public sealed class SegmentedDownloader
         var invalid = new HashSet<char>(Path.GetInvalidFileNameChars()) { '<', '>', ':', '"', '|', '?', '*' };
         name = new string(name.Select(c => c < 32 || c == 127 || invalid.Contains(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format ? '_' : c).ToArray());
         name = name.Trim().TrimEnd('.', ' ');
-        if (name.Length > 200) name = name[..160] + Path.GetExtension(name)[..Math.Min(40, Path.GetExtension(name).Length)];
+        if (name.Length > 200)
+        {
+            /* Never cut between the two halves of a surrogate pair (an emoji, say). */
+            var cut = char.IsHighSurrogate(name[159]) ? 159 : 160;
+            name = name[..cut] + Path.GetExtension(name)[..Math.Min(40, Path.GetExtension(name).Length)];
+        }
         var stem = name.Split('.')[0].TrimEnd(' ');
         if (ReservedNames.Contains(stem)) name = "_" + name;
         return string.IsNullOrEmpty(name) || name.All(c => c == '.') ? "download" : name;
@@ -705,17 +802,40 @@ public sealed class SegmentedDownloader
     }
 
     /// <summary>Never overwrite a finished file: append (1), (2) ... instead.</summary>
-    public static string UniquePath(string path)
+    /// <summary>Final paths held by downloads running in this app, so two never share one .part.</summary>
+    private static readonly HashSet<string> PathsInUse = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The path, or "name (1).ext", "name (2).ext"… when it is taken: by a file, a folder, a link
+    /// (even a dangling one) or another running download. A leftover .part of the same name is
+    /// not "taken": it is resumed or replaced, never a finished file.
+    /// </summary>
+    public static string UniquePath(string path, bool reserve = false)
     {
-        if (!File.Exists(path)) return path; /* a leftover .part is resumed or replaced, never a finished file */
-        var dir = Path.GetDirectoryName(path)!;
-        var stem = Path.GetFileNameWithoutExtension(path);
-        var ext = Path.GetExtension(path);
-        for (var i = 1; ; i++)
+        bool Taken(string p) => File.Exists(p) || Directory.Exists(p) || LocalFiles.IsLink(p) || PathsInUse.Contains(p);
+        lock (PathsInUse)
         {
-            var candidate = Path.Combine(dir, $"{stem} ({i}){ext}");
-            if (!File.Exists(candidate)) return candidate;
+            var chosen = path;
+            if (Taken(path))
+            {
+                var dir = Path.GetDirectoryName(path)!;
+                var stem = Path.GetFileNameWithoutExtension(path);
+                var ext = Path.GetExtension(path);
+                for (var i = 1; ; i++)
+                {
+                    chosen = Path.Combine(dir, $"{stem} ({i}){ext}");
+                    if (!Taken(chosen)) break;
+                }
+            }
+            if (reserve) PathsInUse.Add(chosen);
+            return chosen;
         }
+    }
+
+    private static void ReleasePath(string? path)
+    {
+        if (path == null) return;
+        lock (PathsInUse) PathsInUse.Remove(path);
     }
 }
 

@@ -27,7 +27,14 @@ public sealed class RampRecorder
     private readonly List<RampSample> _samples = new();
     public void Record(int connections, int links, double bps)
     {
-        lock (_samples) _samples.Add(new RampSample(DateTime.UtcNow, connections, links, bps));
+        lock (_samples)
+        {
+            _samples.Add(new RampSample(DateTime.UtcNow, connections, links, bps));
+            /* Bounded for multi-day downloads: the first 100 (the ramp the Doctor compares) stay,
+               and every other later sample is thinned out once the list reaches 2,000. */
+            if (_samples.Count >= 2000)
+                for (var i = _samples.Count - 2; i > 100; i -= 2) _samples.RemoveAt(i);
+        }
     }
     public IReadOnlyList<RampSample> Samples
     {

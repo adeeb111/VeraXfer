@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 
 namespace Veraxfer.Engine.Verify;
 
-/// <summary>The four states the user sees, plus WeakMatch for MD5/SHA-1.</summary>
+/// <summary>What the check proved. SizeOnly is used for deliveries; WeakMatch for a pasted MD5/SHA-1.</summary>
 public enum VerificationState { Verified, VerificationFailed, WeakMatch, SizeOnly, NotChecked }
 
 public enum HashSource { None, Sidecar, UserPasted, Manifest, PageSuggestion }
@@ -45,25 +45,36 @@ public static class HashVerifier
             Thread.CurrentThread.Priority = ThreadPriority.Lowest;
             try
             {
+                var expected = expectedSha256?.Trim().ToLowerInvariant();
+                /* A pasted MD5 (32 hex) or SHA-1 (40 hex) is checked too, in the same single pass,
+                   and reported as the weaker match it is rather than as a failure. */
+                var weak = expected is { Length: 32 or 40 } && expected.All(Uri.IsHexDigit)
+                    ? IncrementalHash.CreateHash(expected.Length == 32 ? HashAlgorithmName.MD5 : HashAlgorithmName.SHA1)
+                    : null;
                 using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan);
-                using var sha = SHA256.Create();
-                var buffer = new byte[1 << 20];
-                int read;
-                while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                using (weak)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    sha.TransformBlock(buffer, 0, read, null, 0);
+                    var buffer = new byte[1 << 20];
+                    int read;
+                    while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        sha.AppendData(buffer, 0, read);
+                        weak?.AppendData(buffer, 0, read);
+                    }
+                    var actual = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
+
+                    if (string.IsNullOrEmpty(expected))
+                        return new VerificationResult(VerificationState.NotChecked, actual, null, HashSource.None);
+                    if (weak != null)
+                        return string.Equals(Convert.ToHexString(weak.GetHashAndReset()), expected, StringComparison.OrdinalIgnoreCase)
+                            ? new VerificationResult(VerificationState.WeakMatch, actual, expected, source)
+                            : new VerificationResult(VerificationState.VerificationFailed, actual, expected, source);
+                    return string.Equals(actual, expected, StringComparison.Ordinal)
+                        ? new VerificationResult(VerificationState.Verified, actual, expected, source)
+                        : new VerificationResult(VerificationState.VerificationFailed, actual, expected, source);
                 }
-                sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-                var actual = Convert.ToHexString(sha.Hash!).ToLowerInvariant();
-
-                if (string.IsNullOrWhiteSpace(expectedSha256))
-                    return new VerificationResult(VerificationState.NotChecked, actual, null, HashSource.None);
-
-                var expected = expectedSha256.Trim().ToLowerInvariant();
-                return string.Equals(actual, expected, StringComparison.Ordinal)
-                    ? new VerificationResult(VerificationState.Verified, actual, expected, source)
-                    : new VerificationResult(VerificationState.VerificationFailed, actual, expected, source);
             }
             finally
             {
@@ -76,7 +87,9 @@ public static class HashVerifier
     /// Looks for "file.sha256" next to the download, then SHA256SUMS in the same folder.
     /// These are trusted sources. A hash scraped from a web page is only ever a suggestion.
     /// </summary>
-    public static async Task<string?> TryFindSidecarAsync(HttpClient client, Uri fileUri, CancellationToken ct)
+    /// <param name="prepare">Adds the same headers the download used (cookies and sign-in, same origin only).</param>
+    public static async Task<string?> TryFindSidecarAsync(HttpClient client, Uri fileUri, CancellationToken ct,
+        Action<HttpRequestMessage>? prepare = null)
     {
         var fileName = Uri.UnescapeDataString(fileUri.Segments.LastOrDefault() ?? "");
         if (string.IsNullOrEmpty(fileName)) return null;
@@ -85,14 +98,19 @@ public static class HashVerifier
         {
             try
             {
-                using var resp = await client.GetAsync(candidate, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                /* 30 seconds at most: a server that stalls on its hash file cannot hold a finished download. */
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                using var request = new HttpRequestMessage(HttpMethod.Get, candidate);
+                prepare?.Invoke(request);
+                using var resp = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode || resp.Content.Headers.ContentLength > MaxSidecarBytes) continue;
                 // read at most 1 MB however much the server sends
                 await using var body = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                 var buffer = new byte[MaxSidecarBytes + 1];
                 var read = 0;
                 int n;
-                while (read < buffer.Length && (n = await body.ReadAsync(buffer.AsMemory(read), ct).ConfigureAwait(false)) > 0) read += n;
+                while (read < buffer.Length && (n = await body.ReadAsync(buffer.AsMemory(read), timeout.Token).ConfigureAwait(false)) > 0) read += n;
                 if (read > MaxSidecarBytes) continue;
                 var text = System.Text.Encoding.UTF8.GetString(buffer, 0, read);
                 foreach (var line in text.Split('\n'))
@@ -100,10 +118,14 @@ public static class HashVerifier
                     var parts = line.Trim().Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
                     if (parts.Length == 0 || parts[0].Length != 64 || !parts[0].All(Uri.IsHexDigit)) continue;
                     if (parts.Length == 1) return parts[0]; /* single-hash .sha256 file */
-                    if (parts[1].TrimStart('*').Trim() == fileName) return parts[0];
+                    /* "hash *name", "hash  name" and "hash  ./name" all name the same file. */
+                    var listed = parts[1].TrimStart('*').Trim();
+                    if (listed.StartsWith("./", StringComparison.Ordinal)) listed = listed[2..];
+                    if (listed == fileName) return parts[0].ToLowerInvariant();
                 }
             }
             catch (HttpRequestException) { }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
         }
         return null;
     }
