@@ -183,6 +183,12 @@ public sealed class HostKeyStore
         finally { _approving.Release(); }
     }
 
+    /// <summary>The approved fingerprint for host:port, or null when it has never been approved.</summary>
+    public string? Known(string host, int port)
+    {
+        lock (_lock) return _keys.TryGetValue($"{host}:{port}", out var fp) ? fp : null;
+    }
+
     public void Forget(string host, int port)
     {
         lock (_lock)

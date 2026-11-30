@@ -348,7 +348,8 @@ internal sealed class SettingsDialog : FormDialog
     private readonly JobManager _manager;
     private readonly TextBox _folder;
     private readonly NumericUpDown _jobs;
-    private readonly CheckBox _clipboard, _hashes, _wired, _battery, _online, _scheduleOn;
+    private readonly CheckBox _clipboard, _hashes, _wired, _battery, _online, _scheduleOn, _releases;
+    private readonly NumericUpDown _releaseDays;
     private readonly DateTimePicker _from, _to;
     private readonly Label _browser;
 
@@ -357,6 +358,8 @@ internal sealed class SettingsDialog : FormDialog
     private readonly TextBox _proxyAddress;
 
     private readonly DpapiSecretStore _store;
+    /// <summary>True when the watch folders were edited: the main window restarts them.</summary>
+    public bool WatchFoldersChanged { get; private set; }
     private readonly Label _masterState = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) };
 
     public SettingsDialog(JobManager manager, DpapiSecretStore store) : base("Settings", 580, 720)
@@ -441,6 +444,18 @@ internal sealed class SettingsDialog : FormDialog
         foreach (var r in s.Recipes) _browserRecipe.Items.Add(r);
         _browserRecipe.SelectedIndex = Math.Max(0, s.Recipes.FindIndex(r => string.Equals(r.Name, s.BrowserRecipe, StringComparison.OrdinalIgnoreCase)) + 1);
         new ToolTip().SetToolTip(_browserRecipe, "Recipe used for downloads sent from the browser. Make recipes under Destinations › Recipes.");
+        var releaseRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Surface, Margin = new Padding(0, 3, 0, 3) };
+        _releases = new CheckBox { Text = "Look for newer versions every", AutoSize = true, Checked = s.WatchReleases, Margin = new Padding(0, 6, 4, 0) };
+        _releaseDays = new NumericUpDown { Minimum = 1, Maximum = 90, Value = Math.Clamp(s.ReleaseCheckDays, 1, 90), Width = 56 };
+        releaseRow.Controls.AddRange(new Control[] { _releases, _releaseDays, new Label { Text = "days", AutoSize = true, Margin = new Padding(6, 6, 0, 0) } });
+        Field("Software updates", releaseRow);
+        new ToolTip().SetToolTip(_releases, "Checks software you downloaded (GitHub releases and program files) and tells you what's new. It never downloads anything.");
+        var watch = Field("Watch folders", Ui.Button("Watch folders…", width: 150, icon: Glyph.Folder));
+        watch.Click += (_, _) =>
+        {
+            using var dlg = new WatchFoldersDialog(_manager);
+            if (dlg.ShowDialog(this) == DialogResult.OK) WatchFoldersChanged = true;
+        };
         var connect = Field("Browser", Ui.Button("Connect browser", width: 150));
         _browser = Field("", new Label { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) });
         UpdateBrowserText();
@@ -555,6 +570,8 @@ internal sealed class SettingsDialog : FormDialog
         s.ResumeWhenOnline = _online.Checked;
         s.SpeedInBits = _units.SelectedIndex == 1;
         s.BrowserRecipe = _browserRecipe.SelectedItem is Recipe recipe ? recipe.Name : null;
+        s.WatchReleases = _releases.Checked;
+        s.ReleaseCheckDays = (int)_releaseDays.Value;
         var mode = (Veraxfer.Engine.Links.ProxyMode)_proxy.SelectedIndex;
         if (mode == Veraxfer.Engine.Links.ProxyMode.Manual && !Veraxfer.Engine.Links.NetworkProxy.TryParse(_proxyAddress.Text, out _, out var problem))
         {

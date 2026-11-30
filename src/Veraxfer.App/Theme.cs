@@ -206,4 +206,8 @@ internal static class Glyph
     public const string Shield = "";
     public const string Lock = "\uE72E";
     public const string List = "\uE8FD";
+    public const string Sync = "\uE895";
+    public const string Terminal = "\uE756";
+    public const string Edit = "\uE70F";
+    public const string Eye = "\uE890";
 }

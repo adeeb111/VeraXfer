@@ -185,6 +185,14 @@ public sealed class Settings
     public int? ClearFinishedAfterHours { get; set; } = 24;
     /// <summary>Recipe for downloads sent from the browser; null = none.</summary>
     public string? BrowserRecipe { get; set; }
+    /// <summary>Folders whose new files are delivered with a recipe.</summary>
+    public List<Jobs.WatchFolder> WatchFolders { get; set; } = new();
+    /// <summary>Off by default: look for newer releases of downloaded software now and then, and say so (never downloads).</summary>
+    public bool WatchReleases { get; set; }
+    public int ReleaseCheckDays { get; set; } = 7;
+    public DateTime? ReleasesCheckedAt { get; set; }
+    /// <summary>"source|new version" already shown, so each new release is mentioned once.</summary>
+    public List<string> ReleasesShown { get; set; } = new();
 
     public static Settings Load() => JsonFile.LoadOr(AppPaths.Settings, () => new Settings());
     public void Save() => JsonFile.Save(AppPaths.Settings, this);

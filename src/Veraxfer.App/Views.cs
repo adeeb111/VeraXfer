@@ -388,7 +388,16 @@ internal sealed partial class ExplorerView : Panel
         var compareBtn = Ui.Button("Compare", width: 100, icon: Glyph.List);
         new ToolTip().SetToolTip(compareBtn, "Compare the two open folders: what's missing or different on either side. Nothing is deleted.");
         compareBtn.Click += async (_, _) => await CompareAsync();
-        actions.Controls.AddRange(new Control[] { uploadBtn, downloadBtn, compareBtn, _status });
+        var syncBtn = Ui.Button("Sync", width: 90, icon: Glyph.Sync);
+        new ToolTip().SetToolTip(syncBtn, "Make the server folder match this PC's folder, subfolders too. You see a preview first.");
+        syncBtn.Click += (_, _) => OpenSync();
+        var editBtn = Ui.Button("Edit", width: 80, icon: Glyph.Edit);
+        new ToolTip().SetToolTip(editBtn, "Open the selected server file in an editor; each save is uploaded and verified.");
+        editBtn.Click += async (_, _) => await EditAsync();
+        var termBtn = Ui.Button("Terminal", width: 110, icon: Glyph.Terminal);
+        new ToolTip().SetToolTip(termBtn, "Open an SSH terminal on this server (Windows' own ssh).");
+        termBtn.Click += (_, _) => OpenTerminal();
+        actions.Controls.AddRange(new Control[] { uploadBtn, downloadBtn, compareBtn, syncBtn, editBtn, termBtn, _status });
 
         Controls.Add(split);
         Controls.Add(actions);
@@ -473,6 +482,44 @@ internal sealed partial class ExplorerView : Panel
         }
         /* Any server error (SSH, FTP, network) is shown, like the folder listing does. */
         catch (Exception ex) { _status.Text = ex.Message; }
+    }
+
+    private void OpenSync()
+    {
+        if (_target == null || _server.SelectedItem is not DestinationProfile p) { _status.Text = "Open a server first."; return; }
+        var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
+        using var dlg = new SyncDialog(_manager, _target, p, _localPath.Text, folder);
+        dlg.ShowDialog(this);
+        RefreshWhenDone(folder);
+    }
+
+    private async Task EditAsync()
+    {
+        if (_target == null || _server.SelectedItem is not DestinationProfile p) { _status.Text = "Open a server first."; return; }
+        if (_remote.SelectedItems.Count != 1 || _remote.SelectedItems[0].Tag is not RemoteEntry e) { _status.Text = "Select one server file to edit."; return; }
+        try { _status.Text = await RemoteEdit.OpenAsync(this, _manager, p, _target, e); }
+        /* Any server error (SSH, FTP, network) or a refused name is shown, like the folder listing does. */
+        catch (Exception ex) { _status.Text = ex.Message; }
+    }
+
+    private void OpenTerminal()
+    {
+        if (_server.SelectedItem is not DestinationProfile p) { _status.Text = "Choose a server first."; return; }
+        if (!TerminalCommand.Supports(p)) { _status.Text = "A terminal is only for SFTP and SCP servers."; return; }
+        try
+        {
+            var args = TerminalCommand.SshArguments(p);
+            /* Windows Terminal when it is installed, else the classic console. One argument per item, no shell. */
+            var wt = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "wt.exe");
+            var psi = File.Exists(wt) ? new System.Diagnostics.ProcessStartInfo(wt) : new System.Diagnostics.ProcessStartInfo("ssh.exe");
+            psi.UseShellExecute = false;
+            if (File.Exists(wt)) { psi.ArgumentList.Add("--title"); psi.ArgumentList.Add(p.Name); psi.ArgumentList.Add("ssh.exe"); }
+            foreach (var a in args) psi.ArgumentList.Add(a);
+            System.Diagnostics.Process.Start(psi);
+            var known = _manager.HostKeys.Known(p.Host, p.Port);
+            _status.Text = known == null ? "Terminal opened." : $"Terminal opened. If ssh asks about the key, it should be {known}.";
+        }
+        catch (Exception ex) when (ex is ArgumentException or System.ComponentModel.Win32Exception) { _status.Text = "Couldn't open a terminal: " + ex.Message; }
     }
 
     private static DestinationProfile Clone(DestinationProfile p, string folder) => new()
