@@ -187,11 +187,22 @@ internal sealed class NetworkView : Panel
             row.Controls.Add(info);
             if (link.LooksMetered)
             {
-                var allow = new CheckBox { Text = "Allow", Checked = _manager.Links.IsAllowed(link), Location = new Point(RowWidth - 380, 22), AutoSize = true, BackColor = Theme.Surface, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+                var allow = new CheckBox { Text = "Allow", Checked = _manager.Links.IsAllowed(link), Location = new Point(RowWidth - 360, 22), AutoSize = true, BackColor = Theme.Surface, Anchor = AnchorStyles.Top | AnchorStyles.Right };
                 var id = link.Id;
                 allow.CheckedChanged += (_, _) => { _manager.Links.AllowMetered(id, allow.Checked); _manager.SaveSettings(); };
                 row.Controls.Add(allow);
             }
+            /* This link's own download limit (0 = none), on top of the overall one. */
+            var linkId = link.Id;
+            var own = new NumericUpDown
+            {
+                Minimum = 0, Maximum = 100000, DecimalPlaces = 1, Width = 70, Location = new Point(RowWidth - 474, 20), Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Value = (decimal)(_manager.Settings.LinkLimitsMbps.TryGetValue(linkId, out var cap) ? cap : 0),
+            };
+            new ToolTip().SetToolTip(own, $"Download limit for {link.Name} only, in Mbps. 0 = no limit of its own.");
+            own.ValueChanged += (_, _) => { _manager.SetLinkLimit(linkId, own.Value > 0 ? (double)own.Value : null); _manager.SaveSettings(); };
+            row.Controls.Add(own);
+            row.Controls.Add(new Label { Text = "Mbps", AutoSize = true, Location = new Point(RowWidth - 400, 23), BackColor = Theme.Surface, ForeColor = Theme.Muted, Anchor = AnchorStyles.Top | AnchorStyles.Right });
             var lane = new SparklineControl { Location = new Point(RowWidth - 300, 17), Size = new Size(270, 30), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             _lanes[link.Id] = lane;
             row.Controls.Add(lane);

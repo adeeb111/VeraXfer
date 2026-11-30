@@ -113,6 +113,12 @@ internal sealed class TransferRow : CardPanel
                 Shell.Reveal(_job.LocalPath));
         if (_job.LocalSha256 != null)
             menu.Items.Add("Copy SHA-256", null, (_, _) => Ui.TrySetClipboard(_job.LocalSha256));
+        if (_job.State == JobState.Queued)
+        {
+            menu.Items.Add("Start now", null, (_, _) => _manager.StartNow(_job));
+            menu.Items.Add("Start next", null, (_, _) => _manager.StartNext(_job));
+            menu.Items.Add("Start last", null, (_, _) => _manager.StartLast(_job));
+        }
         if (_job.Kind == JobKind.Download && _job.State is JobState.Failed or JobState.Paused)
             menu.Items.Add(_job.LinkExpired ? "Continue with copied link" : "Continue with a new link (copied)", null, (_, _) => ContinueWithCopiedLink());
         if (_job.Downloader != null)

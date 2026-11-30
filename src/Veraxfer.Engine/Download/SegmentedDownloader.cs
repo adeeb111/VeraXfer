@@ -427,6 +427,9 @@ public sealed partial class SegmentedDownloader
         foreach (var (linkId, (sum, count)) in rtt) LinkLatencyMs[linkId] = sum / count;
     }
 
+    /// <summary>Per-link limiters (Network › a link's limit), shared by every download on that link.</summary>
+    public Func<string, RateLimiter?>? LinkLimiter { get; init; }
+
     /// <summary>Transfer Lab (tests only): links to use instead of the PC's own, and the handler that stands in for each.</summary>
     internal IReadOnlyList<LinkInfo>? LabLinks { get; init; }
     internal Func<LinkInfo?, HttpMessageHandler>? LabHandler { get; init; }

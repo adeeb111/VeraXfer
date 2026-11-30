@@ -135,6 +135,8 @@ public sealed class Settings
     public double? SpeedLimitMbps { get; set; }
     /// <summary>Same for uploads (deliveries to servers), all destinations together; null = no cap.</summary>
     public double? UploadLimitMbps { get; set; }
+    /// <summary>Download limit per link (by link id), on top of the overall limit.</summary>
+    public Dictionary<string, double> LinkLimitsMbps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Web proxy: System (Windows settings, the default), None, or Manual with ProxyAddress.</summary>
     public Links.ProxyMode Proxy { get; set; } = Links.ProxyMode.System;
     public string? ProxyAddress { get; set; }

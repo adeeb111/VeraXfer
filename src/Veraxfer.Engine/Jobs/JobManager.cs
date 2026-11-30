@@ -329,6 +329,57 @@ public sealed class JobManager : IDisposable
         return true;
     }
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RateLimiter> _linkLimiters = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The shared limiter for one link (all downloads on it together), or null when it has no limit.</summary>
+    public RateLimiter? LinkLimiter(string linkId) =>
+        Settings.LinkLimitsMbps.TryGetValue(linkId, out var mbps) && mbps > 0
+            ? _linkLimiters.GetOrAdd(linkId, _ => new RateLimiter { LimitMbps = mbps })
+            : null;
+
+    /// <summary>Sets (or with null removes) one link's download limit; running downloads follow at once.</summary>
+    public void SetLinkLimit(string linkId, double? mbps)
+    {
+        if (mbps is > 0) Settings.LinkLimitsMbps[linkId] = mbps.Value; else Settings.LinkLimitsMbps.Remove(linkId);
+        _linkLimiters.GetOrAdd(linkId, _ => new RateLimiter()).LimitMbps = mbps is > 0 ? mbps : null;
+    }
+
+    /// <summary>Queue order: this waiting transfer starts before the others still waiting.</summary>
+    public void StartNext(TransferJob job) => MoveInQueue(job, toFront: true);
+
+    /// <summary>Queue order: this waiting transfer starts after the others still waiting.</summary>
+    public void StartLast(TransferJob job) => MoveInQueue(job, toFront: false);
+
+    private void MoveInQueue(TransferJob job, bool toFront)
+    {
+        lock (_lock)
+        {
+            if (!_jobs.Remove(job)) return;
+            if (toFront)
+            {
+                var firstWaiting = _jobs.FindIndex(j => j.State == JobState.Queued && !j.Active);
+                _jobs.Insert(firstWaiting < 0 ? _jobs.Count : firstWaiting, job);
+            }
+            else _jobs.Add(job);
+        }
+        SaveQueueSoon();
+        Changed(job);
+    }
+
+    /// <summary>Starts a waiting transfer now, even when the "transfers at once" limit is reached.</summary>
+    public void StartNow(TransferJob job)
+    {
+        lock (_lock)
+        {
+            if (job.State != JobState.Queued || job.Active) return;
+            job.Active = true;
+            job.Cts = new CancellationTokenSource();
+            job.State = JobState.Running;
+            job.Running = Task.Run(() => RunAsync(job, job.Cts.Token));
+        }
+        Changed(job);
+    }
+
     /// <summary>Pauses a job; one still waiting in the queue is simply held back.</summary>
     public void Pause(TransferJob job)
     {
@@ -584,7 +635,7 @@ public sealed class JobManager : IDisposable
     private async Task RunDownloadAsync(TransferJob job, CancellationToken ct)
     {
         var request = job.Request!;
-        var downloader = new SegmentedDownloader(request, Links, Limiter);
+        var downloader = new SegmentedDownloader(request, Links, Limiter) { LinkLimiter = LinkLimiter };
         job.Downloader = downloader;
         downloader.Changed += (_, _) => Changed(job);
         if (request.DeliverTo is { Count: > 0 } && job.Deliveries.Count == 0)
