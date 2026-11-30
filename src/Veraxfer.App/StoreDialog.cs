@@ -57,8 +57,8 @@ internal sealed class StoreDialog : FormDialog
     }
 
     /// <summary>
-    /// Empties winget's own temporary folder file by file, then removes the empty folders. No
-    /// recursive delete: links inside are removed as links, never followed.
+    /// Empties the fresh temporary folder VeraXfer made for winget, file by file, then removes the
+    /// empty folders. No recursive delete anywhere in VeraXfer (a test enforces it).
     /// </summary>
     private static void CleanUp(string work)
     {
