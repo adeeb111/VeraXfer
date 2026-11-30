@@ -514,6 +514,7 @@ public sealed class SegmentedDownloader
                 var offset = seg.Next;
                 /* One idle timer per request, re-armed on every read (not a new one per 128 KB). */
                 using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var trickle = new TrickleGuard();
                 while (true)
                 {
                     var allowance = _plan.Allowance(seg);
@@ -538,6 +539,7 @@ public sealed class SegmentedDownloader
                     Interlocked.Add(ref _writeTicks, Stopwatch.GetTimestamp() - t0);
 
                     offset += keep;
+                    trickle.Add(keep);
                     _plan.Advance(seg, keep);
                     Interlocked.Add(ref _totalBytes, keep);
                     Speed.Add(keep);
@@ -630,6 +632,7 @@ public sealed class SegmentedDownloader
         var buffer = new byte[128 * 1024];
         long offset = 0;
         int read;
+        var trickle = new TrickleGuard();
         while (true)
         {
             await _limiter.WaitAsync(buffer.Length, ct).ConfigureAwait(false);
@@ -655,6 +658,7 @@ public sealed class SegmentedDownloader
             await RandomAccess.WriteAsync(_file.SafeFileHandle, buffer.AsMemory(0, read), offset, ct).ConfigureAwait(false);
             Interlocked.Add(ref _writeTicks, Stopwatch.GetTimestamp() - t0);
             offset += read;
+            trickle.Add(read);
             if (length > 0) _plan.Advance(seg, read);
             Interlocked.Add(ref _totalBytes, read);
             Speed.Add(read);
@@ -863,5 +867,23 @@ public static class LocalFiles
             if (d.LinkTarget != null || (d.Exists && d.Attributes.HasFlag(FileAttributes.ReparsePoint)))
                 throw new UnauthorizedAccessException($"Refusing to write through a linked folder: {dir}");
         }
+    }
+}
+
+/// <summary>
+/// A connection that sends a byte now and then never trips an idle timeout. After two minutes,
+/// one averaging under 1 KB/s is treated as stalled (an error, retried with a pause).
+/// </summary>
+internal sealed class TrickleGuard
+{
+    private readonly long _start = Stopwatch.GetTimestamp();
+    private long _bytes;
+
+    public void Add(long bytes)
+    {
+        _bytes += bytes;
+        var seconds = Stopwatch.GetElapsedTime(_start).TotalSeconds;
+        if (seconds > 120 && _bytes / seconds < 1024)
+            throw new IOException($"The server is sending too slowly ({_bytes / seconds:0} bytes/s for {seconds:0} s).");
     }
 }

@@ -40,7 +40,7 @@ if (args[0] == "compare" && args.Length >= 2)
 {
     var results = await LinkComparer.CompareAsync(new Uri(args[1]), manager.Links.AllowedLinks(), TimeSpan.FromSeconds(5), CancellationToken.None);
     foreach (var r in results)
-        Console.WriteLine($"{r.Link.Name,-30} {r.BytesPerSecond / 1_048_576,8:0.00} MB/s  first byte {r.FirstByte.TotalMilliseconds,6:0} ms  {r.Error}");
+        Console.WriteLine($"{r.Link.Name,-30} {r.BytesPerSecond / 1_048_576,8:0.00} MB/s  {(r.FirstByte is { } fb ? $"first byte {fb.TotalMilliseconds,6:0} ms" : "failed")}  {r.Error}");
     return 0;
 }
 

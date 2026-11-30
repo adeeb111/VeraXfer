@@ -60,7 +60,10 @@ public sealed class LinkManager
     public IReadOnlyList<LinkInfo> Discover()
     {
         var result = new List<LinkInfo>();
-        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+        NetworkInterface[] nics;
+        try { nics = NetworkInterface.GetAllNetworkInterfaces(); }
+        catch (NetworkInformationException) { return result; }
+        foreach (var nic in nics)
         {
             if (nic.OperationalStatus != OperationalStatus.Up) continue;
             if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
