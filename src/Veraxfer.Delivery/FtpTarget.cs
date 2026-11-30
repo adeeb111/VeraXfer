@@ -256,6 +256,9 @@ public static class DeliveryTargets
             DeliveryProtocol.Sftp => new SftpTarget(p, secrets, hostKeys) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
             DeliveryProtocol.Scp => new ScpTarget(p, secrets, hostKeys) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
             DeliveryProtocol.Ftp or DeliveryProtocol.Ftps => new FtpTarget(p, secrets, hostKeys) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
+            DeliveryProtocol.Share => new FolderTarget(p) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
+            DeliveryProtocol.WebDav => new WebDavTarget(p, secrets) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
+            DeliveryProtocol.S3 => new S3Target(p, secrets) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
             _ => throw new NotSupportedException($"Unknown protocol {p.Protocol} for {p.Name}."),
         };
 }

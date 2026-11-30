@@ -101,7 +101,7 @@ internal sealed class DestinationDialog : FormDialog
         _name = Field("Name", new TextBox { Text = p.Name });
         _protocol = Field("Protocol", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
         /* Shown as people write them (SFTP, not "Sftp"); the index is the enum value. */
-        _protocol.Items.AddRange(new object[] { "SFTP", "SCP", "FTP", "FTPS" });
+        _protocol.Items.AddRange(new object[] { "SFTP", "SCP", "FTP", "FTPS", "Network share or folder", "WebDAV (https)", "S3-compatible storage" });
         _protocol.SelectedIndex = (int)p.Protocol;
         _host = Field("Server", new TextBox { Text = p.Host });
         _port = Field("Port", new NumericUpDown { Minimum = 1, Maximum = 65535, Value = p.Port, Width = 100 });
@@ -109,7 +109,9 @@ internal sealed class DestinationDialog : FormDialog
         {
             /* Only a default port follows the protocol; a custom port (2222, say) is kept. */
             var proto = (DeliveryProtocol)_protocol.SelectedIndex;
-            if (_port.Value is 21 or 22) _port.Value = proto is DeliveryProtocol.Ftp or DeliveryProtocol.Ftps ? 21 : 22;
+            if (_port.Value is 21 or 22 or 443)
+                _port.Value = proto switch { DeliveryProtocol.Ftp or DeliveryProtocol.Ftps => 21, DeliveryProtocol.WebDav or DeliveryProtocol.S3 => 443, _ => 22 };
+            ShowFieldsFor(proto);
         };
         _user = Field("User name", new TextBox { Text = p.Username });
         _auth = Field("Sign in with", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
@@ -154,6 +156,29 @@ internal sealed class DestinationDialog : FormDialog
         tips.SetToolTip(_legacySsh, "Only for old equipment that offers nothing newer. Weaker.");
         _key.Enabled = p.Auth == AuthMethod.PrivateKey;
         _password.Enabled = _remember.Enabled = p.Auth != AuthMethod.Agent;
+        ShowFieldsFor(p.Protocol);
+    }
+
+    /// <summary>What each kind of destination needs: a share needs only its folder; S3 calls the user and password its keys.</summary>
+    private void ShowFieldsFor(DeliveryProtocol proto)
+    {
+        var share = proto == DeliveryProtocol.Share;
+        var http = proto is DeliveryProtocol.WebDav or DeliveryProtocol.S3;
+        _host.Enabled = _port.Enabled = _user.Enabled = _password.Enabled = _remember.Enabled = !share;
+        _auth.Enabled = !share && !http;
+        if (http || share) _auth.SelectedIndex = (int)AuthMethod.Password;
+        _jumpHost.Enabled = _jumpPort.Enabled = _jumpUser.Enabled = _jumpPassword.Enabled = proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp;
+        _remoteHash.Enabled = proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp or DeliveryProtocol.Ftp or DeliveryProtocol.Ftps;
+        _legacySsh.Enabled = proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp;
+        _folder.PlaceholderText = proto switch
+        {
+            DeliveryProtocol.Share => @"\\server\share\folder  or  D:\Releases",
+            DeliveryProtocol.S3 => "/bucket/folder",
+            DeliveryProtocol.WebDav => "/remote.php/dav/files/me/folder",
+            _ => "/home/me/folder",
+        };
+        _user.PlaceholderText = proto == DeliveryProtocol.S3 ? "Access key ID" : "";
+        _password.PlaceholderText = proto == DeliveryProtocol.S3 ? "Secret access key" : _password.PlaceholderText;
     }
 
     protected override bool Validate(out string message)
@@ -162,10 +187,21 @@ internal sealed class DestinationDialog : FormDialog
         if (string.IsNullOrWhiteSpace(_name.Text)) { message = "Give the server a name."; return false; }
         /* Names are unique (renames too): two servers with one name would share a saved password. */
         if (_manager.Destination(_name.Text.Trim()) is { } other && !ReferenceEquals(other, _existing)) { message = "A server with that name already exists."; return false; }
-        if (string.IsNullOrWhiteSpace(_host.Text) || string.IsNullOrWhiteSpace(_user.Text)) { message = "Server and user name are required."; return false; }
-        if (!_folder.Text.StartsWith('/')) { message = "Remote folder must start with /."; return false; }
-        var auth = (AuthMethod)_auth.SelectedIndex;
         var proto = (DeliveryProtocol)_protocol.SelectedIndex;
+        if (proto == DeliveryProtocol.Share)
+        {
+            var f = _folder.Text.Trim();
+            if (!(f.StartsWith(@"\\", StringComparison.Ordinal) || f.StartsWith("//", StringComparison.Ordinal) || (f.Length > 2 && f[1] == ':' && f[2] is '\\' or '/')) || f.Any(char.IsControl))
+            { message = @"Enter a folder like \\server\share\folder or D:\Releases."; return false; }
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(_host.Text) || string.IsNullOrWhiteSpace(_user.Text)) { message = "Server and user name are required."; return false; }
+            if (!_folder.Text.StartsWith('/')) { message = "Remote folder must start with /."; return false; }
+            if (proto == DeliveryProtocol.S3 && _folder.Text.Trim('/').Length == 0) { message = "S3 needs a bucket: /bucket or /bucket/folder."; return false; }
+            if (_host.Text.Contains("://", StringComparison.Ordinal) || _host.Text.Contains('/')) { message = "Server is just the name (files.example.com), without https:// or a path."; return false; }
+        }
+        var auth = (AuthMethod)_auth.SelectedIndex;
         if (auth == AuthMethod.PrivateKey && !File.Exists(_key.Text)) { message = "Private key file not found."; return false; }
         if (auth != AuthMethod.Password && proto is DeliveryProtocol.Ftp or DeliveryProtocol.Ftps) { message = "FTP servers sign in with a password."; return false; }
 
@@ -195,7 +231,8 @@ internal sealed class DestinationDialog : FormDialog
         p.Username = _user.Text.Trim();
         p.Auth = auth;
         p.KeyPath = string.IsNullOrWhiteSpace(_key.Text) ? null : _key.Text.Trim();
-        p.RemoteFolder = _folder.Text.Trim();
+        p.RemoteFolder = proto == DeliveryProtocol.Share ? Veraxfer.Delivery.FolderTarget.Normal(_folder.Text.Trim()) : _folder.Text.Trim();
+        if (proto == DeliveryProtocol.Share) { p.Host = ""; p.Username = ""; }
         p.JumpHost = string.IsNullOrWhiteSpace(_jumpHost.Text) ? null : _jumpHost.Text.Trim();
         p.JumpPort = (int)_jumpPort.Value;
         p.JumpUser = string.IsNullOrWhiteSpace(_jumpUser.Text) ? null : _jumpUser.Text.Trim();

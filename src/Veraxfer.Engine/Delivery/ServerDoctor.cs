@@ -27,7 +27,9 @@ public static class ServerDoctor
             progress?.Report(line);
         }
 
-        /* 1. Reach and steadiness: five plain TCP connects (to the jump host when one is used). */
+        /* 1. Reach and steadiness: five plain TCP connects (to the jump host when one is used). A share has no port to try. */
+        if (p.Protocol != DeliveryProtocol.Share)
+        {
         var (host, port) = string.IsNullOrWhiteSpace(p.JumpHost) ? (p.Host, p.Port) : (p.JumpHost!, p.JumpPort);
         var times = new List<double>();
         string? lastError = null;
@@ -59,6 +61,7 @@ public static class ServerDoctor
             $"{host}:{port} · round trip {min:0} ms best, {times.Average():0} ms average · {times.Count} of 5 connects{(times.Count < 5 ? $" (last error: {lastError})" : "")}");
         Say("Steadiness", steady ? DoctorState.Ok : DoctorState.Warn,
             steady ? "Connects took about the same time each try." : $"Connect times jumped between {min:0} and {times.Max():0} ms: a busy or lossy path.");
+        }
 
         /* 2. Sign in and look around, the same way a delivery does. */
         try
@@ -77,6 +80,7 @@ public static class ServerDoctor
                 RemoteHashMethod.SshExecSha256 => "The server computes SHA-256 itself (sha256sum): delivered files are checked quickly.",
                 RemoteHashMethod.FtpHashCommand => "The server computes SHA-256 itself (HASH command): delivered files are checked quickly.",
                 RemoteHashMethod.ReadBackCompare => "No hash command: delivered files are read back and compared (slower, still exact).",
+                RemoteHashMethod.StoredChecksum => "The store checks the SHA-256 on arrival and keeps it: delivered files are checked without reading them back.",
                 _ => "Delivered files can only be checked by size.",
             });
             Say("Safe replace", caps.AtomicReplace ? DoctorState.Ok : DoctorState.Info, caps.AtomicReplace
