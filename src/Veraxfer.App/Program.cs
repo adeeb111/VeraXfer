@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Text;
 using Veraxfer.Engine.Store;
 
@@ -46,12 +49,37 @@ internal static class Program
         {
             using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
             pipe.Connect(timeoutMs);
+            /* The pipe name is fixed, so another program could create it first. Only hand
+               the URL (and its cookies) to VeraXfer itself, started from this same file. */
+            if (!IsServerThisApp(pipe)) return false;
             var bytes = Encoding.UTF8.GetBytes(message);
             pipe.Write(bytes, 0, bytes.Length);
             pipe.Flush();
             return true;
         }
         catch (Exception ex) when (ex is TimeoutException or IOException) { return false; }
+    }
+
+    /// <summary>How many hand-offs the app accepts at the same time.</summary>
+    public const int PipeInstances = 4;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
+
+    private static bool IsServerThisApp(NamedPipeClientStream pipe)
+    {
+        if (!OperatingSystem.IsWindows()) return true;
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var pid)) return false;
+        try
+        {
+            using var server = Process.GetProcessById((int)pid);
+            var path = server.MainModule?.FileName;
+            return path != null && Environment.ProcessPath != null
+                && string.Equals(Path.GetFullPath(path), Path.GetFullPath(Environment.ProcessPath),
+                    StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException
+                                   or System.ComponentModel.Win32Exception) { return false; }
     }
 
     public static void Log(Exception? ex)

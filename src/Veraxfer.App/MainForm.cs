@@ -393,22 +393,62 @@ internal sealed class MainForm : Form
 
     // ---- browser handoff pipe ----------------------------------------------------------
 
+    /// <summary>Largest hand-off accepted: a URL plus its cookies fits easily.</summary>
+    private const int MaxHandoffBytes = 64 * 1024;
+
+    /// <summary>
+    /// Accepts hand-offs from the browser connector and from a second VeraXfer start. Several
+    /// connections can wait at once, so one client that connects and never sends cannot block
+    /// the others; each gets 5 seconds and 64 KB.
+    /// </summary>
     private async Task PipeServerAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
+            NamedPipeServerStream? server = null;
             try
             {
-                await using var server = new NamedPipeServerStream(Program.PipeName, PipeDirection.In, 1,
+                server = new NamedPipeServerStream(Program.PipeName, PipeDirection.In, Program.PipeInstances,
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 await server.WaitForConnectionAsync(ct);
-                using var reader = new StreamReader(server, Encoding.UTF8);
-                var text = await reader.ReadToEndAsync(ct);
-                HandleHandoff(text);
+                var connected = server;
+                server = null;
+                _ = Task.Run(() => ServeHandoffAsync(connected, ct), ct);
             }
-            catch (OperationCanceledException) { return; }
-            catch (Exception ex) { Program.Log(ex); await Task.Delay(500, ct).ContinueWith(_ => { }); }
+            catch (OperationCanceledException) { server?.Dispose(); return; }
+            catch (IOException)
+            {
+                /* All instances busy: wait for one to finish. */
+                server?.Dispose();
+                try { await Task.Delay(500, ct); } catch (OperationCanceledException) { return; }
+            }
         }
+    }
+
+    private async Task ServeHandoffAsync(NamedPipeServerStream server, CancellationToken ct)
+    {
+        await using var _ = server;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var buffer = new byte[MaxHandoffBytes + 1];
+        var total = 0;
+        try
+        {
+            while (total < buffer.Length)
+            {
+                var read = await server.ReadAsync(buffer.AsMemory(total), timeout.Token);
+                if (read == 0) break;
+                total += read;
+            }
+        }
+        catch (OperationCanceledException) { return; }
+        catch (IOException) { return; }
+        /* Too big or cut off: ignored, never partly acted on. */
+        if (total > MaxHandoffBytes) return;
+        string text;
+        try { text = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(buffer, 0, total); }
+        catch (DecoderFallbackException) { return; }
+        HandleHandoff(text);
     }
 
     private void HandleHandoff(string text)
