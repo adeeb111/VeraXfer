@@ -611,3 +611,15 @@ public class StoreTests : IDisposable
         Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));
     }
 }
+
+public class ProxyTests
+{
+    [Theory]
+    [InlineData("proxy.corp:8080", true)]
+    [InlineData("http://10.0.0.1:3128", true)]
+    [InlineData("http://user:pass@proxy:8080", false)]
+    [InlineData("socks5://proxy:1080", false)]
+    [InlineData("", false)]
+    public void Proxy_addresses_are_checked(string text, bool ok) =>
+        Assert.Equal(ok, NetworkProxy.TryParse(text, out _, out _));
+}

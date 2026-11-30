@@ -37,6 +37,7 @@ public sealed class LinkHttpClientFactory : IDisposable
         };
         if (link != null)
             handler.ConnectCallback = (ctx, ct) => ConnectBoundAsync(link, ctx, ct);
+        NetworkProxy.Apply(handler);
 
         return new HttpClient(handler)
         {
@@ -118,5 +119,52 @@ public sealed class LinkHttpClientFactory : IDisposable
     {
         foreach (var c in _clients.Values) c.Dispose();
         _clients.Clear();
+    }
+}
+
+public enum ProxyMode { System, None, Manual }
+
+/// <summary>
+/// How web requests reach the internet. System (the default) uses the Windows proxy settings,
+/// automatic configuration included, and answers a proxy's sign-in with the Windows account,
+/// like a browser on a company network. Manual uses one address. A proxy connection still
+/// leaves through the chosen link. SFTP and FTP are not sent through a web proxy.
+/// </summary>
+public static class NetworkProxy
+{
+    public static ProxyMode Mode { get; set; } = ProxyMode.System;
+    public static Uri? Address { get; set; }
+
+    internal static void Apply(SocketsHttpHandler handler)
+    {
+        switch (Mode)
+        {
+            case ProxyMode.None:
+                handler.UseProxy = false;
+                break;
+            case ProxyMode.Manual when Address != null:
+                handler.UseProxy = true;
+                handler.Proxy = new WebProxy(Address) { BypassProxyOnLocal = true, Credentials = CredentialCache.DefaultCredentials };
+                break;
+            default:
+                handler.UseProxy = true;
+                handler.DefaultProxyCredentials = CredentialCache.DefaultCredentials;
+                break;
+        }
+    }
+
+    /// <summary>"http://host:port", or a reason it is not usable.</summary>
+    public static bool TryParse(string? text, out Uri? address, out string problem)
+    {
+        address = null;
+        problem = "";
+        var t = text?.Trim() ?? "";
+        if (t.Length == 0) { problem = "Enter the proxy address, e.g. http://proxy.example.com:8080."; return false; }
+        if (!t.Contains("://", StringComparison.Ordinal)) t = "http://" + t;
+        if (!Uri.TryCreate(t, UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps) || u.Host.Length == 0)
+        { problem = "A proxy address looks like http://proxy.example.com:8080."; return false; }
+        if (!string.IsNullOrEmpty(u.UserInfo)) { problem = "Leave the user name out of the address: VeraXfer signs in with your Windows account."; return false; }
+        address = u;
+        return true;
     }
 }

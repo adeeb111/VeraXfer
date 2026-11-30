@@ -287,7 +287,8 @@ internal sealed class SettingsDialog : FormDialog
     private readonly CheckBox _clipboard, _hashes;
     private readonly Label _browser;
 
-    private readonly ComboBox _units;
+    private readonly ComboBox _units, _proxy;
+    private readonly TextBox _proxyAddress;
 
     private readonly DpapiSecretStore _store;
     private readonly Label _masterState = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) };
@@ -304,6 +305,13 @@ internal sealed class SettingsDialog : FormDialog
         _units = Field("Show speeds in", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 });
         _units.Items.AddRange(new object[] { "MB/s - megabytes, how file sizes are measured", "Mbps - megabits, how internet plans are sold" });
         _units.SelectedIndex = s.SpeedInBits ? 1 : 0;
+        _proxy = Field("Web proxy", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 });
+        _proxy.Items.AddRange(new object[] { "Windows settings (recommended)", "No proxy", "This proxy:" });
+        _proxy.SelectedIndex = (int)s.Proxy;
+        _proxyAddress = Field("", new TextBox { Text = s.ProxyAddress ?? "", PlaceholderText = "http://proxy.example.com:8080" });
+        _proxyAddress.Enabled = s.Proxy == Veraxfer.Engine.Links.ProxyMode.Manual;
+        _proxy.SelectedIndexChanged += (_, _) => _proxyAddress.Enabled = _proxy.SelectedIndex == (int)Veraxfer.Engine.Links.ProxyMode.Manual;
+        new ToolTip().SetToolTip(_proxy, "For web downloads. Proxies that ask for a sign-in get your Windows account, like your browser.");
         var masterRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Surface, Margin = new Padding(0, 3, 0, 3) };
         var setUp = Ui.Button("Set up", width: 90, icon: Glyph.Lock);
         var turnOff = Ui.Button("Turn off", width: 90);
@@ -393,6 +401,16 @@ internal sealed class SettingsDialog : FormDialog
         s.WatchClipboard = _clipboard.Checked;
         s.AutoFindHashes = _hashes.Checked;
         s.SpeedInBits = _units.SelectedIndex == 1;
+        var mode = (Veraxfer.Engine.Links.ProxyMode)_proxy.SelectedIndex;
+        if (mode == Veraxfer.Engine.Links.ProxyMode.Manual && !Veraxfer.Engine.Links.NetworkProxy.TryParse(_proxyAddress.Text, out _, out var problem))
+        {
+            message = problem;
+            return false;
+        }
+        s.Proxy = mode;
+        s.ProxyAddress = string.IsNullOrWhiteSpace(_proxyAddress.Text) ? null : _proxyAddress.Text.Trim();
+        /* New connections use it straight away. */
+        _manager.ApplyProxy();
         _manager.SaveSettings();
         return true;
     }

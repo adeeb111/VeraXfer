@@ -192,8 +192,10 @@ public sealed class SegmentedDownloader
         catch (Exception ex)
         {
             FlushAndCheckpoint();
-            Error = ex is HttpRequestException hre && hre.StatusCode is { } code
-                ? $"Server answered {(int)code} {code}"
+            Error = ex is HttpRequestException { StatusCode: HttpStatusCode.ProxyAuthenticationRequired }
+                    ? "The proxy refused VeraXfer's sign-in (407). Check Settings › Proxy, or ask IT whether downloads need another sign-in."
+                : ex is HttpRequestException hre && hre.StatusCode is { } code
+                    ? $"Server answered {(int)code} {code}"
                 : ex.Message;
             SetState(DownloadState.Failed);
         }
