@@ -120,6 +120,7 @@ internal sealed class TransferRow : CardPanel
             JobState.Running => "Connecting",
             JobState.Queued => "Waiting in queue",
             JobState.Delivering => $"Delivering to {_job.Deliveries.Count} destination{(_job.Deliveries.Count == 1 ? "" : "s")}",
+            JobState.Paused when _job.Downloader?.CanResume == false => "Paused - this server cannot continue part-way, so Resume starts again",
             JobState.Paused => total > 0 ? $"Paused at {Format(done)} of {Format(total)}" : "Paused",
             JobState.Completed => total > 0 ? $"{Format(total)} · done" : "Done",
             JobState.PartlyDelivered => "Some destinations failed — Resume retries only those",
