@@ -129,7 +129,7 @@ internal sealed class TransferRow : CardPanel
         };
         _detail.ForeColor = _job.State is JobState.Failed or JobState.VerificationFailed ? Theme.Failure : Theme.Muted;
 
-        if (force || _ticks % 5 == 0)
+        if (force || _ticks % 5 == 0 || d?.State != DownloadState.Downloading)
             _speed.Text = d?.State == DownloadState.Downloading ? Units.Speed(d.Speed.Current).Trim() : "";
 
         if (d != null && total > 0) _map.SetSegments(total, d.Segments, IndexOfLink);

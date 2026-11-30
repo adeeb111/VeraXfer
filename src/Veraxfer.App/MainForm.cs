@@ -171,7 +171,12 @@ internal sealed class MainForm : Form
 
     private void LayoutHeader()
     {
-        // Right to left: actions, unit switch, live total. Never over the title: the total hides first.
+        // Right to left: actions, unit switch, live total. Never over the title: the total hides first,
+        // then the action buttons fold to icons.
+        var titleW = _title.Left + TextRenderer.MeasureText(_title.Text, _title.Font).Width + 20;
+        var full = _actions.Controls.OfType<PillButton>().Sum(b => b.PreferredWidthFor() + b.Margin.Horizontal);
+        var compact = _header.Width - 20 - full - 16 - _units.Width < titleW;
+        foreach (var b in _actions.Controls.OfType<PillButton>()) b.Compact = compact;
         _actions.Location = new Point(_header.Width - _actions.PreferredSize.Width - 20, 22);
         var titleRight = _title.Left + TextRenderer.MeasureText(_title.Text, _title.Font).Width + 20;
         _units.Location = new Point(Math.Max(titleRight, _actions.Left - _units.Width - 16), 23);

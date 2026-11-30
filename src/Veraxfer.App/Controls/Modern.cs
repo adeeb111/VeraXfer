@@ -42,6 +42,10 @@ internal class PillButton : Button
     protected bool Hover, Down;
     public PillKind Kind { get; set; } = PillKind.Secondary;
     public string? IconGlyph { get; set; }
+    /// <summary>Icon only (narrow windows). The text stays as the accessible name and tooltip.</summary>
+    public bool Compact { get => _compact; set { if (_compact == value) return; _compact = value; Width = value ? 40 : PreferredWidthFor(); _tip.SetToolTip(this, value ? Text : null); Invalidate(); } }
+    private bool _compact;
+    private static readonly ToolTip _tip = new();
 
     public PillButton()
     {
@@ -91,6 +95,11 @@ internal class PillButton : Button
         }
 
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        if (_compact && IconGlyph != null)
+        {
+            TextRenderer.DrawText(g, IconGlyph, Theme.Icon, ClientRectangle, text, flags | TextFormatFlags.HorizontalCenter);
+            return;
+        }
         var textSize = TextRenderer.MeasureText(g, Text, Font, Size.Empty, flags);
         var iconW = IconGlyph != null ? 20 : 0;
         var x = Math.Max(4, (Width - textSize.Width - iconW) / 2);
