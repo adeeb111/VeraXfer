@@ -68,7 +68,8 @@ internal sealed class MainForm : Form
 
         _manager = new JobManager();
         // Passwords: this session's memory, then the encrypted store only for servers set to Remember, then ask.
-        _broker = new SecretBroker(new DpapiSecretStore()) { Ask = AskSecret };
+        _store = new DpapiSecretStore { AskMasterPassword = AskMasterPassword };
+        _broker = new SecretBroker(_store) { Ask = AskSecret };
         _manager.Secrets = _broker;
         _manager.HostKeys.ApproveNewHost = ApproveHost;
         _manager.TargetFactory = DeliveryTargets.Factory(_manager.Secrets, _manager.HostKeys);
@@ -139,7 +140,7 @@ internal sealed class MainForm : Form
         settings.Dock = DockStyle.Bottom;
         settings.Click += (_, _) =>
         {
-            using var dlg = new SettingsDialog(_manager);
+            using var dlg = new SettingsDialog(_manager, _store);
             dlg.ShowDialog(this);
             ApplyUnits();
         };
@@ -365,6 +366,20 @@ internal sealed class MainForm : Form
     // ---- secrets -----------------------------------------------------------------------
 
     /// <summary>Asked on the UI thread when a transfer needs a password nobody saved. Kept in memory for this session only.</summary>
+    private readonly DpapiSecretStore _store;
+
+    private string? AskMasterPassword()
+    {
+        string? Ask()
+        {
+            using var dlg = new SecretPrompt("Master password", "Unlock saved passwords",
+                "Unlocks your saved passwords until 15 minutes unused, sleep or Lock.", "Unlock");
+            return dlg.ShowDialog(this) == DialogResult.OK ? dlg.Secret : null;
+        }
+        if (IsDisposed) return null;
+        return InvokeRequired ? (string?)Invoke(new Func<string?>(Ask)) : Ask();
+    }
+
     private string? AskSecret(string key, string prompt)
     {
         string? Ask()
@@ -506,6 +521,7 @@ internal sealed class MainForm : Form
     {
         if (e.Mode == PowerModes.Suspend)
         {
+            _store.Lock();
             // Pausing flushes data and checkpoints; transfers continue after wake.
             foreach (var j in _manager.Jobs.Where(j => j.State is JobState.Running or JobState.Delivering))
             {
@@ -530,9 +546,15 @@ internal sealed class MainForm : Form
     private void OnTick()
     {
         // Nothing is painted while minimised; idle transfers are not refreshed.
-        if (WindowState == FormWindowState.Minimized) { if (++_tick % 10 == 0) UpdateTaskbar(); return; }
+        if (WindowState == FormWindowState.Minimized)
+        {
+            if (++_tick % 10 == 0) UpdateTaskbar();
+            if (_tick % 100 == 0) _store.LockIfIdle();
+            return;
+        }
         _tick++;
         if (_banner.Visible && DateTime.UtcNow - _bannerShownAt > TimeSpan.FromMinutes(1)) HideBanner();
+        if (_tick % 100 == 0) _store.LockIfIdle();
         var jobs = _manager.Jobs;
         var anyActive = jobs.Any(j => j.State is JobState.Running or JobState.Delivering);
 

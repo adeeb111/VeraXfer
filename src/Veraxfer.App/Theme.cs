@@ -204,4 +204,5 @@ internal static class Glyph
     public const string Cancel = "";
     public const string Info = "";
     public const string Shield = "";
+    public const string Lock = "\uE72E";
 }
