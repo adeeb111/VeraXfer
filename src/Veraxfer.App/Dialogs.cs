@@ -325,11 +325,11 @@ internal sealed class SparklineControl : Control
         var g = e.Graphics;
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         var max = Math.Max(1, _values.Max());
-        var step = (Width - 70f) / (_values.Length - 1);
+        var step = (Width - 96f) / (_values.Length - 1);
         var pts = _values.Select((v, i) => new PointF(i * step, Height - 4 - (float)(v / max) * (Height - 8))).ToArray();
         using var pen = new Pen(Theme.Accent, 1.5f);
         if (_count > 1) g.DrawLines(pen, pts);
         using var text = new SolidBrush(Theme.Text);
-        g.DrawString($"{_values[^1] / 1_048_576,5:0.0} MB/s", Theme.Numbers, text, Width - 68, Height / 2f - 8);
+        g.DrawString($"{_values[^1] / 1_048_576,5:0.0} MB/s", Theme.Numbers, text, Width - 92, Height / 2f - 8);
     }
 }

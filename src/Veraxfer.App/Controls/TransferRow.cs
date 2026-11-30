@@ -125,7 +125,10 @@ internal sealed class TransferRow : Panel
 
         if (d != null && total > 0) _map.SetSegments(total, d.Segments, IndexOfLink);
 
-        var verdict = _job.CurrentVerdict();
+        // The Doctor speaks while a transfer runs or when it failed; finished rows stay quiet
+        // (the verdict is kept in History).
+        var showDoctor = _job.State is JobState.Running or JobState.Failed or JobState.Paused;
+        var verdict = showDoctor ? _job.CurrentVerdict() : null;
         _verdict.Text = verdict?.ToString() ?? "";
         _verdict.Visible = verdict != null;
 
