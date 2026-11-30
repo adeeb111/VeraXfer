@@ -190,9 +190,14 @@ public sealed class JobManager : IDisposable
         finally
         {
             job.Running = null;
-            Record(job);
-            Changed(job);
-            Pump();
+            /* History and the change event must never stop the queue: whatever they throw,
+               the next queued job still starts. */
+            try { Record(job); }
+            finally
+            {
+                try { Changed(job); }
+                finally { Pump(); }
+            }
         }
     }
 
@@ -298,6 +303,9 @@ public sealed class JobManager : IDisposable
             });
         }
         catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (System.Text.Json.JsonException) { }
+        catch (NotSupportedException) { }
     }
 
     public void SaveSettings()
