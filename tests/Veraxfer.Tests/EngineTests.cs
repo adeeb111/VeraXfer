@@ -468,6 +468,47 @@ public class RemoteFetchTests : IDisposable
     }
 
     [Fact]
+    public async Task Interrupted_copy_from_a_server_resumes_where_it_stopped()
+    {
+        var target = new FakeFetchTarget(reportedSize: 1_000_000, sentBytes: 1_000_000, failAfter: 400_000);
+        using var manager = new JobManager(new Settings()) { TargetFactory = _ => target };
+        var job = manager.AddRemoteFetch(new DestinationProfile { Name = "fake", Host = "h" }, "file.bin", _out);
+        async Task Wait()
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (job.State is JobState.Queued or JobState.Running && DateTime.UtcNow < deadline) await Task.Delay(50);
+        }
+        await Wait();
+        Assert.Equal(JobState.Failed, job.State);
+        manager.Resume(job);
+        await Wait();
+        Assert.Equal(JobState.Completed, job.State);
+        Assert.True(target.LastResumeFrom > 0, "the second attempt continued instead of starting over");
+        Assert.Equal(1_000_000, new FileInfo(job.LocalPath!).Length);
+    }
+
+    [Fact]
+    public void Running_downloads_hold_disk_space_for_each_other()
+    {
+        var free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(_out))!).AvailableFreeSpace;
+        using var first = SegmentedDownloader.ReserveDiskSpace(_out, free / 2 + 1);
+        Assert.Throws<IOException>(() => SegmentedDownloader.ReserveDiskSpace(_out, free / 2 + 1));
+        first.Written(long.MaxValue);
+        using var second = SegmentedDownloader.ReserveDiskSpace(_out, Math.Min(free / 4, 1_000_000));
+    }
+
+    [Fact]
+    public void Throttled_stream_keeps_to_the_limit()
+    {
+        /* 0.8 Mbps = 100,000 bytes/s: 300,000 bytes take about 2-3 s (the first second's worth is free). */
+        var limiter = new RateLimiter { LimitMbps = 0.8 };
+        using var source = new ThrottledStream(new MemoryStream(new byte[300_000]), limiter, CancellationToken.None);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        source.CopyTo(Stream.Null);
+        Assert.InRange(sw.Elapsed.TotalSeconds, 1.5, 6);
+    }
+
+    [Fact]
     public async Task Verified_copy_completes()
     {
         var job = await Fetch(new FakeFetchTarget(reportedSize: 1000, sentBytes: 1000));
@@ -477,30 +518,40 @@ public class RemoteFetchTests : IDisposable
 }
 
 /// <summary>A server for remote-fetch tests: reports one size, sends however many bytes it likes.</summary>
-public sealed class FakeFetchTarget(long? reportedSize, long sentBytes, bool giveHash = true) : IDeliveryTarget
+public sealed class FakeFetchTarget(long? reportedSize, long sentBytes, bool giveHash = true, long failAfter = 0) : IDeliveryTarget
 {
     private string? _hash;
+    private bool _failed;
+    /// <summary>Where the last download started (0 = from the beginning).</summary>
+    public long LastResumeFrom { get; private set; }
+    public Task<DateTime?> RemoteModifiedAsync(string remotePath, CancellationToken ct) => Task.FromResult<DateTime?>(new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc));
     public DestinationProfile Profile { get; } = new() { Name = "fake" };
     public bool Encrypted => true;
     public Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct) => Task.FromResult<DestinationCapabilities>(null!);
     public Task<long?> RemoteSizeAsync(string remotePath, CancellationToken ct) => Task.FromResult(reportedSize);
     public Task<string?> RemoteSha256Async(string remotePath, CancellationToken ct) => Task.FromResult(giveHash ? _hash : null);
 
-    public async Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct)
+    public async Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct, long resumeFrom = 0)
     {
-        await using var fs = new FileStream(localPath, FileMode.Create, FileAccess.Write);
-        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var chunk = new byte[65536];
-        long done = 0;
-        while (done < sentBytes)
+        LastResumeFrom = resumeFrom;
+        await using (var fs = new FileStream(localPath, resumeFrom > 0 ? FileMode.Open : FileMode.Create, FileAccess.Write))
         {
-            ct.ThrowIfCancellationRequested();
-            var n = (int)Math.Min(chunk.Length, sentBytes - done);
-            await fs.WriteAsync(chunk.AsMemory(0, n), ct);
-            sha.AppendData(chunk, 0, n);
-            done += n;
-            progress?.Report(done);
+            fs.Position = resumeFrom;
+            var chunk = new byte[65536];
+            var done = resumeFrom;
+            while (done < sentBytes)
+            {
+                ct.ThrowIfCancellationRequested();
+                /* The same content every time (all zero), so a resumed copy hashes the same. */
+                var n = (int)Math.Min(chunk.Length, sentBytes - done);
+                if (failAfter > 0 && !_failed && done + n > failAfter) { _failed = true; throw new IOException("connection lost"); }
+                await fs.WriteAsync(chunk.AsMemory(0, n), ct);
+                done += n;
+                progress?.Report(done);
+            }
         }
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        sha.AppendData(new byte[sentBytes]);
         _hash = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
     }
 

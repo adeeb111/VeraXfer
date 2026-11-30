@@ -64,7 +64,10 @@ public sealed class JobManager : IDisposable
 
     public Settings Settings { get; }
     public LinkManager Links { get; } = new();
+    /// <summary>Download speed limit for all transfers together (web downloads and downloads from servers).</summary>
     public RateLimiter Limiter { get; } = new();
+    /// <summary>Upload speed limit for all deliveries together.</summary>
+    public RateLimiter UploadLimiter { get; } = new();
     public HistoryStore History { get; } = new();
     public ISecretStore Secrets { get; set; } = new MemorySecretStore();
     public HostKeyStore HostKeys { get; } = new();
@@ -80,6 +83,7 @@ public sealed class JobManager : IDisposable
         Settings = settings ?? Settings.Load();
         foreach (var id in Settings.MeteredAllowed) Links.AllowMetered(id, true);
         Limiter.LimitMbps = Settings.SpeedLimitMbps;
+        UploadLimiter.LimitMbps = Settings.UploadLimitMbps;
     }
 
     public IReadOnlyList<TransferJob> Jobs
@@ -261,9 +265,29 @@ public sealed class JobManager : IDisposable
         var part = job.LocalPath! + ".part";
         LocalFiles.EnsureNotLink(part, Path.GetDirectoryName(job.LocalPath!));
         var size = await target.RemoteSizeAsync(job.RemoteSource!, ct).ConfigureAwait(false);
+        var modified = await target.RemoteModifiedAsync(job.RemoteSource!, ct).ConfigureAwait(false);
         job.TotalBytes = size;
         var folder = Path.GetDirectoryName(job.LocalPath!)!;
-        if (size is { } known) SegmentedDownloader.EnsureDiskSpace(folder, known);
+
+        /* Resume only when the remote file is provably the same one (same size and modified time
+           as when the .part was started); otherwise start over. */
+        var marker = part + ".vxfetch";
+        var resumeFrom = 0L;
+        var expectedMarker = size is { } sz && modified is { } mt
+            ? $"{job.RemoteSourceProfile!.Host}|{job.RemoteSource}|{sz}|{mt.Ticks}" : null;
+        if (expectedMarker != null && File.Exists(part) && File.Exists(marker))
+        {
+            try
+            {
+                var have = new FileInfo(part).Length;
+                if (File.ReadAllText(marker) == expectedMarker && have > 0 && have < size) resumeFrom = have;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        if (expectedMarker != null) SafeFile.WriteAllBytesAtomic(marker, System.Text.Encoding.UTF8.GetBytes(expectedMarker));
+        else if (File.Exists(marker)) File.Delete(marker);
+
+        using var disk = size is { } known ? SegmentedDownloader.ReserveDiskSpace(folder, known - resumeFrom) : SegmentedDownloader.DiskReservation.None;
 
         /* The copy may never grow past the size the server reported, and when the size is
            unknown free space is re-checked as it grows: a server cannot fill the disk. */
@@ -273,6 +297,7 @@ public sealed class JobManager : IDisposable
         var progress = new SyncProgress(b =>
         {
             job.ProgressBytes = b;
+            if (b % (16 * 1024 * 1024) < 256 * 1024) disk.Written(b - resumeFrom);
             Changed(job);
             if (stopReason != null) return;
             if (size is { } s && b > s)
@@ -286,7 +311,7 @@ public sealed class JobManager : IDisposable
         });
         try
         {
-            await target.DownloadAsync(job.RemoteSource!, part, progress, guard.Token).ConfigureAwait(false);
+            await target.DownloadAsync(job.RemoteSource!, part, progress, guard.Token, resumeFrom).ConfigureAwait(false);
         }
         catch (Exception) when (stopReason != null && !ct.IsCancellationRequested)
         {
@@ -312,10 +337,13 @@ public sealed class JobManager : IDisposable
         }
         if (job.Verification.State == VerificationState.VerificationFailed)
         {
+            /* Untrusted bytes are never resumed: Download again starts over. */
+            try { File.Delete(marker); } catch (IOException) { }
             job.State = JobState.VerificationFailed;
             job.Error = "The copy does not match the server's hash.";
             return;
         }
+        try { File.Delete(marker); } catch (IOException) { }
         var final = SegmentedDownloader.UniquePath(job.LocalPath!);
         File.Move(part, final);
         job.LocalPath = final;
@@ -387,6 +415,7 @@ public sealed class JobManager : IDisposable
     {
         Settings.MeteredAllowed = new HashSet<string>(Links.AllowedMetered, StringComparer.OrdinalIgnoreCase);
         Settings.SpeedLimitMbps = Limiter.LimitMbps;
+        Settings.UploadLimitMbps = UploadLimiter.LimitMbps;
         Settings.Save();
         /* A higher "transfers at once" starts waiting jobs straight away. */
         Pump();

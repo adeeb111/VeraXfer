@@ -3,6 +3,7 @@ using Renci.SshNet;
 using Renci.SshNet.Common;
 using Renci.SshNet.Messages.Transport;
 using Veraxfer.Engine.Delivery;
+using Veraxfer.Engine.Download;
 
 namespace Veraxfer.Delivery;
 
@@ -226,6 +227,10 @@ public class SftpTarget : IDeliveryTarget
     public DestinationProfile Profile { get; }
     public bool Encrypted => true;
 
+    /// <summary>Shared speed limits (null = unlimited): uploads read the local file through one, downloads write through the other.</summary>
+    public RateLimiter? UploadLimiter { get; init; }
+    public RateLimiter? DownloadLimiter { get; init; }
+
     public SftpTarget(DestinationProfile profile, ISecretStore secrets, HostKeyStore hostKeys)
     {
         Profile = profile;
@@ -338,7 +343,7 @@ public class SftpTarget : IDeliveryTarget
 
     public virtual Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct) => Io(() =>
     {
-        using var fs = File.OpenRead(localPath);
+        using var fs = ThrottledStream.Wrap(File.OpenRead(localPath), UploadLimiter, ct);
         Session.Sftp.UploadFile(fs, remotePath, canOverride: false, uploaded => progress?.Report((long)uploaded));
         ct.ThrowIfCancellationRequested();
     }, ct);
@@ -408,11 +413,38 @@ public class SftpTarget : IDeliveryTarget
             .Take(RemoteLimits.MaxListing)
             .ToList(), ct);
 
-    public Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct) => Io(() =>
+    public Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct, long resumeFrom = 0) => Io(() =>
     {
-        using var fs = new FileStream(localPath, FileMode.Create, FileAccess.Write);
-        Session.Sftp.DownloadFile(remotePath, fs, done => progress?.Report((long)done));
-        fs.Flush(flushToDisk: true);
+        using var file = new FileStream(localPath, resumeFrom > 0 ? FileMode.Open : FileMode.Create, FileAccess.Write);
+        if (resumeFrom > 0) { file.SetLength(resumeFrom); file.Position = resumeFrom; }
+        using var local = ThrottledStream.Wrap(file, DownloadLimiter, ct);
+        if (resumeFrom == 0)
+        {
+            Session.Sftp.DownloadFile(remotePath, local, done => progress?.Report((long)done));
+        }
+        else
+        {
+            /* Continue from where the last attempt stopped: read the remote file from that byte. */
+            using var remote = Session.Sftp.Open(remotePath, FileMode.Open, FileAccess.Read);
+            remote.Seek(resumeFrom, SeekOrigin.Begin);
+            var buffer = new byte[128 * 1024];
+            long total = resumeFrom;
+            int read;
+            while ((read = remote.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                local.Write(buffer, 0, read);
+                total += read;
+                progress?.Report(total);
+            }
+        }
+        file.Flush(flushToDisk: true);
+    }, ct);
+
+    public Task<DateTime?> RemoteModifiedAsync(string remotePath, CancellationToken ct) => Io<DateTime?>(() =>
+    {
+        try { return Session.Sftp.GetAttributes(remotePath).LastWriteTimeUtc; }
+        catch (SftpPathNotFoundException) { return null; }
     }, ct);
 
     public ValueTask DisposeAsync()
@@ -435,7 +467,7 @@ public sealed class ScpTarget : SftpTarget
         using var scp = new ScpClient(Session.Info) { RemotePathTransformation = RemotePathTransformation.ShellQuote };
         scp.Uploading += (_, e) => progress?.Report(e.Uploaded);
         Session.Open(scp);
-        using var fs = File.OpenRead(localPath);
+        using var fs = ThrottledStream.Wrap(File.OpenRead(localPath), UploadLimiter, ct);
         scp.Upload(fs, remotePath);
     }, ct);
 }

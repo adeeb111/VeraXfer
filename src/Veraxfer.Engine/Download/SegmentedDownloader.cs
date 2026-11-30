@@ -166,7 +166,9 @@ public sealed class SegmentedDownloader
             }
             PartPath = FinalPath + ".part";
 
-            if (_probe.Length is { } len) EnsureDiskSpace(_request.OutputFolder, len);
+            /* A .part already on disk (resume) is space already taken: only the rest is needed. */
+            if (_probe.Length is { } len)
+                _disk = ReserveDiskSpace(_request.OutputFolder, len - (_probe.CanSegment && File.Exists(PartPath) ? new FileInfo(PartPath).Length : 0));
 
             SetState(DownloadState.Downloading);
             _wall.Start();
@@ -204,10 +206,12 @@ public sealed class SegmentedDownloader
             _clients.Dispose();
             _sockets.Clear();
             ReleasePath(_reservedPath);
+            _disk.Dispose();
         }
     }
 
     private string? _reservedPath;
+    private DiskReservation _disk = DiskReservation.None;
 
     private void OnConnectionOpened(LinkInfo link, Socket socket, PhaseTimings timings)
     {
@@ -314,6 +318,8 @@ public sealed class SegmentedDownloader
         _file = new FileStream(PartPath!, canResume ? FileMode.Open : FileMode.Create,
             FileAccess.ReadWrite, FileShare.Read, bufferSize: 1, FileOptions.Asynchronous);
         if (!canResume) _file.SetLength(length);
+        /* The whole file is now allocated on disk: nothing left to hold. */
+        _disk.Written(long.MaxValue);
 
         _plan = new SegmentPlan(length, canResume ? resume!.Segments.Select(s => (s[0], s[1], s[2])) : null);
         Tell(canResume
@@ -329,20 +335,24 @@ public sealed class SegmentedDownloader
         int LiveTotal() => workers.Count(w => !w.Task.IsCompleted);
         IEnumerable<Task> Tasks() => workers.Select(w => w.Task);
 
-        void Spawn(LinkInfo? link)
+        /* Extra connections come out of one budget shared by every download; the first one of a
+           download is always allowed, so nothing ever waits for a connection forever. */
+        bool Spawn(LinkInfo? link, bool must = false)
         {
+            if (!ConnectionBudget.TryTake(must)) return false;
             Interlocked.Increment(ref _workersStarted);
             workers.Add((link?.Id ?? "default", Task.Run(async () =>
             {
                 Interlocked.Increment(ref _liveWorkers);
                 try { await WorkerAsync(link, jobCts.Token).ConfigureAwait(false); }
-                finally { Interlocked.Decrement(ref _liveWorkers); }
+                finally { Interlocked.Decrement(ref _liveWorkers); ConnectionBudget.Release(); }
             }, jobCts.Token)));
+            return true;
         }
 
         // Ramp: start on the first link alone so the Doctor can measure what each step adds,
         // then add links and connections while total speed keeps rising.
-        Spawn(links[0]);
+        Spawn(links[0], must: true);
         Tell($"Started with one connection on {LinkName(links[0])} to measure what each extra step adds.");
         var pendingLinks = new Queue<LinkInfo?>(links.Skip(1));
         var lastTotal = 0.0;
@@ -376,7 +386,7 @@ public sealed class SegmentedDownloader
                 progressAtLastRetry = _plan.Completed;
                 await Task.Delay(TimeSpan.FromSeconds(Math.Min(8, 1 << roundsWithoutProgress)), ct).ConfigureAwait(false);
                 workers.Clear();
-                foreach (var l in alive) Spawn(l);
+                for (var i = 0; i < alive.Count; i++) Spawn(alive[i], must: i == 0);
                 continue;
             }
 
@@ -406,12 +416,13 @@ public sealed class SegmentedDownloader
             lastTotal = total;
             if (!rising) continue;
 
-            if (pendingLinks.Count > 0 && pendingLinks.Dequeue() is { } next)
+            if (pendingLinks.Count > 0 && pendingLinks.Peek() is { } next)
             {
+                if (!Spawn(next)) continue; /* the shared budget is full: try again later */
+                pendingLinks.Dequeue();
                 probation = next;
                 probationWindows = 0;
                 speedBeforeProbation = total;
-                Spawn(next);
                 Tell($"Speed was still rising, so {LinkName(next)} joined on trial.");
                 continue;
             }
@@ -421,9 +432,8 @@ public sealed class SegmentedDownloader
                 .Where(l => Live(l?.Id ?? "default") < MaxConnectionsPerLink)
                 .OrderBy(l => Live(l?.Id ?? "default"))
                 .ToList();
-            if (candidates.Count > 0)
+            if (candidates.Count > 0 && Spawn(candidates[0]))
             {
-                Spawn(candidates[0]);
                 Tell($"Speed rose more than 10%, so another connection was added on {LinkName(candidates[0])} ({LiveTotal()} in total).");
             }
         }
@@ -622,7 +632,7 @@ public sealed class SegmentedDownloader
 
         /* The server's own size claim, if the probe had none, still gets the disk check. */
         if (_probe.Length == null && resp.Content.Headers.ContentLength is { } declared)
-            EnsureDiskSpace(_request.OutputFolder, declared);
+            _disk = ReserveDiskSpace(_request.OutputFolder, declared);
 
         LocalFiles.EnsureNotLink(PartPath!);
         _file = new FileStream(PartPath!, FileMode.Create, FileAccess.ReadWrite, FileShare.Read, bufferSize: 1, FileOptions.Asynchronous);
@@ -664,6 +674,7 @@ public sealed class SegmentedDownloader
             Interlocked.Add(ref _writeTicks, Stopwatch.GetTimestamp() - t0);
             offset += read;
             trickle.Add(read);
+            if (offset % (16 * 1024 * 1024) < read) _disk.Written(offset);
             if (length > 0) _plan.Advance(seg, read);
             Interlocked.Add(ref _totalBytes, read);
             Speed.Add(read);
@@ -754,15 +765,58 @@ public sealed class SegmentedDownloader
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    internal static void EnsureDiskSpace(string folder, long needed)
+    /// <summary>Space promised to running downloads per drive, not yet taken on disk.</summary>
+    private static readonly Dictionary<string, long> Reserved = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Checks there is room for this much more, counting space other running downloads hold.</summary>
+    internal static void EnsureDiskSpace(string folder, long needed) => ReserveDiskSpace(folder, needed).Dispose();
+
+    /// <summary>
+    /// Holds disk space for a download until it is written (or the download ends), so downloads
+    /// started together cannot each pass the free-space check and then fill the disk between them.
+    /// </summary>
+    internal static DiskReservation ReserveDiskSpace(string folder, long needed)
     {
         var root = Path.GetPathRoot(Path.GetFullPath(folder));
-        if (string.IsNullOrEmpty(root)) return;
-        long free;
-        /* Network shares (\\server\share) have no drive to ask: skip the check there. */
-        try { free = new DriveInfo(root).AvailableFreeSpace; }
-        catch (ArgumentException) { return; }
-        if (free < needed) throw new IOException($"Not enough disk space: need {needed / 1_048_576:N0} MB, {free / 1_048_576:N0} MB free.");
+        if (string.IsNullOrEmpty(root) || needed <= 0) return DiskReservation.None;
+        lock (Reserved)
+        {
+            long free;
+            /* Network shares (\\server\share) have no drive to ask: skip the check there. */
+            try { free = new DriveInfo(root).AvailableFreeSpace; }
+            catch (ArgumentException) { return DiskReservation.None; }
+            var held = Reserved.GetValueOrDefault(root);
+            if (free - held < needed)
+                throw new IOException($"Not enough disk space: need {needed / 1_000_000:N0} MB, {Math.Max(0, free - held) / 1_000_000:N0} MB free" +
+                                      (held > 0 ? $" ({held / 1_000_000:N0} MB held by other running downloads)." : "."));
+            Reserved[root] = held + needed;
+            return new DiskReservation(root, needed);
+        }
+    }
+
+    /// <summary>A hold on disk space; shrinks as the file is written, released when disposed.</summary>
+    internal sealed class DiskReservation : IDisposable
+    {
+        public static readonly DiskReservation None = new("", 0);
+        private readonly string _root;
+        private readonly long _needed;
+        private long _held;
+
+        public DiskReservation(string root, long needed) { _root = root; _needed = needed; _held = needed; }
+
+        /// <summary>This many bytes are now really on disk, so the hold drops by that much.</summary>
+        public void Written(long bytes)
+        {
+            if (_root.Length == 0) return;
+            lock (Reserved)
+            {
+                var keep = Math.Max(0, _needed - bytes);
+                Reserved[_root] = Math.Max(0, Reserved.GetValueOrDefault(_root) - (_held - keep));
+                _held = keep;
+            }
+        }
+
+        public void Dispose() => Written(_needed);
     }
 
     private static string NameFromUrl(Uri u)
@@ -892,4 +946,27 @@ internal sealed class TrickleGuard
         if (seconds > 120 && _bytes / seconds < 1024)
             throw new IOException($"The server is sending too slowly ({_bytes / seconds:0} bytes/s for {seconds:0} s).");
     }
+}
+
+/// <summary>
+/// All downloads together use at most this many connections, so ten jobs on three links cannot
+/// open hundreds of sockets and buffers. Each download's first connection is always granted.
+/// </summary>
+internal static class ConnectionBudget
+{
+    public const int Max = 32;
+    private static int _used;
+
+    public static bool TryTake(bool must)
+    {
+        if (must) { Interlocked.Increment(ref _used); return true; }
+        while (true)
+        {
+            var used = Volatile.Read(ref _used);
+            if (used >= Max) return false;
+            if (Interlocked.CompareExchange(ref _used, used + 1, used) == used) return true;
+        }
+    }
+
+    public static void Release() => Interlocked.Decrement(ref _used);
 }

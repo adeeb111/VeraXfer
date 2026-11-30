@@ -79,7 +79,8 @@ internal sealed class NetworkView : Panel
     private readonly JobManager _manager;
     private readonly FlowLayoutPanel _links = new() { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
     private readonly Dictionary<string, SparklineControl> _lanes = new();
-    private readonly NumericUpDown _limit = new() { Minimum = 0, Maximum = 100000, DecimalPlaces = 0, Width = 90 };
+    private readonly NumericUpDown _limit = new() { Minimum = 0, Maximum = 100000, DecimalPlaces = 1, Increment = 1, Width = 90 };
+    private readonly NumericUpDown _uploadLimit = new() { Minimum = 0, Maximum = 100000, DecimalPlaces = 1, Increment = 1, Width = 90 };
     private readonly TextBox _compareUrl = new() { Width = 460, PlaceholderText = "A large file URL to test each link with" };
     private readonly Label _compareResult = new() { AutoSize = true, Font = Theme.Numbers, ForeColor = Theme.Text };
 
@@ -94,17 +95,31 @@ internal sealed class NetworkView : Panel
         stack.Controls.Add(Ui.Note("Auto uses every allowed link and drops any that add no measurable speed. Mobile and tethered links are metered: VeraXfer never uses them until you allow it."));
         stack.Controls.Add(_links);
 
-        stack.Controls.Add(Ui.Heading("Speed limit"));
-        stack.Controls.Add(Ui.Note("Leave room for games and meetings. 0 means no limit."));
+        stack.Controls.Add(Ui.Heading("Speed limits"));
+        stack.Controls.Add(Ui.Note("Leave room for calls and games. 0 = no limit."));
         var limitRow = Ui.Row();
         _limit.Value = (decimal)(_manager.Limiter.LimitMbps ?? 0);
+        _uploadLimit.Value = (decimal)(_manager.UploadLimiter.LimitMbps ?? 0);
         var apply = Ui.Button("Apply");
         apply.Click += (_, _) =>
         {
+            /* Applies at once to everything running, all transfers together. */
             _manager.Limiter.LimitMbps = _limit.Value > 0 ? (double)_limit.Value : null;
+            _manager.UploadLimiter.LimitMbps = _uploadLimit.Value > 0 ? (double)_uploadLimit.Value : null;
             _manager.SaveSettings();
         };
-        limitRow.Controls.AddRange(new Control[] { _limit, new Label { Text = "Mbps", AutoSize = true, Padding = new Padding(4, 6, 12, 0) }, apply });
+        Label Icon(string glyph, string tip)
+        {
+            var l = new Label { Text = glyph, Font = Theme.Icon, AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(0, 6, 4, 0) };
+            new ToolTip().SetToolTip(l, tip);
+            return l;
+        }
+        Label Unit() => new() { Text = "Mbps", AutoSize = true, Padding = new Padding(4, 6, 16, 0) };
+        limitRow.Controls.AddRange(new Control[]
+        {
+            Icon(Glyph.Download, "Download limit"), _limit, Unit(),
+            Icon(Glyph.Upload, "Upload limit"), _uploadLimit, Unit(), apply,
+        });
         stack.Controls.Add(limitRow);
 
         stack.Controls.Add(Ui.Heading("Compare links"));
