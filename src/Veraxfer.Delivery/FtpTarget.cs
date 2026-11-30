@@ -125,7 +125,8 @@ public sealed class FtpTarget : IDeliveryTarget
         var method = _serverHash ? RemoteHashMethod.FtpHashCommand : RemoteHashMethod.ReadBackCompare;
         /* FTP has no standard free-space query, so FreeBytes is unknown (a full disk shows as a
            failed upload). Resume: false, nothing resumes an upload. */
-        return new DestinationCapabilities(Resume: false, method, AtomicReplace: false, FreeBytes: null, HostKeyFingerprint: _certFingerprint);
+        return new DestinationCapabilities(Resume: false, method, AtomicReplace: false, FreeBytes: null, HostKeyFingerprint: _certFingerprint,
+            Security: Encrypted ? "TLS 1.2 or 1.3 (older versions refused)" : "none: plain FTP sends the password and the file readable");
     }
 
     public Task<bool> ExistsAsync(string remotePath, CancellationToken ct) => Client.FileExists(remotePath, ct);

@@ -48,7 +48,8 @@ public sealed record DestinationCapabilities(
     RemoteHashMethod HashMethod,
     bool AtomicReplace,
     long? FreeBytes,
-    string HostKeyFingerprint);
+    string HostKeyFingerprint,
+    string? Security = null);
 
 public sealed record RemoteEntry(string Name, string FullPath, bool IsDirectory, long Size, DateTime Modified);
 

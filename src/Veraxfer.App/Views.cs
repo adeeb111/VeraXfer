@@ -231,7 +231,8 @@ internal sealed class DestinationsView : Panel
         var add = Ui.Button("Add server", primary: true);
         var edit = Ui.Button("Edit");
         var remove = Ui.Button("Remove");
-        var test = Ui.Button("Dry run", width: 100);
+        var test = Ui.Button("Server Doctor", width: 140, icon: Glyph.Shield);
+        new ToolTip().SetToolTip(test, "Check everything a transfer needs from this server: reach, sign-in, security, folder, space, verification.");
         var forget = Ui.Button("Forget password", width: 140);
         forget.Click += (_, _) =>
         {
@@ -257,7 +258,7 @@ internal sealed class DestinationsView : Panel
             _manager.SaveSettings();
             Reload();
         };
-        test.Click += async (_, _) => await DryRun();
+        test.Click += (_, _) => { if (Selected() is { } sp) { using var dlg = new ServerDoctorDialog(_manager, sp); dlg.ShowDialog(this); } };
         var recipes = Ui.Button("Recipes", width: 110, icon: Glyph.List);
         new ToolTip().SetToolTip(recipes, "Saved ways to handle a download: folder, SHA-256 rule, servers, backup.");
         recipes.Click += (_, _) => { using (var dlg = new RecipesDialog(_manager)) dlg.ShowDialog(this); Reload(); };
@@ -310,40 +311,6 @@ internal sealed class DestinationsView : Panel
         Reload();
     }
 
-    private bool _dryRunning;
-
-    private async Task DryRun()
-    {
-        if (_dryRunning || Selected() is not { } p || _manager.TargetFactory == null) return;
-        _dryRunning = true;
-        _status.Text = $"Checking {p.Name}…";
-        _status.ForeColor = Theme.Muted;
-        /* A fresh, uniquely named file (created atomically, so nothing can be planted in its
-           place), deleted afterwards. The dry run never uploads it. */
-        var probe = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(probe, "VeraXfer dry run");
-            var job = _manager.AddUpload(probe, new[] { p }, dryRun: true);
-            var deadline = DateTime.UtcNow.AddMinutes(3);
-            while (job.State is JobState.Queued or JobState.Running or JobState.Delivering && DateTime.UtcNow < deadline)
-                await Task.Delay(250);
-            var run = job.Deliveries.FirstOrDefault();
-            var finished = job.State is not (JobState.Queued or JobState.Running or JobState.Delivering);
-            var ok = finished && run is { Succeeded: true };
-            var detail = !finished ? "no answer within 3 minutes."
-                       : !string.IsNullOrEmpty(run?.Message) ? run!.Message
-                       : job.Error ?? "the check stopped before reaching the server.";
-            _status.Text = $"{p.Name}: {detail}";
-            _status.ForeColor = ok ? Theme.Muted : Theme.Failure;
-            _manager.Remove(job);
-        }
-        finally
-        {
-            _dryRunning = false;
-            try { File.Delete(probe); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        }
-    }
 }
 
 /// <summary>Local and remote browsing; upload and download between them.</summary>
