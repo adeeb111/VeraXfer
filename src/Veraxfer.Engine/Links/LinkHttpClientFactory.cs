@@ -145,7 +145,7 @@ public static class NetworkProxy
     public static ProxyMode Mode { get; set; } = ProxyMode.System;
     public static Uri? Address { get; set; }
 
-    internal static void Apply(SocketsHttpHandler handler)
+    public static void Apply(SocketsHttpHandler handler)
     {
         switch (Mode)
         {
