@@ -15,7 +15,8 @@ public static class RecipeBundle
 
     private sealed class Bundle
     {
-        public string Format { get; set; } = RecipeBundle.Format;
+        /* No default: a file without the format line is not a recipe file. */
+        public string? Format { get; set; }
         public List<Recipe> Recipes { get; set; } = new();
         public List<DestinationProfile> Servers { get; set; } = new();
     }
@@ -26,6 +27,7 @@ public static class RecipeBundle
         var names = list.SelectMany(r => r.Destinations).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var bundle = new Bundle
         {
+            Format = Format,
             Recipes = list,
             Servers = settings.Destinations.Where(d => names.Contains(d.Name)).Select(Clean).ToList(),
         };
