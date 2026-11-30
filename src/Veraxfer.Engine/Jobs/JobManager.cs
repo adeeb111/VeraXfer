@@ -267,6 +267,7 @@ public sealed class JobManager : IDisposable
     private void Track(TransferJob job)
     {
         lock (_lock) _jobs.Add(job);
+        SaveQueueSoon();
         /* A dry run is a check, not a transfer: it gets no row in Transfers. */
         if (!job.DryRun) JobAdded?.Invoke(this, job);
         Pump();
@@ -338,6 +339,7 @@ public sealed class JobManager : IDisposable
         job.Removed = true;
         job.Pause();
         lock (_lock) _jobs.Remove(job);
+        SaveQueueSoon();
     }
 
     private void Pump()
@@ -360,7 +362,150 @@ public sealed class JobManager : IDisposable
         }
     }
 
-    private void Changed(TransferJob job) => JobChanged?.Invoke(this, job);
+    private void Changed(TransferJob job)
+    {
+        JobChanged?.Invoke(this, job);
+        SaveQueueSoon();
+    }
+
+    // ---- the list survives a restart --------------------------------------------------------
+
+    /// <summary>Save the transfer list between runs (the app turns it on; the command line doesn't).</summary>
+    public bool KeepQueue { get; set; }
+    private Timer? _saveTimer;
+    private int _saveQueued;
+
+    /// <summary>Saves within two seconds of a change, at most once per two seconds.</summary>
+    private void SaveQueueSoon()
+    {
+        if (!KeepQueue || Interlocked.Exchange(ref _saveQueued, 1) == 1) return;
+        _saveTimer ??= new Timer(_ => { Volatile.Write(ref _saveQueued, 0); SaveQueue(); });
+        _saveTimer.Change(TimeSpan.FromSeconds(2), Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>Writes every unfinished transfer (no cookies, sign-ins or passwords).</summary>
+    public void SaveQueue()
+    {
+        if (!KeepQueue) return;
+        var saved = Jobs.Where(j => !j.DryRun && !j.Removed && j.State != JobState.Completed).Select(Snapshot).OfType<SavedJob>().ToList();
+        try { QueueStore.Save(saved); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static SavedJob? Snapshot(TransferJob j)
+    {
+        var s = new SavedJob
+        {
+            Id = j.Id, Kind = j.Kind.ToString(), State = j.State.ToString(), Added = j.Added, LocalPath = j.LocalPath,
+            RemoteServer = j.RemoteSourceProfile?.Name, RemoteSource = j.RemoteSource,
+            DeliverTo = j.Deliveries.Select(d => d.Destination.Name).ToList(),
+            Delivered = j.Deliveries.Where(d => d.Succeeded).Select(d => d.Destination.Name).ToList(),
+        };
+        /* Downloaded but not yet delivered everywhere: comes back as delivering the finished file, never as a second download. */
+        if (j.Kind == JobKind.Download && j.Downloader?.State == DownloadState.Completed && j.LocalPath is { } done && File.Exists(done))
+        {
+            s.Kind = JobKind.Upload.ToString();
+            return s.DeliverTo.Count > s.Delivered.Count ? s : null;
+        }
+        if (j.Request is { } r)
+        {
+            s.Url = r.Url.ToString();
+            s.OutputFolder = r.OutputFolder;
+            s.FileName = r.FileName ?? (j.Downloader?.FinalPath is { } fp ? Path.GetFileName(fp) : null);
+            s.ExpectedSha256 = r.ExpectedSha256;
+            s.ExpectedSha256Source = r.ExpectedSha256Source.ToString();
+            s.AutoFindHash = r.AutoFindHash;
+            s.PinnedLinks = r.PinnedLinks?.ToList();
+            s.MaxConnectionsPerLink = r.MaxConnectionsPerLink;
+            s.RequireSha256 = r.RequireSha256;
+            s.KeepBackup = r.KeepBackup;
+            s.Recipe = r.Recipe;
+            s.Mirrors = r.Mirrors?.Select(m => m.ToString()).ToList();
+            s.WaitForSchedule = r.WaitForSchedule;
+            s.Referrer = r.Referrer?.ToString();
+            s.UserAgent = r.UserAgent;
+            /* Cookies and sign-ins are never written: note that they were there. */
+            s.NeededSession = r.CookieHeader != null || r.Authorization != null || r.SignIn != null;
+            if (s.Url.Length > 8000) return null;
+        }
+        return s;
+    }
+
+    /// <summary>
+    /// Brings back the transfers that were unfinished when VeraXfer closed. Downloads continue from
+    /// their saved part (the checkpoint proves which bytes are good); ones that needed a browser
+    /// session come back paused. Returns how many came back.
+    /// </summary>
+    public int RestoreQueue()
+    {
+        if (!KeepQueue) return 0;
+        var count = 0;
+        foreach (var s in QueueStore.Load().Take(1000))
+        {
+            try
+            {
+                if (Restore(s) is { } job) { Track(job); count++; }
+            }
+            catch (Exception ex) when (ex is ArgumentException or UriFormatException or InvalidOperationException) { }
+        }
+        return count;
+    }
+
+    private TransferJob? Restore(SavedJob s)
+    {
+        if (!Enum.TryParse<JobKind>(s.Kind, out var kind)) return null;
+        TransferJob job;
+        switch (kind)
+        {
+            case JobKind.Download:
+                if (!Uri.TryCreate(s.Url, UriKind.Absolute, out var url) || (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps)
+                    || string.IsNullOrWhiteSpace(s.OutputFolder)) return null;
+                job = new TransferJob
+                {
+                    Kind = kind,
+                    Request = new DownloadRequest
+                    {
+                        Url = url, OutputFolder = s.OutputFolder, FileName = s.FileName, ExpectedSha256 = s.ExpectedSha256,
+                        ExpectedSha256Source = Enum.TryParse<HashSource>(s.ExpectedSha256Source, out var hs) ? hs : HashSource.UserPasted,
+                        AutoFindHash = s.AutoFindHash, PinnedLinks = s.PinnedLinks, MaxConnectionsPerLink = s.MaxConnectionsPerLink,
+                        RequireSha256 = s.RequireSha256, KeepBackup = s.KeepBackup, Recipe = s.Recipe, WaitForSchedule = s.WaitForSchedule,
+                        Mirrors = s.Mirrors?.Select(m => Uri.TryCreate(m, UriKind.Absolute, out var u) ? u : null).OfType<Uri>().ToList(),
+                        Referrer = Uri.TryCreate(s.Referrer, UriKind.Absolute, out var refUri) ? refUri : null, UserAgent = s.UserAgent,
+                    },
+                };
+                break;
+            case JobKind.Upload:
+                if (s.LocalPath == null || !File.Exists(s.LocalPath)) return null;
+                job = new TransferJob { Kind = kind, LocalPath = s.LocalPath };
+                break;
+            case JobKind.RemoteFetch:
+                if (Destination(s.RemoteServer ?? "") is not { } from || s.RemoteSource == null || s.LocalPath == null) return null;
+                job = new TransferJob { Kind = kind, RemoteSource = s.RemoteSource, RemoteSourceProfile = from, LocalPath = s.LocalPath };
+                break;
+            default:
+                return null;
+        }
+        foreach (var name in s.DeliverTo.Distinct(StringComparer.OrdinalIgnoreCase))
+            if (Destination(name) is { } d)
+                job.Deliveries.Add(new DeliveryRun
+                {
+                    Destination = d, KeepBackup = job.Request?.KeepBackup,
+                    Step = s.Delivered.Contains(name, StringComparer.OrdinalIgnoreCase) ? DeliveryStep.Done : DeliveryStep.Waiting,
+                });
+        if (kind == JobKind.Upload && job.Deliveries.Count == 0) return null;
+        /* What was running or waiting continues; what you had paused, or what stopped, stays as it was. */
+        var was = Enum.TryParse<JobState>(s.State, out var st) ? st : JobState.Paused;
+        if (s.NeededSession)
+        {
+            job.State = JobState.Paused;
+            job.PausedFor = "Paused after restart · its sign-in or cookies aren't kept; start it again from the browser if it fails";
+        }
+        else job.State = was is JobState.Running or JobState.Delivering or JobState.Queued ? JobState.Queued
+            : was is JobState.Failed or JobState.VerificationFailed or JobState.PartlyDelivered ? JobState.Failed
+            : JobState.Paused;
+        if (job.State == JobState.Failed) job.Error = "Stopped before VeraXfer closed. Resume to try again.";
+        return job;
+    }
 
     private async Task RunAsync(TransferJob job, CancellationToken ct)
     {
@@ -746,6 +891,10 @@ public sealed class JobManager : IDisposable
     public void Dispose()
     {
         _scheduleTimer.Dispose();
+        _saveTimer?.Dispose();
+        /* Saved before pausing, so what was running comes back running. */
+        SaveQueue();
+        KeepQueue = false;
         foreach (var j in Jobs) j.Pause();
     }
 }
