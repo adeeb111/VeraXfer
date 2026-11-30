@@ -134,6 +134,9 @@ public sealed class Settings
     public double? SpeedLimitMbps { get; set; }
     /// <summary>Same for uploads (deliveries to servers), all destinations together; null = no cap.</summary>
     public double? UploadLimitMbps { get; set; }
+    /// <summary>Web proxy: System (Windows settings, the default), None, or Manual with ProxyAddress.</summary>
+    public Links.ProxyMode Proxy { get; set; } = Links.ProxyMode.System;
+    public string? ProxyAddress { get; set; }
     /// <summary>Where the window was last time (restored only if it still fits a screen).</summary>
     public WindowPlacement? Window { get; set; }
     /// <summary>Show speeds in megabits (Mbps, how internet plans are sold) instead of megabytes (MB/s, how files are sized).</summary>

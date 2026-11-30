@@ -84,6 +84,7 @@ public sealed class JobManager : IDisposable
         foreach (var id in Settings.MeteredAllowed) Links.AllowMetered(id, true);
         Limiter.LimitMbps = Settings.SpeedLimitMbps;
         UploadLimiter.LimitMbps = Settings.UploadLimitMbps;
+        ApplyProxy();
     }
 
     public IReadOnlyList<TransferJob> Jobs
@@ -409,6 +410,14 @@ public sealed class JobManager : IDisposable
         catch (UnauthorizedAccessException) { }
         catch (System.Text.Json.JsonException) { }
         catch (NotSupportedException) { }
+    }
+
+    /// <summary>Makes the saved proxy choice the one new connections use.</summary>
+    public void ApplyProxy()
+    {
+        NetworkProxy.Mode = Settings.Proxy;
+        NetworkProxy.Address = Settings.Proxy == ProxyMode.Manual && NetworkProxy.TryParse(Settings.ProxyAddress, out var a, out _) ? a : null;
+        if (Settings.Proxy == ProxyMode.Manual && NetworkProxy.Address == null) NetworkProxy.Mode = ProxyMode.System;
     }
 
     public void SaveSettings()
