@@ -28,39 +28,37 @@ public sealed class Checkpoint
         try
         {
             var cp = JsonSerializer.Deserialize<Checkpoint>(File.ReadAllText(path), Options);
-            return cp != null && cp.IsConsistent() ? cp : null;   /* a damaged or forged checkpoint is ignored: start clean */
+            /* A damaged or forged checkpoint, or a .part that is not the size it was reserved at
+               (cut short or grown since), is ignored: start clean. */
+            return cp != null && cp.IsConsistent() && new FileInfo(partFile).Length == cp.Length ? cp : null;
         }
-        catch (JsonException) { return null; }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>Every range lies inside the file, is ordered (start ≤ next ≤ end) and no two ranges overlap.</summary>
+    /// <summary>
+    /// The ranges tile the whole file: the first starts at 0, each starts where the previous one
+    /// ends, the last ends at Length, and each is ordered (start ≤ next ≤ end). No gap, no overlap.
+    /// </summary>
     public bool IsConsistent()
     {
         if (Length <= 0 || Segments.Count == 0 || Segments.Count > 100_000) return false;
-        long lastEnd = 0;
-        foreach (var s in Segments.OrderBy(s => s.Length == 3 ? s[0] : -1))
+        if (Segments.Any(s => s.Length != 3)) return false;
+        long expectedStart = 0;
+        foreach (var s in Segments.OrderBy(s => s[0]))
         {
-            if (s.Length != 3) return false;
-            if (s[0] < 0 || s[0] > s[1] || s[1] > s[2] || s[2] > Length || s[0] < lastEnd) return false;
-            lastEnd = s[2];
+            if (s[0] != expectedStart || s[0] > s[1] || s[1] > s[2]) return false;
+            expectedStart = s[2];
         }
-        return true;
+        return expectedStart == Length;
     }
 
-    public void Save(string partFile)
-    {
-        var path = PathFor(partFile);
-        var tmp = path + ".tmp";
-        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            JsonSerializer.Serialize(fs, this, Options);
-            fs.Flush(flushToDisk: true);
-        }
-        File.Move(tmp, path, overwrite: true);
-    }
+    public void Save(string partFile) =>
+        Store.SafeFile.WriteAtomic(PathFor(partFile), fs => JsonSerializer.Serialize(fs, this, Options));
 
     public static void Delete(string partFile)
     {
-        try { File.Delete(PathFor(partFile)); } catch (IOException) { }
+        try { File.Delete(PathFor(partFile)); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 }

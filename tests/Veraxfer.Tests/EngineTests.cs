@@ -49,6 +49,9 @@ public class CheckpointTests
         var loaded = Checkpoint.TryLoad(part)!;
         Assert.Equal(10, loaded.Length);
         Assert.Equal(5, loaded.Segments[0][1]);
+        /* A .part cut short since the checkpoint was written is never trusted. */
+        File.WriteAllBytes(part, new byte[4]);
+        Assert.Null(Checkpoint.TryLoad(part));
         Assert.Equal("https://x/y", TransferRecord.Redact(new Uri("https://x/y?token=secret")));
         Assert.Equal("https://host/file.zip", TransferRecord.Redact(new Uri("https://user:S3cret@host/file.zip?t=1#f")));
         Assert.Equal("ftp://host:2121/a/b", TransferRecord.Redact(new Uri("ftp://u:p@host:2121/a/b")));

@@ -205,6 +205,8 @@ public class InputBoundsTests
     [InlineData("[[10,5,20]]", 20)]          /* next before start */
     [InlineData("[[0,1]]", 20)]              /* malformed */
     [InlineData("[]", 20)]                   /* nothing */
+    [InlineData("[[0,5,10],[15,15,20]]", 20)] /* a gap that would never be downloaded */
+    [InlineData("[[0,5,10]]", 20)]            /* does not reach the end of the file */
     public void Forged_or_damaged_checkpoint_is_ignored(string segments, long length)
     {
         var dir = Path.Combine(Path.GetTempPath(), "vxcp-" + Guid.NewGuid().ToString("N"));

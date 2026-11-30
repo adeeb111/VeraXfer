@@ -19,9 +19,17 @@ public sealed class RateLimiter
             lock (_lock)
             {
                 _bytesPerSecond = value is > 0 ? value.Value * 1_000_000 / 8 : 0;
-                _tokens = Math.Min(_tokens, _bytesPerSecond);
+                /* Starts full: a new limit allows the first second's worth straight away. */
+                _tokens = _bytesPerSecond;
             }
         }
+    }
+
+    /// <summary>Gives back tokens taken for bytes that never arrived (a short read).</summary>
+    public void Refund(int bytes)
+    {
+        if (bytes <= 0) return;
+        lock (_lock) if (_bytesPerSecond > 0) _tokens = Math.Min(_bytesPerSecond, _tokens + bytes);
     }
 
     public async ValueTask WaitAsync(int bytes, CancellationToken ct)

@@ -67,10 +67,12 @@ public static class RangeProbe
                 length = total;
                 accepts = true;
             }
-            else
+            else if (resp.StatusCode != HttpStatusCode.PartialContent)
             {
                 length = resp.Content.Headers.ContentLength;
             }
+            /* A 206 with no total ("bytes 0-0/*"): its Content-Length is the 1-byte probe, not
+               the file, so the size stays unknown. */
 
             string? strong = null;
             if (resp.Headers.ETag is { IsWeak: false } etag) strong = etag.Tag;
@@ -94,7 +96,10 @@ public static class RangeProbe
     internal static void ApplyHeaders(HttpRequestMessage msg, DownloadRequest request, bool sameOriginAsStart)
     {
         if (!string.IsNullOrEmpty(request.UserAgent)) msg.Headers.TryAddWithoutValidation("User-Agent", request.UserAgent);
-        if (request.Referrer != null) msg.Headers.Referrer = request.Referrer;
+        /* Like a browser: the full page address only to the same origin; elsewhere just the
+           origin (scheme and host), never the path or query. */
+        if (request.Referrer is { } referrer)
+            msg.Headers.Referrer = SameOrigin(referrer, msg.RequestUri!) ? referrer : new Uri(referrer.GetLeftPart(UriPartial.Authority) + "/");
         // Cookies and Authorization never travel to a different origin after a redirect.
         if (sameOriginAsStart)
         {
