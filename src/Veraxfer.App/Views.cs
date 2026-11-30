@@ -9,6 +9,20 @@ namespace Veraxfer.App;
 
 internal static class Ui
 {
+    /// <summary>Clipboard text, or null when another app is holding the clipboard (never an error dialog).</summary>
+    public static string? TryClipboardText()
+    {
+        try { return Clipboard.ContainsText() ? Clipboard.GetText() : null; }
+        catch (System.Runtime.InteropServices.ExternalException) { return null; }
+    }
+
+    /// <summary>Copies text; false when the clipboard is busy.</summary>
+    public static bool TrySetClipboard(string text)
+    {
+        try { Clipboard.SetText(text); return true; }
+        catch (System.Runtime.InteropServices.ExternalException) { return false; }
+    }
+
     public static Button Button(string text, bool primary = false, int width = 110, string? icon = null)
     {
         var b = new PillButton { Text = text, Kind = primary ? PillKind.Primary : PillKind.Secondary, IconGlyph = icon, Margin = new Padding(0, 0, 8, 0) };
@@ -97,18 +111,25 @@ internal sealed class NetworkView : Panel
         stack.Controls.Add(Ui.Note("Downloads the same file over each allowed link for 5 seconds and shows which path is actually faster. Uses data, so it only runs when you ask."));
         var cmpRow = Ui.Row();
         var run = Ui.Button("Compare", primary: true);
+        CancellationTokenSource? comparing = null;
         run.Click += async (_, _) =>
         {
-            if (!Uri.TryCreate(_compareUrl.Text.Trim(), UriKind.Absolute, out var u)) { _compareResult.Text = "Enter an http or https address."; return; }
-            run.Enabled = false;
-            _compareResult.Text = "Testing each link…";
+            /* The same button stops a comparison that is running. */
+            if (comparing != null) { comparing.Cancel(); return; }
+            if (!Uri.TryCreate(_compareUrl.Text.Trim(), UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
+            { _compareResult.Text = "Enter an http or https address."; return; }
+            var allowed = _manager.Links.AllowedLinks();
+            comparing = new CancellationTokenSource();
+            run.Text = "Stop";
+            _compareResult.Text = $"Testing {allowed.Count} link{(allowed.Count == 1 ? "" : "s")}, about {allowed.Count * 5} s…";
             try
             {
-                var results = await LinkComparer.CompareAsync(u, _manager.Links.AllowedLinks(), TimeSpan.FromSeconds(5), CancellationToken.None);
+                var results = await LinkComparer.CompareAsync(u, allowed, TimeSpan.FromSeconds(5), comparing.Token);
                 _compareResult.Text = results.Count == 0 ? "No allowed links found." : string.Join("\n", results.Select(r =>
-                    $"{r.Link.Name,-28} {Units.Speed(r.BytesPerSecond),11}   {(r.FirstByte is { } fb ? $"first byte {fb.TotalMilliseconds,5:0} ms" : "failed")}   {r.Error}"));
+                    $"{r.Link.Name,-28} {Units.Speed(r.BytesPerSecond),11}   {(r.FirstByte is { } fb ? $"first byte {fb.TotalMilliseconds,5:0} ms" : "failed")}   {Short(r.Error)}"));
             }
-            finally { run.Enabled = true; }
+            catch (OperationCanceledException) { _compareResult.Text = "Stopped."; }
+            finally { comparing.Dispose(); comparing = null; run.Text = "Compare"; }
         };
         cmpRow.Controls.AddRange(new Control[] { _compareUrl, new Label { Width = 8 }, run });
         stack.Controls.Add(cmpRow);
@@ -126,10 +147,15 @@ internal sealed class NetworkView : Panel
 
     private int RowWidth => Math.Clamp(ClientSize.Width - 30, 480, 900);
 
+    private static string Short(string? text) => text is { Length: > 80 } ? text[..80] + "…" : text ?? "";
+
     private void RebuildLinks()
     {
         _links.SuspendLayout();
+        /* Removed rows are disposed, not left holding window handles. */
+        var old = _links.Controls.Cast<Control>().ToList();
         _links.Controls.Clear();
+        foreach (var c in old) c.Dispose();
         _lanes.Clear();
         var links = _manager.Links.Discover();
         if (links.Count == 0) _links.Controls.Add(Ui.Note("No network links with a gateway were found."));
@@ -208,6 +234,8 @@ internal sealed class DestinationsView : Panel
         remove.Click += (_, _) =>
         {
             if (Selected() is not { } p) return;
+            if (MessageBox.Show(this, $"Remove {p.Name}? Its saved password is deleted too.", "Remove server",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             _manager.Settings.Destinations.Remove(p);
             _manager.Secrets.Set(p.SecretKey, null);
             _manager.Secrets.Set(p.JumpSecretKey, null);
@@ -231,6 +259,7 @@ internal sealed class DestinationsView : Panel
 
     public void Reload()
     {
+        var selected = Selected();
         _list.Items.Clear();
         foreach (var p in _manager.Settings.Destinations)
         {
@@ -241,14 +270,18 @@ internal sealed class DestinationsView : Panel
                 p.Auth switch
                 {
                     AuthMethod.Agent => "SSH agent",
-                    AuthMethod.PrivateKey => p.RememberSecret ? "Key, passphrase saved" : "Key file",
-                    _ => p.RememberSecret ? "Password saved" : "Asks each time",
+                    /* What is actually stored, not only what was ticked. */
+                    AuthMethod.PrivateKey => Saved(p) ? "Key, passphrase saved" : "Key file",
+                    _ => Saved(p) ? "Password saved" : "Asks each time",
                 },
-                string.IsNullOrEmpty(p.JumpHost) ? "" : p.JumpHost!, p.MinimumCheck.ToString(),
-            }) { Tag = p };
+                string.IsNullOrEmpty(p.JumpHost) ? "" : p.JumpHost!,
+                p.MinimumCheck switch { RemoteCheckLevel.Verified => "Verified", RemoteCheckLevel.SizeOnly => "Size only", _ => "Not checked" },
+            }) { Tag = p, Selected = ReferenceEquals(p, selected) };
             _list.Items.Add(item);
         }
     }
+
+    private bool Saved(DestinationProfile p) => _manager.Secrets is SecretBroker b && b.IsSaved(p.SecretKey);
 
     private void Edit(DestinationProfile? existing)
     {
@@ -413,7 +446,7 @@ internal sealed class ExplorerView : Panel
 
     private async Task LoadRemoteAsync(string folder)
     {
-        if (_target == null) return;
+        if (_target == null) { _status.Text = "Click Open to connect to the server first."; return; }
         try
         {
             var entries = await _target.ListAsync(folder, CancellationToken.None);
@@ -423,6 +456,7 @@ internal sealed class ExplorerView : Panel
                 _remote.Items.Add(new ListViewItem(new[] { e.IsDirectory ? e.Name + "/" : e.Name, e.IsDirectory ? "" : TransferRow.Format(e.Size), e.Modified.ToString("yyyy-MM-dd HH:mm") }) { Tag = e });
             _remote.EndUpdate();
             _remotePath.Text = folder;
+            if (entries.Count >= RemoteLimits.MaxListing) _status.Text = $"Showing the first {RemoteLimits.MaxListing:N0} items in this folder.";
         }
         catch (Exception ex) { _status.Text = ex.Message; }
     }
@@ -434,13 +468,19 @@ internal sealed class ExplorerView : Panel
         if (files.Count == 0) { _status.Text = "Select one or more files on the left."; return; }
         var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
         var here = Clone(p, folder);
-        foreach (var f in files) _manager.AddUpload(f.FullName, new[] { here });
+        var jobs = files.Select(f => _manager.AddUpload(f.FullName, new[] { here })).ToList();
         _status.Text = $"{files.Count} upload{(files.Count == 1 ? "" : "s")} added to Transfers";
+        /* The remote list refreshes once the uploads are done. */
+        _ = Task.Run(async () =>
+        {
+            while (jobs.Any(j => j.State is JobState.Queued or JobState.Running or JobState.Delivering)) await Task.Delay(1000);
+            if (IsHandleCreated) BeginInvoke(new Action(async () => await LoadRemoteAsync(folder)));
+        });
     }
 
     private void Download()
     {
-        if (_server.SelectedItem is not DestinationProfile p) return;
+        if (_server.SelectedItem is not DestinationProfile p) { _status.Text = "Choose a server first."; return; }
         var entries = _remote.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<RemoteEntry>().Where(e => !e.IsDirectory).ToList();
         if (entries.Count == 0) { _status.Text = "Select one or more files on the right."; return; }
         foreach (var e in entries) _manager.AddRemoteFetch(p, e.FullPath, _localPath.Text);
@@ -452,6 +492,10 @@ internal sealed class ExplorerView : Panel
         Name = p.Name, Protocol = p.Protocol, Host = p.Host, Port = p.Port, Username = p.Username, Auth = p.Auth,
         KeyPath = p.KeyPath, RemoteFolder = folder, JumpHost = p.JumpHost, JumpPort = p.JumpPort, JumpUser = p.JumpUser,
         LinkId = p.LinkId, MinimumCheck = p.MinimumCheck, KeepBackup = p.KeepBackup,
+        /* The server's security choices travel with it: a confirmed plain-FTP or older-SSH
+           server works the same from Explorer as from Transfers. */
+        PlainFtpAccepted = p.PlainFtpAccepted, AllowLegacySsh = p.AllowLegacySsh,
+        AllowRemoteHashCommand = p.AllowRemoteHashCommand, RememberSecret = p.RememberSecret,
     };
 }
 
@@ -459,7 +503,8 @@ internal sealed class ExplorerView : Panel
 internal sealed class HistoryView : Panel
 {
     private readonly JobManager _manager;
-    private readonly ListView _list = Ui.List(("Finished", 130), ("File", 220), ("Size", 80), ("Result", 120), ("Check", 140), ("Delivered to", 220), ("Source", 260));
+    private readonly ListView _list = Ui.List(("Finished", 130), ("File", 220), ("Size", 110), ("Result", 110), ("Check", 150), ("Delivered to", 220), ("Source", 260));
+    private readonly Label _count = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, Padding = new Padding(8, 10, 0, 0) };
 
     public HistoryView(JobManager manager)
     {
@@ -471,12 +516,22 @@ internal sealed class HistoryView : Panel
         var copy = Ui.Button("Copy SHA-256", width: 120);
         var open = Ui.Button("Show file", width: 100);
         receipt.Click += (_, _) => ExportReceipt();
-        copy.Click += (_, _) => { if (Selected()?.Sha256 is { } s) Clipboard.SetText(s); };
+        copy.Click += (_, _) => { if (Selected()?.Sha256 is { } s) Ui.TrySetClipboard(s); };
         open.Click += (_, _) =>
         {
             if (Selected()?.LocalPath is { } p && File.Exists(p)) Shell.Reveal(p);
         };
-        buttons.Controls.AddRange(new Control[] { receipt, copy, open });
+        buttons.Controls.AddRange(new Control[] { receipt, copy, open, _count });
+        /* Buttons work on the selected row: off until one is chosen. */
+        void Enable()
+        {
+            var r = Selected();
+            receipt.Enabled = r != null;
+            copy.Enabled = r?.Sha256 != null;
+            open.Enabled = r?.LocalPath is { } lp && File.Exists(lp);
+        }
+        _list.SelectedIndexChanged += (_, _) => Enable();
+        Enable();
         Controls.Add(Ui.Card(_list));
         Controls.Add(buttons);
         _manager.History.Changed += (_, _) => { if (IsHandleCreated) BeginInvoke(new Action(Reload)); };
@@ -489,12 +544,15 @@ internal sealed class HistoryView : Panel
     {
         _list.BeginUpdate();
         _list.Items.Clear();
-        foreach (var r in _manager.History.All.Take(1000))
+        var all = _manager.History.All;
+        _count.Text = all.Count > 1000 ? $"Latest 1,000 of {all.Count:N0}" : "";
+        foreach (var r in all.Take(1000))
         {
             var delivered = string.Join(", ", r.Deliveries.Select(d => $"{d.Destination} ({d.Outcome.Split(':')[0]})"));
             _list.Items.Add(new ListViewItem(new[]
             {
-                r.Finished.ToString("yyyy-MM-dd HH:mm"), r.FileName, TransferRow.Format(r.Size), r.State,
+                r.Finished.ToString("yyyy-MM-dd HH:mm"), r.FileName,
+                r.Received is { } got && got < r.Size ? $"{TransferRow.Format(got)} of {TransferRow.Format(r.Size)}" : TransferRow.Format(r.Size), r.State,
                 r.Verification + (r.TimeSaved != null ? " · " + r.TimeSaved : ""), delivered, r.Source,
             }) { Tag = r, ToolTipText = r.Error ?? r.Doctor ?? "" });
         }

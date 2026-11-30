@@ -126,7 +126,12 @@ internal static class NativeHost
 
     public static bool IsRegistered()
     {
-        using var k = Registry.CurrentUser.OpenSubKey(@"Software\Google\Chrome\NativeMessagingHosts\" + HostName);
-        return k?.GetValue("") is string p && File.Exists(p);
+        /* Connected if either browser is (Register writes both). */
+        foreach (var browser in new[] { @"Software\Google\Chrome", @"Software\Microsoft\Edge" })
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(browser + @"\NativeMessagingHosts\" + HostName);
+            if (k?.GetValue("") is string p && File.Exists(p)) return true;
+        }
+        return false;
     }
 }

@@ -213,9 +213,10 @@ internal sealed class MainForm : Form
         dismiss.Dock = DockStyle.Right;
         useBanner.Click += (_, _) => { var u = _bannerUrl; HideBanner(); if (u != null) AddDownload(u); };
         dismiss.Click += (_, _) => HideBanner();
+        /* Docked right in reverse: Dismiss is added first so the primary Download sits rightmost. */
         _banner.Controls.Add(_bannerText);
-        _banner.Controls.Add(useBanner);
         _banner.Controls.Add(dismiss);
+        _banner.Controls.Add(useBanner);
 
         _transfers.Controls.Add(_empty);
         _transfersHost.Controls.Add(_transfers);
@@ -263,7 +264,11 @@ internal sealed class MainForm : Form
     /// <summary>A URL from the browser extension or the command line: start right away.</summary>
     public void QueueUrl(string url, string? referrer, string? cookie, string? userAgent, string? fileName = null)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            if (IsHandleCreated) BeginInvoke(new Action(() => MessageBox.Show(this, "That link could not be downloaded: only http and https addresses work.", "VeraXfer")));
+            return;
+        }
         void Add() => _manager.AddDownload(new DownloadRequest
         {
             Url = uri,
@@ -280,7 +285,12 @@ internal sealed class MainForm : Form
 
     private void UploadFiles(IEnumerable<string> files)
     {
-        var list = files.Where(File.Exists).ToList();
+        var all = files.ToList();
+        var list = all.Where(File.Exists).ToList();
+        /* Folders are not uploaded (yet): say so instead of doing nothing. */
+        if (list.Count < all.Count)
+            MessageBox.Show(this, list.Count == 0 ? "Folders cannot be uploaded yet. Drop files instead." : "Folders were skipped; only the files are uploaded.",
+                "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Information);
         if (list.Count == 0) return;
         if (_manager.Settings.Destinations.Count == 0)
         {
@@ -331,6 +341,7 @@ internal sealed class MainForm : Form
             dlg.ShowDialog(this);
         };
         row.InspectRequested += (_, _) => OpenInspector(job);
+        row.Removed += (_, _) => BeginInvoke(new Action(UpdateEmpty));
         _transfers.Controls.Add(row);
         _transfers.Controls.SetChildIndex(row, 0); /* newest first */
         UpdateEmpty();
@@ -382,22 +393,28 @@ internal sealed class MainForm : Form
         if (!_manager.Settings.WatchClipboard) return;
         try
         {
-            if (!Clipboard.ContainsText()) return;
-            var text = Clipboard.GetText().Trim();
+            if (Ui.TryClipboardText() is not { } raw) return;
+            var text = raw.Trim();
             if (text == _lastClipboard || text.Length > 2048) return;
             _lastClipboard = text;
             if (!Uri.TryCreate(text, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https")) return;
             // Only links that look like files, so copying ordinary page links stays quiet.
             if (!Path.HasExtension(u.AbsolutePath) || u.AbsolutePath.EndsWith(".html", StringComparison.OrdinalIgnoreCase)
                 || u.AbsolutePath.EndsWith(".htm", StringComparison.OrdinalIgnoreCase) || u.AbsolutePath.EndsWith(".php", StringComparison.OrdinalIgnoreCase)) return;
+            /* Already in the list: no second offer. */
+            if (_manager.Jobs.Any(j => j.Request?.Url == u)) return;
             _bannerUrl = text;
-            _bannerText.Text = $"Download {Path.GetFileName(u.AbsolutePath)} from {u.Host}?";
+            _bannerText.Text = $"Download {Uri.UnescapeDataString(Path.GetFileName(u.AbsolutePath))} from {u.Host}?";
             _banner.Visible = true;
+            _bannerShownAt = DateTime.UtcNow;
         }
         catch (System.Runtime.InteropServices.ExternalException) { }
     }
 
     private void HideBanner() { _banner.Visible = false; _bannerUrl = null; }
+
+    /// <summary>The offer goes away by itself after a minute.</summary>
+    private DateTime _bannerShownAt;
 
     // ---- browser handoff pipe ----------------------------------------------------------
 
@@ -515,6 +532,7 @@ internal sealed class MainForm : Form
         // Nothing is painted while minimised; idle transfers are not refreshed.
         if (WindowState == FormWindowState.Minimized) { if (++_tick % 10 == 0) UpdateTaskbar(); return; }
         _tick++;
+        if (_banner.Visible && DateTime.UtcNow - _bannerShownAt > TimeSpan.FromMinutes(1)) HideBanner();
         var jobs = _manager.Jobs;
         var anyActive = jobs.Any(j => j.State is JobState.Running or JobState.Delivering);
 

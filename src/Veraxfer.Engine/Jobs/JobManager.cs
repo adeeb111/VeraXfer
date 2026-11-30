@@ -378,6 +378,8 @@ public sealed class JobManager : IDisposable
         Settings.MeteredAllowed = new HashSet<string>(Links.AllowedMetered, StringComparer.OrdinalIgnoreCase);
         Settings.SpeedLimitMbps = Limiter.LimitMbps;
         Settings.Save();
+        /* A higher "transfers at once" starts waiting jobs straight away. */
+        Pump();
     }
 
     public void Dispose()
