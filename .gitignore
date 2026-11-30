@@ -6,3 +6,5 @@ tests/smoke/srv/
 tests/smoke/big.bin.sha256
 out/
 pkg/
+__pycache__/
+*.pyc

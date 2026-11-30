@@ -122,6 +122,12 @@ def cmd_merge_sbom(a: argparse.Namespace) -> int:
     out["metadata"] = meta
     if not out["components"]:
         raise CheckError("merged SBOM has no components")
+    for pattern in a.require_component or []:
+        hits = [c for c in out["components"] if re.search(pattern, f"{c.get('name', '')} {c.get('purl', '')}", re.I)]
+        if not hits:
+            raise CheckError(f"no component matches '{pattern}': the scan cannot see something that ships")
+        names = sorted({str(c.get("name", "")) + " " + str(c.get("version", "?")) for c in hits})
+        print(f"covered: {pattern} -> {', '.join(names[:6])}")
     save_json(a.output, out)
     print(f"merged {len(a.inputs)} SBOMs: {len(out['components'])} components -> {a.output}")
     return 0
@@ -201,6 +207,22 @@ def cmd_db_check(a: argparse.Namespace) -> int:
         raise CheckError(f"vulnerability database is {age} old (limit {a.max_age_hours} h)")
     if a.output:
         save_json(a.output, {"built": when.isoformat(), "checked": now().isoformat(), "age_hours": round(age.total_seconds() / 3600, 1)})
+    return 0
+
+
+# ---------------------------------------------------------------- enrichment feeds health
+
+def cmd_feeds_check(a: argparse.Namespace) -> int:
+    """EPSS and CISA KEV must answer in the expected shape, even on a run with no CVEs to enrich."""
+    cat = fetch_json(KEV_URL)
+    if not isinstance(cat, dict) or not cat.get("vulnerabilities"):
+        raise CheckError("CISA KEV catalog is empty or has an unexpected shape")
+    if not any(v.get("cveID") == "CVE-2021-44228" for v in cat["vulnerabilities"]):
+        raise CheckError("CISA KEV catalog does not list CVE-2021-44228: treating the feed as broken")
+    page = fetch_json(EPSS_URL + "CVE-2021-44228")
+    if not isinstance(page, dict) or page.get("status") != "OK" or not page.get("data"):
+        raise CheckError("EPSS did not answer for a known CVE")
+    print(f"feeds ok: KEV catalog {cat.get('catalogVersion')} ({len(cat['vulnerabilities'])} entries), EPSS model date {page['data'][0].get('date')}")
     return 0
 
 
@@ -523,7 +545,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("inputs", nargs="+")
     s.add_argument("-o", "--output", required=True)
     s.add_argument("--release")
+    s.add_argument("--require-component", action="append", help="regex that must match a component (proves coverage)")
     s.set_defaults(fn=cmd_merge_sbom)
+
+    s = sub.add_parser("feeds-check")
+    s.set_defaults(fn=cmd_feeds_check)
 
     s = sub.add_parser("nuget")
     s.add_argument("input")

@@ -69,7 +69,7 @@ public class PathSecurityTests : IDisposable
             Assert.True(safe.All(c => c >= 32 && c != 127), $"control character kept for input #{i}");
             Assert.NotEqual("..", safe);
             var full = SegmentedDownloader.PathInside(_root, input);
-            Assert.StartsWith(root, full);
+            Assert.StartsWith(root, full, StringComparison.Ordinal);
         }
     }
 
@@ -83,7 +83,7 @@ public class PathSecurityTests : IDisposable
             try
             {
                 var path = RemotePath.Combine("/upload", name);
-                Assert.StartsWith("/upload/", path);
+                Assert.StartsWith("/upload/", path, StringComparison.Ordinal);
                 var segment = path["/upload/".Length..];
                 Assert.DoesNotContain('/', segment);
                 Assert.NotEqual("..", segment);
@@ -110,7 +110,13 @@ public class PathSecurityTests : IDisposable
         var fuzz = new Fuzz(42);
         for (var i = 0; i < 150; i++)
         {
-            var value = new string(fuzz.Text(24).Where(c => c != '\0').ToArray());
+            var value = fuzz.Text(24);
+            if (value.Any(char.IsControl))
+            {
+                // control characters are refused outright (never quoted and sent): that is the safe outcome
+                Assert.Throws<ArgumentException>(() => RemotePath.ShellQuote(value));
+                continue;
+            }
             var psi = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, UseShellExecute = false };
             psi.ArgumentList.Add("-c");
             psi.ArgumentList.Add("printf %s " + RemotePath.ShellQuote(value));
@@ -250,7 +256,7 @@ public class InputBoundsTests
 [Trait("Category", "Security")]
 public class CredentialLeakTests
 {
-    private const string Password = "S3cret-Canary-7f3a9";
+    private const string Password = "S3cret-Canary-7f3a9"; // gitleaks:allow (a test canary, not a credential)
 
     [Fact]
     public void Saved_settings_never_hold_a_password()
@@ -416,8 +422,8 @@ public sealed class DownloadSecurityTests : IDisposable
                         from = long.Parse(spec[0]);
                         if (spec[1].Length > 0) to = long.Parse(spec[1]);
                         res.StatusCode = 206;
-                        // "badrange": the server answers a different range than the one asked for
-                        var claimedFrom = _mode == "badrange" && from > 0 ? from + 4096 : from;
+                        // "badrange": every data request (not the 1-byte probe) is answered with a different range
+                        var claimedFrom = _mode == "badrange" && to > from ? from + 4096 : from;
                         res.Headers["Content-Range"] = $"bytes {claimedFrom}-{to}/{_file.Length}";
                     }
                     res.ContentLength64 = to - from + 1;
@@ -461,8 +467,10 @@ public sealed class DownloadSecurityTests : IDisposable
     {
         _mode = "badrange";
         var d = New("badrange.bin");
-        await d.RunAsync(CancellationToken.None);
-        Assert.NotEqual(DownloadState.Completed, d.State);
+        var run = d.RunAsync(CancellationToken.None);
+        // it must give up on its own (bounded retries), not loop forever
+        Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(90))));
+        Assert.Equal(DownloadState.Failed, d.State);
         Assert.False(File.Exists(Path.Combine(_out, "badrange.bin")));
     }
 

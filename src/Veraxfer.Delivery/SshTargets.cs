@@ -29,7 +29,7 @@ internal sealed class SshSession : IDisposable
             var jumpInfo = Connection(p.JumpHost!, p.JumpPort, jumpUser, p, secrets, p.JumpSecretKey,
                 $"Password for {jumpUser}@{p.JumpHost} (jump host for {p.Name})", timeout);
             _jump = new SshClient(jumpInfo);
-            AttachHostKeyCheck(_jump, p.JumpHost!, p.JumpPort, hostKeys, _ => { });
+            AttachHostKeyCheck(_jump, p.JumpHost!, p.JumpPort, hostKeys, _ => { }, Refused);
             Authenticate(_jump, secrets, p.JumpSecretKey);
             // Loopback only, random port, closed with the session: never reachable from the network.
             _tunnel = new ForwardedPortLocal("127.0.0.1", 0, p.Host, (uint)p.Port);
@@ -44,10 +44,10 @@ internal sealed class SshSession : IDisposable
         Sftp = new SftpClient(Info) { OperationTimeout = TimeSpan.FromMinutes(2) };
         // The host key is checked against the real destination name, even through a tunnel.
         _hostKeys = hostKeys;
-        AttachHostKeyCheck(Shell, p.Host, p.Port, hostKeys, fp => Fingerprint = fp);
-        AttachHostKeyCheck(Sftp, p.Host, p.Port, hostKeys, _ => { });
+        AttachHostKeyCheck(Shell, p.Host, p.Port, hostKeys, fp => Fingerprint = fp, Refused);
+        AttachHostKeyCheck(Sftp, p.Host, p.Port, hostKeys, _ => { }, Refused);
         Authenticate(Shell, secrets, p.SecretKey);
-        Sftp.Connect();
+        Authenticate(Sftp, secrets, p.SecretKey);
         _profile = p;
     }
 
@@ -58,16 +58,21 @@ internal sealed class SshSession : IDisposable
     /// <summary>A further client on the same server (SCP) gets the same strict host-key check.</summary>
     public T Open<T>(T client) where T : BaseClient
     {
-        AttachHostKeyCheck(client, _profile.Host, _profile.Port, _hostKeys, _ => { });
-        client.Connect();
+        AttachHostKeyCheck(client, _profile.Host, _profile.Port, _hostKeys, _ => { }, Refused);
+        try { client.Connect(); }
+        catch (SshConnectionException) when (_refusedHost != null) { throw new HostKeyRejectedException(_refusedHost); }
         return client;
     }
 
-    private static void Authenticate(BaseClient client, ISecretStore secrets, string key)
+    private void Authenticate(BaseClient client, ISecretStore secrets, string key)
     {
         try { client.Connect(); }
         catch (SshAuthenticationException) { secrets.Reject(key); throw; }
+        // VeraXfer itself refused the server's key: say so plainly, whatever wording the SSH library uses
+        catch (SshConnectionException) when (_refusedHost != null) { throw new HostKeyRejectedException(_refusedHost); }
     }
+
+    private string? _refusedHost;
 
     /// <summary>
     /// Sign-in per method. Agent: the key never enters VeraXfer. Key file: the passphrase is asked for only if the
@@ -123,13 +128,16 @@ internal sealed class SshSession : IDisposable
             (last != null ? $" ({last.Message})" : ""));
     }
 
-    private static void AttachHostKeyCheck(BaseClient client, string host, int port, HostKeyStore store, Action<string> seen)
+    private void Refused(string hostPort) => _refusedHost = hostPort;
+
+    private static void AttachHostKeyCheck(BaseClient client, string host, int port, HostKeyStore store, Action<string> seen, Action<string> refused)
     {
         client.HostKeyReceived += (_, e) =>
         {
             var fp = "SHA256:" + e.FingerPrintSHA256;
             seen(fp);
             e.CanTrust = store.Check(host, port, fp);
+            if (!e.CanTrust) refused($"{host}:{port}");
         };
     }
 

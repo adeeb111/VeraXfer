@@ -135,6 +135,12 @@ class VulnMgmtTests(unittest.TestCase):
         self.assertEqual(0, vulnmgmt.main(["dotnet-vulns", clean]))
         self.assertEqual(2, vulnmgmt.main(["dotnet-vulns", write(self.d, "junk.json", {"x": 1})]))
 
+    def test_required_component_proves_coverage(self):
+        a = write(self.d, "c.cdx.json", {"bomFormat": "CycloneDX", "components": [{"name": "SSH.NET", "version": "2026.0.0", "purl": "pkg:nuget/SSH.NET@2026.0.0"}]})
+        out = str(Path(self.d) / "r.cdx.json")
+        self.assertEqual(0, vulnmgmt.main(["merge-sbom", a, "-o", out, "--require-component", "ssh.net"]))
+        self.assertEqual(2, vulnmgmt.main(["merge-sbom", a, "-o", out, "--require-component", "Microsoft.NETCore.App|coreclr"]))
+
     def test_merge_sbom_and_report(self):
         a = write(self.d, "a.cdx.json", {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"name": "SSH.NET", "version": "2026.0.0", "purl": "pkg:nuget/SSH.NET@2026.0.0"}]})
         b = write(self.d, "b.cdx.json", {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [
