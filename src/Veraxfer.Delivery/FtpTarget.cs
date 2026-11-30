@@ -33,7 +33,12 @@ public sealed class FtpTarget : IDeliveryTarget
     {
         if (_client == null)
         {
-            var client = new AsyncFtpClient(Profile.Host, Profile.Username, _secrets.Get(Profile.SecretKey) ?? "", Profile.Port);
+            // Plain FTP sends the password and the file in clear text: refused until the person confirmed it for this server.
+            if (!Encrypted && !Profile.PlainFtpAccepted)
+                throw new InvalidOperationException($"{Profile.Name} uses plain FTP, which is unencrypted. Edit the server and confirm, or switch it to FTPS or SFTP.");
+            var password = _secrets.Obtain(Profile.SecretKey, $"Password for {Profile.Username}@{Profile.Host} ({Profile.Name})")
+                           ?? throw new UnauthorizedAccessException($"No password for {Profile.Name}. VeraXfer asks for it only when someone is there to type it.");
+            var client = new AsyncFtpClient(Profile.Host, Profile.Username, password, Profile.Port);
             client.Config.ConnectTimeout = 20000;
             client.Config.EncryptionMode = Encrypted ? FtpEncryptionMode.Explicit : FtpEncryptionMode.None;
             if (Encrypted)
@@ -56,6 +61,7 @@ public sealed class FtpTarget : IDeliveryTarget
             }
             catch (FtpAuthenticationException)
             {
+                _secrets.Reject(Profile.SecretKey);
                 throw new UnauthorizedAccessException($"Login to {Profile.Name} was refused. Check the user name and password.");
             }
             _client = client;

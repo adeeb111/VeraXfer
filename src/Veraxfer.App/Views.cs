@@ -47,6 +47,15 @@ internal static class Ui
         return lv;
     }
 
+    /// <summary>A rounded card holding one control that fills it (lists, trees).</summary>
+    public static CardPanel Card(Control inner)
+    {
+        var card = new CardPanel { Dock = DockStyle.Fill, Padding = new Padding(16, 12, 18, 18) };
+        inner.Dock = DockStyle.Fill;
+        card.Controls.Add(inner);
+        return card;
+    }
+
     public static FlowLayoutPanel Row() => new() { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = new Padding(0, 4, 0, 4) };
 }
 
@@ -126,23 +135,23 @@ internal sealed class NetworkView : Panel
         if (links.Count == 0) _links.Controls.Add(Ui.Note("No network links with a gateway were found."));
         foreach (var link in links)
         {
-            var row = new Panel { Width = RowWidth, Height = 44, BackColor = Theme.Surface, Margin = new Padding(0, 0, 0, 6) };
-            var name = new Label { Text = link.Name, Font = Theme.Title, Location = new Point(12, 4), AutoSize = true };
+            var row = new CardPanel { Width = RowWidth, Height = 70, Margin = new Padding(0, 0, 0, 4) };
+            var name = new Label { Text = link.Name, Font = Theme.Title, Location = new Point(24, 12), AutoSize = true, BackColor = Theme.Surface };
             var info = new Label
             {
                 Text = $"{link.Kind} · {link.LocalV4?.ToString() ?? link.LocalV6?.ToString()}{(link.LooksMetered ? " · metered" : "")}",
-                Font = Theme.Small, ForeColor = Theme.Muted, Location = new Point(12, 24), AutoSize = true,
+                Font = Theme.Small, ForeColor = Theme.Muted, Location = new Point(24, 34), AutoSize = true, BackColor = Theme.Surface,
             };
             row.Controls.Add(name);
             row.Controls.Add(info);
             if (link.LooksMetered)
             {
-                var allow = new CheckBox { Text = "Allow", Checked = _manager.Links.IsAllowed(link), Location = new Point(RowWidth - 360, 12), AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+                var allow = new CheckBox { Text = "Allow", Checked = _manager.Links.IsAllowed(link), Location = new Point(RowWidth - 380, 22), AutoSize = true, BackColor = Theme.Surface, Anchor = AnchorStyles.Top | AnchorStyles.Right };
                 var id = link.Id;
                 allow.CheckedChanged += (_, _) => { _manager.Links.AllowMetered(id, allow.Checked); _manager.SaveSettings(); };
                 row.Controls.Add(allow);
             }
-            var lane = new SparklineControl { Location = new Point(RowWidth - 282, 8), Size = new Size(272, 28), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var lane = new SparklineControl { Location = new Point(RowWidth - 300, 17), Size = new Size(270, 30), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             _lanes[link.Id] = lane;
             row.Controls.Add(lane);
             _links.Controls.Add(row);
@@ -170,7 +179,7 @@ internal sealed class NetworkView : Panel
 internal sealed class DestinationsView : Panel
 {
     private readonly JobManager _manager;
-    private readonly ListView _list = Ui.List(("Name", 160), ("Protocol", 80), ("Server", 220), ("Folder", 200), ("Jump host", 140), ("Minimum check", 110));
+    private readonly ListView _list = Ui.List(("Name", 160), ("Protocol", 80), ("Server", 220), ("Folder", 180), ("Sign-in", 150), ("Jump host", 120), ("Minimum check", 110));
     private readonly Label _status = Ui.Note("");
 
     public DestinationsView(JobManager manager)
@@ -182,6 +191,17 @@ internal sealed class DestinationsView : Panel
         var edit = Ui.Button("Edit");
         var remove = Ui.Button("Remove");
         var test = Ui.Button("Dry run", width: 100);
+        var forget = Ui.Button("Forget password", width: 140);
+        forget.Click += (_, _) =>
+        {
+            if (Selected() is not { } p || _manager.Secrets is not SecretBroker broker) return;
+            broker.Forget(p.SecretKey);
+            broker.Forget(p.JumpSecretKey);
+            p.RememberSecret = false;
+            _manager.SaveSettings();
+            _status.Text = $"Forgot the password for {p.Name}. VeraXfer will ask next time.";
+            Reload();
+        };
         add.Click += (_, _) => Edit(null);
         edit.Click += (_, _) => { if (Selected() is { } p) Edit(p); };
         _list.DoubleClick += (_, _) => { if (Selected() is { } p) Edit(p); };
@@ -195,14 +215,13 @@ internal sealed class DestinationsView : Panel
             Reload();
         };
         test.Click += async (_, _) => await DryRun();
-        buttons.Controls.AddRange(new Control[] { add, edit, remove, test });
+        buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget });
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
-        top.Controls.Add(Ui.Note("Servers VeraXfer can deliver to and browse. Passwords are encrypted for your Windows account. Host keys are checked strictly: a changed key stops the connection."));
+        top.Controls.Add(Ui.Note("Servers VeraXfer can deliver to and browse. Passwords are asked for when needed and kept only for the session, unless you tick Remember (then encrypted for your Windows account). Host keys are checked strictly: a changed key stops the connection."));
         top.Controls.Add(buttons);
         top.Controls.Add(_status);
-        _list.Dock = DockStyle.Fill;
-        Controls.Add(_list);
+        Controls.Add(Ui.Card(_list));
         Controls.Add(top);
         Reload();
     }
@@ -217,7 +236,14 @@ internal sealed class DestinationsView : Panel
         {
             var item = new ListViewItem(new[]
             {
-                p.Name, p.Protocol.ToString().ToUpperInvariant(), $"{p.Username}@{p.Host}:{p.Port}", p.RemoteFolder,
+                p.Name, p.Protocol.ToString().ToUpperInvariant() + (p.Protocol == DeliveryProtocol.Ftp ? " (unencrypted)" : ""),
+                $"{p.Username}@{p.Host}:{p.Port}", p.RemoteFolder,
+                p.Auth switch
+                {
+                    AuthMethod.Agent => "SSH agent",
+                    AuthMethod.PrivateKey => p.RememberSecret ? "Key, passphrase saved" : "Key file",
+                    _ => p.RememberSecret ? "Password saved" : "Asks each time",
+                },
                 string.IsNullOrEmpty(p.JumpHost) ? "" : p.JumpHost!, p.MinimumCheck.ToString(),
             }) { Tag = p };
             _list.Items.Add(item);
@@ -278,12 +304,12 @@ internal sealed class ExplorerView : Panel
         up.Click += (_, _) => { var parent = Directory.GetParent(_localPath.Text); if (parent != null) LoadLocal(parent.FullName); };
         _localPath.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) LoadLocal(_localPath.Text); };
         localTop.Controls.AddRange(new Control[] { new Label { Text = "This PC", Font = Theme.Title, AutoSize = true, Padding = new Padding(0, 6, 8, 0) }, _localPath, up });
-        _local.Dock = DockStyle.Fill;
+        var localCard = Ui.Card(_local);
         _local.DoubleClick += (_, _) =>
         {
             if (_local.SelectedItems.Count == 1 && _local.SelectedItems[0].Tag is DirectoryInfo dir) LoadLocal(dir.FullName);
         };
-        split.Panel1.Controls.Add(_local);
+        split.Panel1.Controls.Add(localCard);
         split.Panel1.Controls.Add(localTop);
 
         // Right: a saved server
@@ -294,12 +320,12 @@ internal sealed class ExplorerView : Panel
         rup.Click += async (_, _) => await LoadRemoteAsync(RemotePath.Folder(_remotePath.Text));
         _remotePath.KeyDown += async (_, e) => { if (e.KeyCode == Keys.Enter) await LoadRemoteAsync(_remotePath.Text); };
         remoteTop.Controls.AddRange(new Control[] { _server, connect, _remotePath, rup });
-        _remote.Dock = DockStyle.Fill;
+        var remoteCard = Ui.Card(_remote);
         _remote.DoubleClick += async (_, _) =>
         {
             if (_remote.SelectedItems.Count == 1 && _remote.SelectedItems[0].Tag is RemoteEntry { IsDirectory: true } e) await LoadRemoteAsync(e.FullPath);
         };
-        split.Panel2.Controls.Add(_remote);
+        split.Panel2.Controls.Add(remoteCard);
         split.Panel2.Controls.Add(remoteTop);
 
         var actions = Ui.Row();
@@ -427,11 +453,10 @@ internal sealed class HistoryView : Panel
         copy.Click += (_, _) => { if (Selected()?.Sha256 is { } s) Clipboard.SetText(s); };
         open.Click += (_, _) =>
         {
-            if (Selected()?.LocalPath is { } p && File.Exists(p)) System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{p}\"");
+            if (Selected()?.LocalPath is { } p && File.Exists(p)) Shell.Reveal(p);
         };
         buttons.Controls.AddRange(new Control[] { receipt, copy, open });
-        _list.Dock = DockStyle.Fill;
-        Controls.Add(_list);
+        Controls.Add(Ui.Card(_list));
         Controls.Add(buttons);
         _manager.History.Changed += (_, _) => { if (IsHandleCreated) BeginInvoke(new Action(Reload)); };
         Reload();

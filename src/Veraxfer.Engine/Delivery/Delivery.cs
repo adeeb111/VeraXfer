@@ -5,7 +5,8 @@ using Veraxfer.Engine.Verify;
 namespace Veraxfer.Engine.Delivery;
 
 public enum DeliveryProtocol { Sftp, Scp, Ftp, Ftps }
-public enum AuthMethod { Password, PrivateKey }
+/// <summary>Agent: keys stay in the Windows OpenSSH agent (or Pageant); VeraXfer never reads them.</summary>
+public enum AuthMethod { Password, PrivateKey, Agent }
 public enum DeliveryStep { Waiting, Preflight, SkipIfPresent, Stage, VerifyRemote, Backup, Publish, Done, Failed }
 public enum RemoteHashMethod { None, SshExecSha256, FtpHashCommand, ReadBackCompare }
 public enum RemoteCheckLevel { NotChecked = 0, SizeOnly = 1, Verified = 2 }
@@ -27,6 +28,12 @@ public sealed class DestinationProfile
     public string? LinkId { get; set; }
     public RemoteCheckLevel MinimumCheck { get; set; } = RemoteCheckLevel.Verified;
     public bool KeepBackup { get; set; } = true;
+    /// <summary>Off by default: the password is asked for once per session and kept only in memory.</summary>
+    public bool RememberSecret { get; set; }
+    /// <summary>Plain FTP sends the password and the file unencrypted; it is refused until the user confirms once.</summary>
+    public bool PlainFtpAccepted { get; set; }
+    /// <summary>Run one fixed command (sha256sum on the quoted path) to verify on the server. Off = read the file back.</summary>
+    public bool AllowRemoteHashCommand { get; set; } = true;
 
     public string SecretKey => $"dest:{Name}";
     public string JumpSecretKey => $"jump:{Name}";
@@ -47,6 +54,65 @@ public interface ISecretStore
 {
     string? Get(string key);
     void Set(string key, string? value);
+    /// <summary>Get the secret, asking the person if it is not known. Null when nobody can answer.</summary>
+    string? Obtain(string key, string prompt) => Get(key);
+    /// <summary>The server refused this secret: forget the in-memory copy so the next attempt asks again.</summary>
+    void Reject(string key) { }
+}
+
+/// <summary>
+/// Where secrets come from, in order: this session's memory, the encrypted store (only for servers the person
+/// chose to remember), then the person. Nothing is written to disk unless Remember was chosen.
+/// </summary>
+public sealed class SecretBroker : ISecretStore
+{
+    private readonly ISecretStore _saved;
+    private readonly Dictionary<string, string> _session = new();
+    private readonly object _lock = new();
+
+    /// <summary>Asks the person (key, prompt). Unset when nobody is present: then nothing is asked.</summary>
+    public Func<string, string, string?>? Ask { get; set; }
+
+    public SecretBroker(ISecretStore saved) { _saved = saved; }
+
+    public string? Get(string key)
+    {
+        lock (_lock) if (_session.TryGetValue(key, out var v)) return v;
+        return _saved.Get(key);
+    }
+
+    /// <summary>Saved stays saved; Set without remember keeps it for this session only.</summary>
+    public void Set(string key, string? value) => Keep(key, value, remember: true);
+
+    public void Keep(string key, string? value, bool remember)
+    {
+        lock (_lock) { if (value == null) _session.Remove(key); else _session[key] = value; }
+        _saved.Set(key, remember ? value : null);
+    }
+
+    public bool IsSaved(string key) => _saved.Get(key) != null;
+
+    /// <summary>Removes the secret everywhere: memory and the encrypted store.</summary>
+    public void Forget(string key)
+    {
+        lock (_lock) _session.Remove(key);
+        _saved.Set(key, null);
+    }
+
+    public string? Obtain(string key, string prompt)
+    {
+        var known = Get(key);
+        if (!string.IsNullOrEmpty(known)) return known;
+        var answer = Ask?.Invoke(key, prompt);
+        if (string.IsNullOrEmpty(answer)) return null;
+        lock (_lock) _session[key] = answer;
+        return answer;
+    }
+
+    public void Reject(string key)
+    {
+        lock (_lock) _session.Remove(key);
+    }
 }
 
 public sealed class MemorySecretStore : ISecretStore

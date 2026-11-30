@@ -79,6 +79,8 @@ internal sealed class SegmentMapControl : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.Clear(BackColor);
         var cellWidth = Width / (float)CellCount;
         using var empty = new SolidBrush(Theme.CellEmpty);
         for (var c = 0; c < CellCount; c++)
@@ -86,11 +88,13 @@ internal sealed class SegmentMapControl : Control
             var x = c * cellWidth;
             var rect = new RectangleF(x, 0, cellWidth - 1, Height);
             if (!rect.IntersectsWith(e.ClipRectangle)) continue;
-            g.FillRectangle(empty, rect);
+            var radius = Math.Min(3f, (cellWidth - 1) / 2f);
+            using (var cell = Theme.Rounded(rect, radius)) g.FillPath(empty, cell);
             if (_fill[c] > 0)
             {
                 using var b = new SolidBrush(Theme.LinkShade(Math.Max(0, _link[c])));
-                g.FillRectangle(b, x, 0, (cellWidth - 1) * _fill[c], Height);
+                using var done = Theme.Rounded(new RectangleF(x, 0, Math.Max(radius * 2, (cellWidth - 1) * _fill[c]), Height), radius);
+                g.FillPath(b, done);
             }
             if (_live[c])
             {

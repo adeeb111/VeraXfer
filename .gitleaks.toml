@@ -1,0 +1,12 @@
+# Secret scan for VeraXfer: gitleaks' full default rule set, plus the few known non-secrets below.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Known public values, not secrets"
+paths = [
+  # The extension manifest's "key" is the PUBLIC key that pins the extension ID (Chrome documents it as public).
+  '''browser-extension/manifest\.json''',
+  # Throwaway passwords of the CI-only test containers (never a real server).
+  '''\.github/workflows/ci\.yml''',
+]

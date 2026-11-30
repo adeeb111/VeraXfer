@@ -121,3 +121,20 @@ internal sealed class ClipboardWatcher : NativeWindow, IDisposable
         DestroyHandle();
     }
 }
+
+
+/// <summary>Opening things in Windows without a shell: fixed program, typed arguments, no string building.</summary>
+internal static class Shell
+{
+    /// <summary>Shows a file selected in Explorer. Only an existing, fully qualified local path is passed.</summary>
+    public static void Reveal(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (!File.Exists(full)) return;
+        var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        var psi = new System.Diagnostics.ProcessStartInfo(explorer) { UseShellExecute = false };
+        psi.ArgumentList.Add("/select,");
+        psi.ArgumentList.Add(full);
+        System.Diagnostics.Process.Start(psi)?.Dispose();
+    }
+}

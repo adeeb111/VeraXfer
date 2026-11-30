@@ -25,10 +25,13 @@ internal sealed class SshSession : IDisposable
 
         if (!string.IsNullOrWhiteSpace(p.JumpHost))
         {
-            var jumpInfo = Connection(p.JumpHost!, p.JumpPort, p.JumpUser ?? p.Username, p, secrets.Get(p.JumpSecretKey) ?? secrets.Get(p.SecretKey), timeout);
+            var jumpUser = p.JumpUser ?? p.Username;
+            var jumpInfo = Connection(p.JumpHost!, p.JumpPort, jumpUser, p, secrets, p.JumpSecretKey,
+                $"Password for {jumpUser}@{p.JumpHost} (jump host for {p.Name})", timeout);
             _jump = new SshClient(jumpInfo);
             AttachHostKeyCheck(_jump, p.JumpHost!, p.JumpPort, hostKeys, _ => { });
-            _jump.Connect();
+            Authenticate(_jump, secrets, p.JumpSecretKey);
+            // Loopback only, random port, closed with the session: never reachable from the network.
             _tunnel = new ForwardedPortLocal("127.0.0.1", 0, p.Host, (uint)p.Port);
             _jump.AddForwardedPort(_tunnel);
             _tunnel.Start();
@@ -36,22 +39,86 @@ internal sealed class SshSession : IDisposable
             port = (int)_tunnel.BoundPort;
         }
 
-        var info = Connection(host, port, p.Username, p, secrets.Get(p.SecretKey), timeout);
-        Shell = new SshClient(info);
-        Sftp = new SftpClient(info) { OperationTimeout = TimeSpan.FromMinutes(2) };
+        Info = Connection(host, port, p.Username, p, secrets, p.SecretKey, $"Password for {p.Username}@{p.Host} ({p.Name})", timeout);
+        Shell = new SshClient(Info);
+        Sftp = new SftpClient(Info) { OperationTimeout = TimeSpan.FromMinutes(2) };
         // The host key is checked against the real destination name, even through a tunnel.
+        _hostKeys = hostKeys;
         AttachHostKeyCheck(Shell, p.Host, p.Port, hostKeys, fp => Fingerprint = fp);
         AttachHostKeyCheck(Sftp, p.Host, p.Port, hostKeys, _ => { });
-        Shell.Connect();
+        Authenticate(Shell, secrets, p.SecretKey);
         Sftp.Connect();
+        _profile = p;
     }
 
-    private static ConnectionInfo Connection(string host, int port, string user, DestinationProfile p, string? secret, TimeSpan timeout)
+    private readonly HostKeyStore _hostKeys;
+    private readonly DestinationProfile _profile;
+    public ConnectionInfo Info { get; }
+
+    /// <summary>A further client on the same server (SCP) gets the same strict host-key check.</summary>
+    public T Open<T>(T client) where T : BaseClient
     {
-        AuthenticationMethod auth = p.Auth == AuthMethod.PrivateKey && !string.IsNullOrEmpty(p.KeyPath)
-            ? new PrivateKeyAuthenticationMethod(user, string.IsNullOrEmpty(secret) ? new PrivateKeyFile(p.KeyPath) : new PrivateKeyFile(p.KeyPath, secret))
-            : new PasswordAuthenticationMethod(user, secret ?? "");
+        AttachHostKeyCheck(client, _profile.Host, _profile.Port, _hostKeys, _ => { });
+        client.Connect();
+        return client;
+    }
+
+    private static void Authenticate(BaseClient client, ISecretStore secrets, string key)
+    {
+        try { client.Connect(); }
+        catch (SshAuthenticationException) { secrets.Reject(key); throw; }
+    }
+
+    /// <summary>
+    /// Sign-in per method. Agent: the key never enters VeraXfer. Key file: the passphrase is asked for only if the
+    /// key is encrypted. Password: asked for when not known. Nothing is asked for a method that does not need it.
+    /// </summary>
+    private static ConnectionInfo Connection(string host, int port, string user, DestinationProfile p, ISecretStore secrets,
+        string key, string prompt, TimeSpan timeout)
+    {
+        AuthenticationMethod auth;
+        switch (p.Auth)
+        {
+            case AuthMethod.Agent:
+                auth = new PrivateKeyAuthenticationMethod(user, AgentKeys());
+                break;
+            case AuthMethod.PrivateKey when !string.IsNullOrEmpty(p.KeyPath):
+                PrivateKeyFile file;
+                try { file = new PrivateKeyFile(p.KeyPath); }
+                catch (SshPassPhraseNullOrEmptyException)
+                {
+                    var pass = secrets.Obtain(key, $"Passphrase for the key {Path.GetFileName(p.KeyPath)} ({p.Name})")
+                               ?? throw new UnauthorizedAccessException($"The key for {p.Name} needs its passphrase, and nobody was there to type it.");
+                    try { file = new PrivateKeyFile(p.KeyPath, pass); }
+                    catch (Exception) { secrets.Reject(key); throw new UnauthorizedAccessException($"Wrong passphrase for the key of {p.Name}."); }
+                }
+                auth = new PrivateKeyAuthenticationMethod(user, file);
+                break;
+            default:
+                var password = secrets.Obtain(key, prompt)
+                               ?? throw new UnauthorizedAccessException($"No password for {p.Name}. VeraXfer asks for it only when someone is there to type it.");
+                auth = new PasswordAuthenticationMethod(user, password);
+                break;
+        }
         return new ConnectionInfo(host, port, user, auth) { Timeout = timeout };
+    }
+
+    /// <summary>Identities from the Windows OpenSSH agent, else from Pageant. Signing happens inside the agent.</summary>
+    private static IPrivateKeySource[] AgentKeys()
+    {
+        Exception? last = null;
+        foreach (var agent in new Func<SshNet.Agent.SshAgent>[] { () => new SshNet.Agent.SshAgent(TimeSpan.FromSeconds(5)), () => new SshNet.Agent.Pageant() })
+        {
+            try
+            {
+                var keys = agent().RequestIdentities();
+                if (keys.Length > 0) return keys.Cast<IPrivateKeySource>().ToArray();
+            }
+            catch (Exception ex) { last = ex; }
+        }
+        throw new UnauthorizedAccessException(
+            "No keys found in the SSH agent. Start the \"OpenSSH Authentication Agent\" service and run ssh-add, or open Pageant with your key." +
+            (last != null ? $" ({last.Message})" : ""));
     }
 
     private static void AttachHostKeyCheck(BaseClient client, string host, int port, HostKeyStore store, Action<string> seen)
@@ -119,7 +186,7 @@ public class SftpTarget : IDeliveryTarget
         }
         catch (SshAuthenticationException)
         {
-            throw new UnauthorizedAccessException($"Login to {Profile.Name} was refused. Check the user name, password or key.");
+            throw new UnauthorizedAccessException($"Login to {Profile.Name} was refused. Check the user name, password or key. You will be asked again next time.");
         }
 
         var folder = Profile.RemoteFolder;
@@ -137,7 +204,8 @@ public class SftpTarget : IDeliveryTarget
             throw new UnauthorizedAccessException($"No write permission in {folder} on {Profile.Name}.");
         }
 
-        _hasSha256sum = Session.Run("command -v sha256sum") != null;
+        // One fixed command, only if this server allows it; otherwise verification reads the file back.
+        _hasSha256sum = Profile.AllowRemoteHashCommand && Session.Run("command -v sha256sum") != null;
         long? free = null;
         var df = Session.Run($"df -Pk -- {RemotePath.ShellQuote(folder)}");
         if (df != null)
@@ -242,9 +310,11 @@ public sealed class ScpTarget : SftpTarget
 
     public override Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct) => Task.Run(() =>
     {
-        using var scp = new ScpClient(Session.Shell.ConnectionInfo);
+        // Its own connection, so it gets the same strict host-key check, and remote paths are POSIX shell-quoted
+        // (SSH.NET's SCP path handling before 2026.0.0 was exploitable: CVE-2026-85756).
+        using var scp = new ScpClient(Session.Info) { RemotePathTransformation = RemotePathTransformation.ShellQuote };
         scp.Uploading += (_, e) => progress?.Report(e.Uploaded);
-        scp.Connect();
+        Session.Open(scp);
         using var fs = File.OpenRead(localPath);
         scp.Upload(fs, remotePath);
     }, ct);
