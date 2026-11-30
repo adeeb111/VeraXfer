@@ -194,3 +194,20 @@ jobs:
           name: VeraXfer-win-x64
           path: VeraXfer-*-win-x64.zip
           retention-days: 30
+
+      - name: Setup exe (per-user install, no admin)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          # Inno Setup is on GitHub's Windows images; if an image ever drops it, install it from Chocolatey.
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; if ($LASTEXITCODE -ne 0) { throw "Inno Setup install failed" } }
+          $version = (dotnet msbuild src/Veraxfer.App/Veraxfer.App.csproj -getProperty:Version).Trim()
+          & $iscc "/DAppVersion=$version" "/DSource=$PWD\pkg\VeraXfer" installer\VeraXfer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Get-ChildItem out/setup | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: VeraXfer-setup
+          path: out/setup/VeraXfer-Setup-*.exe
+          retention-days: 30
