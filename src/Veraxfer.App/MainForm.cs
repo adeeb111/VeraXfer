@@ -387,9 +387,8 @@ internal sealed partial class MainForm : Form
     /// <summary>One live "What's happening" window per transfer; asking again brings it forward.</summary>
     private void OpenInspector(TransferJob job)
     {
-        if (job.Downloader == null) return;
         if (_inspectors.TryGetValue(job.Id, out var open) && !open.IsDisposed) { open.Activate(); return; }
-        var f = new InspectorForm(job);
+        var f = new InspectorForm(job, _manager);
         f.FormClosed += (_, _) => _inspectors.Remove(job.Id);
         _inspectors[job.Id] = f;
         f.Show(this);

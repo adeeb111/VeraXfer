@@ -57,7 +57,7 @@ internal sealed class TransferRow : CardPanel
         var x = Padding.Left;
         var top = Padding.Top;
         var showMap = _job.Kind == JobKind.Download;
-        var inspectW = _job.Downloader != null ? _inspect.PreferredWidthFor() : 0;
+        var inspectW = _inspect.PreferredWidthFor();
         _inspect.Visible = inspectW > 0;
         var right = x + w;
         _menu.SetBounds(right - 34, top, 34, 30);
@@ -163,7 +163,6 @@ internal sealed class TransferRow : CardPanel
         if (_job.Deliveries.Count > 0)
             _deliveries.Text = string.Join("\n", _job.Deliveries.Select(DeliveryLine));
 
-        if ((_job.Downloader != null) != _inspect.Visible) force = true;
         if (_lastDeliveryCount != _job.Deliveries.Count || force)
         {
             _lastDeliveryCount = _job.Deliveries.Count;
