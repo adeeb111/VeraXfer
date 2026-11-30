@@ -207,17 +207,24 @@ public sealed class DeliveryCoordinator
             catch (Exception ex) when (IsPermanent(ex) || run.Attempts >= MaxAttempts || ct.IsCancellationRequested)
             {
                 run.Step = DeliveryStep.Failed;
-                run.Message = ex.Message;
+                run.Message = Describe(ex);
                 changed?.Invoke();
                 return;
             }
             catch (Exception ex)
             {
-                run.Message = $"Retrying ({ex.Message})";
+                run.Message = $"Retrying ({Describe(ex)})";
                 changed?.Invoke();
                 await Task.Delay(TimeSpan.FromSeconds(2 * run.Attempts), ct).ConfigureAwait(false);
             }
         }
+    }
+
+    /// <summary>The message plus its root cause, so "see InnerException" never reaches the user.</summary>
+    public static string Describe(Exception ex)
+    {
+        var root = ex.GetBaseException();
+        return root == ex || ex.Message.Contains(root.Message) ? ex.Message : $"{ex.Message.Replace(" See InnerException for more info.", "")} ({root.Message})";
     }
 
     private static bool IsPermanent(Exception ex) =>
