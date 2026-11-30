@@ -160,7 +160,7 @@ public sealed class SegmentedDownloader
         catch (OperationCanceledException)
         {
             FlushAndCheckpoint();
-            Tell(CanResume
+            Tell(CanResume != false
                 ? $"Paused. {Bytes(BytesDone)} is flushed to disk and the checkpoint saved, so Resume continues exactly where it stopped."
                 : "Paused. This server cannot continue part-way, so Resume downloads the file again from the beginning.");
             SetState(DownloadState.Paused);
