@@ -347,7 +347,7 @@ internal sealed class DestinationsView : Panel
 }
 
 /// <summary>Local and remote browsing; upload and download between them.</summary>
-internal sealed class ExplorerView : Panel
+internal sealed partial class ExplorerView : Panel
 {
     private readonly JobManager _manager;
     private readonly TextBox _localPath = new() { Width = 360 };
@@ -404,8 +404,9 @@ internal sealed class ExplorerView : Panel
         actions.Dock = DockStyle.Bottom;
         var uploadBtn = Ui.Button("Upload →", primary: true);
         var downloadBtn = Ui.Button("← Download");
-        uploadBtn.Click += (_, _) => Upload();
-        downloadBtn.Click += (_, _) => Download();
+        uploadBtn.Click += async (_, _) => await UploadAsync(_local.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<FileSystemInfo>().ToList());
+        downloadBtn.Click += async (_, _) => await DownloadAsync(_remote.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<RemoteEntry>().ToList());
+        SetUpDragAndDrop();
         var compareBtn = Ui.Button("Compare", width: 100, icon: Glyph.List);
         new ToolTip().SetToolTip(compareBtn, "Compare the two open folders: what's missing or different on either side. Nothing is deleted.");
         compareBtn.Click += async (_, _) => await CompareAsync();
@@ -482,23 +483,6 @@ internal sealed class ExplorerView : Panel
         catch (Exception ex) { _status.Text = ex.Message; }
     }
 
-    private void Upload()
-    {
-        if (_server.SelectedItem is not DestinationProfile p) { _status.Text = "Choose a server first."; return; }
-        var files = _local.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<FileInfo>().ToList();
-        if (files.Count == 0) { _status.Text = "Select one or more files on the left."; return; }
-        var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
-        var here = Clone(p, folder);
-        var jobs = files.Select(f => _manager.AddUpload(f.FullName, new[] { here })).ToList();
-        _status.Text = $"{files.Count} upload{(files.Count == 1 ? "" : "s")} added to Transfers";
-        /* The remote list refreshes once the uploads are done. */
-        _ = Task.Run(async () =>
-        {
-            while (jobs.Any(j => j.State is JobState.Queued or JobState.Running or JobState.Delivering)) await Task.Delay(1000);
-            if (IsHandleCreated) BeginInvoke(new Action(async () => await LoadRemoteAsync(folder)));
-        });
-    }
-
     private async Task CompareAsync()
     {
         if (_target == null || _server.SelectedItem is not DestinationProfile p) { _status.Text = "Open a server first."; return; }
@@ -511,15 +495,6 @@ internal sealed class ExplorerView : Panel
         }
         /* Any server error (SSH, FTP, network) is shown, like the folder listing does. */
         catch (Exception ex) { _status.Text = ex.Message; }
-    }
-
-    private void Download()
-    {
-        if (_server.SelectedItem is not DestinationProfile p) { _status.Text = "Choose a server first."; return; }
-        var entries = _remote.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<RemoteEntry>().Where(e => !e.IsDirectory).ToList();
-        if (entries.Count == 0) { _status.Text = "Select one or more files on the right."; return; }
-        foreach (var e in entries) _manager.AddRemoteFetch(p, e.FullPath, _localPath.Text);
-        _status.Text = $"{entries.Count} download{(entries.Count == 1 ? "" : "s")} added to Transfers";
     }
 
     private static DestinationProfile Clone(DestinationProfile p, string folder) => new()

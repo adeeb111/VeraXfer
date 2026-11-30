@@ -1,0 +1,225 @@
+using System.Drawing;
+using Veraxfer.App.Controls;
+using Veraxfer.Engine.Delivery;
+using Veraxfer.Engine.Download;
+using Veraxfer.Engine.Jobs;
+
+namespace Veraxfer.App;
+
+/// <summary>Explorer: files and whole folders both ways, drag and drop between the panes, and what to do when a name is taken.</summary>
+internal sealed partial class ExplorerView
+{
+    /// <summary>Most files one folder transfer may add, and how deep it goes.</summary>
+    private const int MaxFiles = 10_000, MaxDepth = 32;
+
+    private const string LocalFormat = "VeraXfer.LocalItems", RemoteFormat = "VeraXfer.RemoteItems";
+
+    private void SetUpDragAndDrop()
+    {
+        _local.ItemDrag += (_, _) =>
+        {
+            var items = _local.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<FileSystemInfo>().Select(f => f.FullName).ToArray();
+            if (items.Length > 0) DoDragDrop(new DataObject(LocalFormat, items), DragDropEffects.Copy);
+        };
+        _remote.ItemDrag += (_, _) =>
+        {
+            var items = _remote.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<RemoteEntry>().ToArray();
+            if (items.Length > 0) DoDragDrop(new DataObject(RemoteFormat, items), DragDropEffects.Copy);
+        };
+        /* Onto the server: from the left pane, or files and folders from Windows Explorer. */
+        _remote.AllowDrop = true;
+        _remote.DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(LocalFormat) == true || e.Data?.GetDataPresent(DataFormats.FileDrop) == true
+            ? DragDropEffects.Copy : DragDropEffects.None;
+        _remote.DragDrop += async (_, e) =>
+        {
+            var paths = e.Data?.GetData(LocalFormat) as string[] ?? e.Data?.GetData(DataFormats.FileDrop) as string[] ?? Array.Empty<string>();
+            await UploadAsync(paths.Select(p => Directory.Exists(p) ? (FileSystemInfo)new DirectoryInfo(p) : new FileInfo(p)).Where(f => f.Exists).ToList());
+        };
+        /* Onto this PC: from the right pane. */
+        _local.AllowDrop = true;
+        _local.DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(RemoteFormat) == true ? DragDropEffects.Copy : DragDropEffects.None;
+        _local.DragDrop += async (_, e) =>
+        {
+            if (e.Data?.GetData(RemoteFormat) is RemoteEntry[] entries) await DownloadAsync(entries);
+        };
+    }
+
+    private enum Conflict { Replace, Skip, KeepBoth }
+
+    // ---- upload: files and folders to the open server folder ----------------------------------
+
+    private async Task UploadAsync(IReadOnlyList<FileSystemInfo> items)
+    {
+        if (_server.SelectedItem is not DestinationProfile p) { _status.Text = "Choose a server first."; return; }
+        if (_target == null) { _status.Text = "Click Open to connect to the server first."; return; }
+        if (items.Count == 0) { _status.Text = "Select files or folders on the left, or drag them onto the server."; return; }
+        var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
+        try
+        {
+            /* What goes where: each file with the server folder it belongs in. Links are never followed. */
+            var plan = new List<(FileInfo File, string RemoteDir)>();
+            void Walk(DirectoryInfo dir, string remoteDir, int depth)
+            {
+                if (depth > MaxDepth || plan.Count >= MaxFiles) return;
+                foreach (var f in dir.EnumerateFiles().Where(f => !LocalFiles.IsLink(f.FullName))) if (plan.Count < MaxFiles) plan.Add((f, remoteDir));
+                foreach (var d in dir.EnumerateDirectories().Where(d => d.LinkTarget == null && !d.Attributes.HasFlag(FileAttributes.ReparsePoint)))
+                    Walk(d, RemotePath.Combine(remoteDir, d.Name), depth + 1);
+            }
+            foreach (var item in items)
+            {
+                if (item is FileInfo f) plan.Add((f, folder));
+                else if (item is DirectoryInfo d && d.LinkTarget == null) Walk(d, RemotePath.Combine(folder, d.Name), 1);
+            }
+            if (plan.Count >= MaxFiles) _status.Text = $"Only the first {MaxFiles:N0} files are sent in one go.";
+
+            /* Folders first, parents before children; each name is a single checked segment. */
+            _status.Text = "Preparing folders on the server…";
+            foreach (var dir in plan.Select(x => x.RemoteDir).Where(d => d != folder).Distinct().OrderBy(d => d.Count(c => c == '/')))
+                await _target.CreateFolderAsync(dir, CancellationToken.None);
+
+            /* Names already on the server, per folder, for the conflict question. */
+            var existing = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            async Task<HashSet<string>> Names(string dir)
+            {
+                if (existing.TryGetValue(dir, out var known)) return known;
+                var list = await _target.ListAsync(dir, CancellationToken.None);
+                return existing[dir] = list.Where(e => !e.IsDirectory).Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+            }
+
+            Conflict? forAll = null;
+            var added = 0;
+            var skipped = 0;
+            for (var i = 0; i < plan.Count; i++)
+            {
+                var (file, dir) = plan[i];
+                var names = await Names(dir);
+                string? remoteName = null;
+                if (names.Contains(file.Name))
+                {
+                    var choice = forAll ?? AskConflict(file.Name, upload: true, plan.Count - i - 1, out forAll);
+                    if (choice == Conflict.Skip) { skipped++; continue; }
+                    if (choice == Conflict.KeepBoth) remoteName = FreeName(file.Name, names);
+                }
+                names.Add(remoteName ?? file.Name);
+                _manager.AddUpload(file.FullName, new[] { JobManager.WithFolder(p, dir) }, remoteName: remoteName);
+                added++;
+            }
+            _status.Text = $"{added} upload{(added == 1 ? "" : "s")} added to Transfers{(skipped > 0 ? $", {skipped} skipped" : "")}.";
+            RefreshWhenDone(folder);
+        }
+        /* Any server error (SSH, FTP, network) or a refused name is shown, like the folder listing does. */
+        catch (Exception ex) { _status.Text = ex.Message; }
+    }
+
+    // ---- download: files and folders from the server to the open local folder -------------------
+
+    private async Task DownloadAsync(IReadOnlyList<RemoteEntry> entries)
+    {
+        if (_server.SelectedItem is not DestinationProfile p) { _status.Text = "Choose a server first."; return; }
+        if (_target == null) { _status.Text = "Click Open to connect to the server first."; return; }
+        if (entries.Count == 0) { _status.Text = "Select files or folders on the right, or drag them here."; return; }
+        var root = _localPath.Text;
+        try
+        {
+            /* Server names are untrusted: every folder is made through the same check as file names (inside the chosen folder, no links). */
+            var plan = new List<(RemoteEntry File, string LocalDir)>();
+            async Task Walk(RemoteEntry dir, string localDir, int depth)
+            {
+                if (depth > MaxDepth || plan.Count >= MaxFiles) return;
+                var here = SegmentedDownloader.PathInside(localDir, dir.Name);
+                Directory.CreateDirectory(here);
+                foreach (var e in await _target.ListAsync(dir.FullPath, CancellationToken.None))
+                {
+                    if (plan.Count >= MaxFiles) return;
+                    if (e.IsDirectory) await Walk(e, here, depth + 1);
+                    else plan.Add((e, here));
+                }
+            }
+            _status.Text = "Reading the server's folders…";
+            foreach (var e in entries)
+            {
+                if (e.IsDirectory) await Walk(e, root, 1);
+                else plan.Add((e, root));
+            }
+            if (plan.Count >= MaxFiles) _status.Text = $"Only the first {MaxFiles:N0} files are fetched in one go.";
+
+            Conflict? forAll = null;
+            var added = 0;
+            var skipped = 0;
+            for (var i = 0; i < plan.Count; i++)
+            {
+                var (file, dir) = plan[i];
+                if (File.Exists(SegmentedDownloader.PathInside(dir, file.Name)))
+                {
+                    /* A file here is never overwritten: skip it, or keep both (the new one gets a (1) name). */
+                    var choice = forAll ?? AskConflict(file.Name, upload: false, plan.Count - i - 1, out forAll);
+                    if (choice == Conflict.Skip) { skipped++; continue; }
+                }
+                _manager.AddRemoteFetch(p, file.FullPath, dir);
+                added++;
+            }
+            _status.Text = $"{added} download{(added == 1 ? "" : "s")} added to Transfers{(skipped > 0 ? $", {skipped} skipped" : "")}.";
+            LoadLocal(root);
+        }
+        catch (Exception ex) { _status.Text = ex.Message; }
+    }
+
+    /// <summary>"name (1).ext", "name (2).ext"… the first one not on the server.</summary>
+    private static string FreeName(string name, HashSet<string> taken)
+    {
+        var stem = Path.GetFileNameWithoutExtension(name);
+        var ext = Path.GetExtension(name);
+        for (var n = 1; ; n++)
+        {
+            var candidate = $"{stem} ({n}){ext}";
+            if (!taken.Contains(candidate)) return candidate;
+        }
+    }
+
+    private void RefreshWhenDone(string folder)
+    {
+        var jobs = _manager.Jobs.Where(j => j.Kind == JobKind.Upload && j.State is JobState.Queued or JobState.Running or JobState.Delivering).ToList();
+        _ = Task.Run(async () =>
+        {
+            var deadline = DateTime.UtcNow.AddHours(6);
+            while (jobs.Any(j => j.State is JobState.Queued or JobState.Running or JobState.Delivering) && DateTime.UtcNow < deadline) await Task.Delay(1000);
+            if (IsHandleCreated) BeginInvoke(new Action(async () => await LoadRemoteAsync(folder)));
+        });
+    }
+
+    /// <summary>The name is taken: replace (uploads only; the old file is backed up if the server is set to), skip, or keep both.</summary>
+    private Conflict AskConflict(string name, bool upload, int remaining, out Conflict? forAll)
+    {
+        using var dlg = new Form
+        {
+            Text = "Already there", Font = Theme.Body, BackColor = Theme.Surface, FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false, ClientSize = new Size(470, 170),
+        };
+        Theme.ApplyChrome(dlg, Theme.Surface);
+        var text = new Label
+        {
+            AutoSize = false, Location = new Point(20, 18), Size = new Size(430, 48), Font = Theme.BodyStrong,
+            Text = upload ? $"{name} is already on the server." : $"{name} is already in this folder.",
+        };
+        var all = new CheckBox { AutoSize = true, Location = new Point(20, 72), Text = $"Do this for the other {remaining} conflicts", Visible = remaining > 0 };
+        var result = Conflict.Skip;
+        var x = 470 - 20;
+        Button Add(string label, Conflict c, bool primary = false)
+        {
+            var b = Ui.Button(label, primary: primary, width: 110);
+            x -= b.Width;
+            b.Location = new Point(x, 118);
+            x -= 8;
+            b.Click += (_, _) => { result = c; dlg.DialogResult = DialogResult.OK; };
+            dlg.Controls.Add(b);
+            return b;
+        }
+        Add("Keep both", Conflict.KeepBoth, primary: true);
+        Add("Skip", Conflict.Skip);
+        if (upload) Add("Replace", Conflict.Replace);
+        dlg.Controls.AddRange(new Control[] { text, all });
+        dlg.ShowDialog(this);
+        forAll = all.Checked ? result : null;
+        return result;
+    }
+}

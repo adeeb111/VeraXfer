@@ -194,6 +194,12 @@ public sealed class FtpTarget : IDeliveryTarget
         if (await Client.FileExists(remotePath, ct).ConfigureAwait(false)) await Client.DeleteFile(remotePath, ct).ConfigureAwait(false);
     }
 
+    public async Task CreateFolderAsync(string remotePath, CancellationToken ct)
+    {
+        if (!await Client.DirectoryExists(remotePath, ct).ConfigureAwait(false))
+            await Client.CreateDirectory(remotePath, false, ct).ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct)
     {
         var items = await Client.GetListing(folder, ct).ConfigureAwait(false);
