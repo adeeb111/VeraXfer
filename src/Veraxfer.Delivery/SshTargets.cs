@@ -100,7 +100,9 @@ internal sealed class SshSession : IDisposable
                 auth = new PasswordAuthenticationMethod(user, password);
                 break;
         }
-        return new ConnectionInfo(host, port, user, auth) { Timeout = timeout };
+        var info = new ConnectionInfo(host, port, user, auth) { Timeout = timeout };
+        if (!p.AllowLegacySsh) SshAlgorithms.StrongOnly(info);
+        return info;
     }
 
     /// <summary>Identities from the Windows OpenSSH agent, else from Pageant. Signing happens inside the agent.</summary>
@@ -187,6 +189,12 @@ public class SftpTarget : IDeliveryTarget
         catch (SshAuthenticationException)
         {
             throw new UnauthorizedAccessException($"Login to {Profile.Name} was refused. Check the user name, password or key. You will be asked again next time.");
+        }
+        catch (SshConnectionException ex) when (!Profile.AllowLegacySsh && ex.Message.Contains("matching", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new System.Security.Authentication.AuthenticationException(
+                $"{Profile.Name} only offers older, weaker SSH algorithms ({ex.Message}). Ask for the server to be updated, " +
+                "or edit the server and allow older algorithms for it.", ex);
         }
 
         var folder = Profile.RemoteFolder;
@@ -335,4 +343,54 @@ internal sealed class HashingStream : Stream
     public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
     public override void SetLength(long value) => throw new NotSupportedException();
+}
+
+
+/// <summary>
+/// SSH algorithms VeraXfer accepts (Nokia hardening guideline / CIS: no SHA-1 key exchange, no CBC or 3DES, no SHA-1
+/// MACs, no SHA-1 RSA signatures). Everything else SSH.NET knows is removed from the offer before connecting.
+/// </summary>
+public static class SshAlgorithms
+{
+    public static readonly HashSet<string> KeyExchange = new(StringComparer.Ordinal)
+    {
+        "mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com",
+        "curve25519-sha256", "curve25519-sha256@libssh.org",
+        "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521",
+        "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512",
+        "diffie-hellman-group14-sha256",
+    };
+
+    public static readonly HashSet<string> Ciphers = new(StringComparer.Ordinal)
+    {
+        "chacha20-poly1305@openssh.com", "aes256-gcm@openssh.com", "aes128-gcm@openssh.com",
+        "aes256-ctr", "aes192-ctr", "aes128-ctr",
+    };
+
+    public static readonly HashSet<string> Macs = new(StringComparer.Ordinal)
+    {
+        "hmac-sha2-512-etm@openssh.com", "hmac-sha2-256-etm@openssh.com", "hmac-sha2-512", "hmac-sha2-256",
+    };
+
+    public static readonly HashSet<string> HostKeys = new(StringComparer.Ordinal)
+    {
+        "ssh-ed25519", "ssh-ed25519-cert-v01@openssh.com",
+        "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+        "ecdsa-sha2-nistp256-cert-v01@openssh.com", "ecdsa-sha2-nistp384-cert-v01@openssh.com", "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+        "rsa-sha2-512", "rsa-sha2-256", "rsa-sha2-512-cert-v01@openssh.com", "rsa-sha2-256-cert-v01@openssh.com",
+    };
+
+    public static void StrongOnly(ConnectionInfo info)
+    {
+        Keep(info.KeyExchangeAlgorithms, KeyExchange);
+        Keep(info.Encryptions, Ciphers);
+        Keep(info.HmacAlgorithms, Macs);
+        Keep(info.HostKeyAlgorithms, HostKeys);
+    }
+
+    private static void Keep<T>(IDictionary<string, T> offer, HashSet<string> allowed)
+    {
+        foreach (var name in offer.Keys.ToList())
+            if (!allowed.Contains(name)) offer.Remove(name);
+    }
 }

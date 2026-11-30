@@ -34,6 +34,8 @@ public sealed class DestinationProfile
     public bool PlainFtpAccepted { get; set; }
     /// <summary>Run one fixed command (sha256sum on the quoted path) to verify on the server. Off = read the file back.</summary>
     public bool AllowRemoteHashCommand { get; set; } = true;
+    /// <summary>Off by default: SSH uses strong algorithms only. On (after a warning) for old equipment that offers nothing else.</summary>
+    public bool AllowLegacySsh { get; set; }
 
     public string SecretKey => $"dest:{Name}";
     public string JumpSecretKey => $"jump:{Name}";
