@@ -406,7 +406,10 @@ internal sealed class ExplorerView : Panel
         var downloadBtn = Ui.Button("← Download");
         uploadBtn.Click += (_, _) => Upload();
         downloadBtn.Click += (_, _) => Download();
-        actions.Controls.AddRange(new Control[] { uploadBtn, downloadBtn, _status });
+        var compareBtn = Ui.Button("Compare", width: 100, icon: Glyph.List);
+        new ToolTip().SetToolTip(compareBtn, "Compare the two open folders: what's missing or different on either side. Nothing is deleted.");
+        compareBtn.Click += async (_, _) => await CompareAsync();
+        actions.Controls.AddRange(new Control[] { uploadBtn, downloadBtn, compareBtn, _status });
 
         Controls.Add(split);
         Controls.Add(actions);
@@ -494,6 +497,20 @@ internal sealed class ExplorerView : Panel
             while (jobs.Any(j => j.State is JobState.Queued or JobState.Running or JobState.Delivering)) await Task.Delay(1000);
             if (IsHandleCreated) BeginInvoke(new Action(async () => await LoadRemoteAsync(folder)));
         });
+    }
+
+    private async Task CompareAsync()
+    {
+        if (_target == null || _server.SelectedItem is not DestinationProfile p) { _status.Text = "Open a server first."; return; }
+        var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
+        try
+        {
+            var remote = await _target.ListAsync(folder, CancellationToken.None);
+            using var dlg = new CompareDialog(_manager, _target, Clone(p, folder), _localPath.Text, remote);
+            dlg.ShowDialog(this);
+        }
+        /* Any server error (SSH, FTP, network) is shown, like the folder listing does. */
+        catch (Exception ex) { _status.Text = ex.Message; }
     }
 
     private void Download()

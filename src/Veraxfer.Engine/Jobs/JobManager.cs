@@ -102,6 +102,37 @@ public sealed class JobManager : IDisposable
         Links.PreferWired = Settings.PreferWired;
         ApplyProxy();
         Links.LinksChanged += (_, _) => NetworkChanged();
+        _scheduleTimer = new Timer(_ => ScheduleTick(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+    }
+
+    private readonly Timer _scheduleTimer;
+    private readonly HashSet<Guid> _pausedForSchedule = new();
+
+    /// <summary>
+    /// Twice a minute: scheduled transfers start when their hours begin, pause (checkpoint saved)
+    /// when they end, and continue at the next start.
+    /// </summary>
+    internal void ScheduleTick()
+    {
+        var inHours = Settings.InScheduledHours(DateTime.Now);
+        if (inHours)
+        {
+            List<Guid> ids;
+            lock (_lock) { ids = _pausedForSchedule.ToList(); _pausedForSchedule.Clear(); }
+            foreach (var job in Jobs.Where(j => ids.Contains(j.Id) && j.State == JobState.Paused && j.PausedFor != null))
+            {
+                job.PausedFor = null;
+                ResumeCore(job);
+            }
+            Pump();
+            return;
+        }
+        foreach (var job in Jobs.Where(j => j.Request?.WaitForSchedule == true && j.State is JobState.Running))
+        {
+            lock (_lock) _pausedForSchedule.Add(job.Id);
+            job.PausedFor = $"Paused outside scheduled hours · continues at {Settings.ScheduleFrom:hh\\:mm}";
+            Pause(job);
+        }
     }
 
     // ---- policies ---------------------------------------------------------------------
@@ -261,8 +292,10 @@ public sealed class JobManager : IDisposable
         {
             var running = _jobs.Count(j => j.State is JobState.Running or JobState.Delivering);
             /* A job whose previous run is still finishing waits; its own end calls Pump again. */
+            var inHours = Settings.InScheduledHours(DateTime.Now);
             foreach (var job in _jobs.Where(j => j.State == JobState.Queued && !j.Active))
             {
+                if (job.Request?.WaitForSchedule == true && !inHours) continue;
                 if (running >= Math.Max(1, Settings.MaxConcurrentJobs)) break;
                 job.Active = true;
                 job.Cts = new CancellationTokenSource();
@@ -619,6 +652,7 @@ public sealed class JobManager : IDisposable
 
     public void Dispose()
     {
+        _scheduleTimer.Dispose();
         foreach (var j in Jobs) j.Pause();
     }
 }

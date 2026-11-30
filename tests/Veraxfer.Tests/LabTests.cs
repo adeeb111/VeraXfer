@@ -385,3 +385,45 @@ public class DiagnosticsTests
         Assert.Contains("10:15:22", text);
     }
 }
+
+public class ScheduleAndCompareTests
+{
+    [Theory]
+    [InlineData(1, 7, 3, true)]
+    [InlineData(1, 7, 8, false)]
+    [InlineData(22, 6, 23, true)]
+    [InlineData(22, 6, 2, true)]
+    [InlineData(22, 6, 12, false)]
+    public void Scheduled_hours_may_cross_midnight(int from, int to, int at, bool inside)
+    {
+        var s = new Veraxfer.Engine.Store.Settings { ScheduleFrom = TimeSpan.FromHours(from), ScheduleTo = TimeSpan.FromHours(to) };
+        Assert.Equal(inside, s.InScheduledHours(DateTime.Today.AddHours(at)));
+        Assert.True(new Veraxfer.Engine.Store.Settings().InScheduledHours(DateTime.Today.AddHours(at)));
+    }
+
+    [Fact]
+    public void Compare_sorts_files_into_what_to_do()
+    {
+        var dir = Directory.CreateTempSubdirectory("vxcmp").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "same.txt"), "abc");
+            File.WriteAllText(Path.Combine(dir, "changed.txt"), "abcdef");
+            File.WriteAllText(Path.Combine(dir, "new.txt"), "x");
+            var remote = new[]
+            {
+                new Veraxfer.Engine.Delivery.RemoteEntry("same.txt", "/f/same.txt", false, 3, DateTime.Now),
+                new Veraxfer.Engine.Delivery.RemoteEntry("changed.txt", "/f/changed.txt", false, 2, DateTime.Now),
+                new Veraxfer.Engine.Delivery.RemoteEntry("old.txt", "/f/old.txt", false, 9, DateTime.Now),
+                new Veraxfer.Engine.Delivery.RemoteEntry("sub", "/f/sub", true, 0, DateTime.Now),
+            };
+            var rows = Veraxfer.Engine.Delivery.FolderCompare.BySize(new DirectoryInfo(dir).GetFiles(), remote).ToDictionary(r => r.Name, r => r.State);
+            Assert.Equal(Veraxfer.Engine.Delivery.CompareState.SameSize, rows["same.txt"]);
+            Assert.Equal(Veraxfer.Engine.Delivery.CompareState.Different, rows["changed.txt"]);
+            Assert.Equal(Veraxfer.Engine.Delivery.CompareState.OnlyHere, rows["new.txt"]);
+            Assert.Equal(Veraxfer.Engine.Delivery.CompareState.OnlyThere, rows["old.txt"]);
+            Assert.False(rows.ContainsKey("sub"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+}

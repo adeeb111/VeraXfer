@@ -41,6 +41,9 @@ public sealed record DownloadRequest
     /// <summary>Keep a backup of a file being replaced on the server; null = each server's own setting.</summary>
     public bool? KeepBackup { get; init; }
 
+    /// <summary>Runs only within the scheduled hours (Settings); outside them it waits, or pauses and continues later.</summary>
+    public bool WaitForSchedule { get; init; }
+
     /// <summary>Other addresses with the same file (a Metalink's mirrors). Used only with a trusted SHA-256.</summary>
     public IReadOnlyList<Uri>? Mirrors { get; init; }
 
