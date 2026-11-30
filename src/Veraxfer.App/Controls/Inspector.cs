@@ -54,6 +54,8 @@ internal sealed class InspectorForm : Form
         Size = new Size(Math.Min(760, area.Width - 40), Math.Min(820, area.Height - 40));
         MinimumSize = new Size(600, 560);
         Padding = new Padding(24, 18, 24, 20);
+        AutoScroll = true;                              // short screens scroll instead of cutting the story off
+        AutoScrollMinSize = new Size(0, 780);
 
         _stats = new[] { Stat("connections"), Stat("links helping"), Stat("checkpoints"), Stat("done"), Stat("left") };
 

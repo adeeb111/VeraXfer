@@ -69,7 +69,8 @@ public sealed class SegmentedDownloader
     /// <summary>Milestones so far (probe, split, each connection, links added or dropped, checkpoints, hash).</summary>
     public IReadOnlyList<(DateTime At, string Text)> Story { get { lock (_story) return _story.ToList(); } }
     /// <summary>TCP connections opened for this download.</summary>
-    public int Connections => Volatile.Read(ref _connections);
+    public int Connections => Math.Max(Volatile.Read(ref _connections), Volatile.Read(ref _workersStarted));
+    private int _workersStarted;
     /// <summary>Times the progress was flushed to disk and the checkpoint rewritten.</summary>
     public int Checkpoints => Volatile.Read(ref _checkpoints);
     /// <summary>Workers currently pulling a byte range.</summary>
@@ -257,6 +258,7 @@ public sealed class SegmentedDownloader
         void Spawn(LinkInfo? link)
         {
             perLink[link?.Id ?? "default"]++;
+            Interlocked.Increment(ref _workersStarted);
             workers.Add(Task.Run(() => WorkerAsync(link, jobCts.Token), jobCts.Token));
         }
 
@@ -434,6 +436,7 @@ public sealed class SegmentedDownloader
     private async Task RunSingleAsync(LinkInfo? link, CancellationToken ct)
     {
         // No strong validator or no ranges: one connection, start over on every attempt.
+        Interlocked.Increment(ref _workersStarted);
         var client = _clients!.For(link);
         using var msg = new HttpRequestMessage(HttpMethod.Get, _probe!.FinalUri);
         RangeProbe.ApplyHeaders(msg, _request, RangeProbe.SameOrigin(_request.Url, _probe.FinalUri));
@@ -553,12 +556,38 @@ public sealed class SegmentedDownloader
         return string.IsNullOrWhiteSpace(last) ? "download" : last;
     }
 
-    internal static string SafeName(string name)
+    private static readonly HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        name = Path.GetFileName(name.Replace('\\', '/').Split('/').Last());
-        foreach (var c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
-        name = name.Trim().TrimEnd('.');
-        return string.IsNullOrEmpty(name) ? "download" : name;
+        "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
+    };
+
+    /// <summary>
+    /// A name from a server or a URL made safe to create inside the chosen folder: no folders, no "." or "..",
+    /// no Windows device names (CON, NUL, COM1...), no alternate data streams (':'), no control characters,
+    /// no trailing dots or spaces. Never returns an empty name.
+    /// </summary>
+    public static string SafeName(string? name)
+    {
+        name = (name ?? "").Replace('\\', '/').Split('/').Last();
+        var invalid = new HashSet<char>(Path.GetInvalidFileNameChars()) { '<', '>', ':', '"', '|', '?', '*' };
+        name = new string(name.Select(c => c < 32 || c == 127 || invalid.Contains(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format ? '_' : c).ToArray());
+        name = name.Trim().TrimEnd('.', ' ');
+        if (name.Length > 200) name = name[..160] + Path.GetExtension(name)[..Math.Min(40, Path.GetExtension(name).Length)];
+        var stem = name.Split('.')[0].TrimEnd(' ');
+        if (ReservedNames.Contains(stem)) name = "_" + name;
+        return string.IsNullOrEmpty(name) || name.All(c => c == '.') ? "download" : name;
+    }
+
+    /// <summary>Path for <paramref name="name"/> inside <paramref name="folder"/>; throws if it would land anywhere else.</summary>
+    public static string PathInside(string folder, string name)
+    {
+        var root = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var full = Path.GetFullPath(Path.Combine(root, SafeName(name)));
+        if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || full.Length <= root.Length)
+            throw new UnauthorizedAccessException("The server sent a file name that points outside the chosen folder.");
+        return full;
     }
 
     /// <summary>Never overwrite a finished file: append (1), (2) ... instead.</summary>
