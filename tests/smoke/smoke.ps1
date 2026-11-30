@@ -12,8 +12,12 @@ function Shot($name) {
   $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
   $ms = New-Object System.IO.MemoryStream
   $small = New-Object System.Drawing.Bitmap $bmp, ([int]($b.Width * 0.75)), ([int]($b.Height * 0.75))
-  $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-  Write-Output ("SHOT:" + $name + ":" + [Convert]::ToBase64String($ms.ToArray()))
+  $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+  $params = New-Object System.Drawing.Imaging.EncoderParameters 1
+  $params.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 55L
+  $small.Save($ms, $codec, $params)
+  Write-Host ("STEP: screenshot " + $name)
+  Write-Host ("SHOT:" + $name + ":" + [Convert]::ToBase64String($ms.ToArray()))
 }
 
 function Alive($p) { if ($p.HasExited) { if (Test-Path "$Data\crash.log") { Get-Content "$Data\crash.log" }; throw "App exited with code $($p.ExitCode)" } }
@@ -21,6 +25,7 @@ function Alive($p) { if ($p.HasExited) { if (Test-Path "$Data\crash.log") { Get-
 $env:VERAXFER_DATA = $Data
 New-Item -ItemType Directory -Force -Path $Data | Out-Null
 $p = Start-Process -FilePath $App -ArgumentList "http://localhost:8765/big.bin" -PassThru
+Write-Host "STEP: app started (pid $($p.Id))"
 Start-Sleep -Seconds 10
 Alive $p
 Shot "transfers"
@@ -79,9 +84,9 @@ $good = Ping "chrome-extension://pabnimplkjkiilemmkjobhgdonpnckkg/"
 if ($good -notmatch '"ok":true') { throw "Native host did not answer the extension: $good" }
 $bad = Ping "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
 if ($bad -ne "") { throw "Native host answered an unknown extension" }
-Write-Output "Native host OK"
+Write-Host "STEP: native host OK"
 
 $p.CloseMainWindow() | Out-Null
 if (-not $p.WaitForExit(15000)) { throw "App did not close within 15 s" }
 if (Test-Path "$Data\crash.log") { Get-Content "$Data\crash.log"; throw "crash.log was written" }
-Write-Output "Smoke test passed"
+Write-Host "STEP: smoke test passed"
