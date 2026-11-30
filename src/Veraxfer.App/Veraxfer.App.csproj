@@ -10,6 +10,11 @@
     <RootNamespace>Veraxfer.App</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <!-- AdeeboMeter's exact Barlow files (SIL OFL 1.1), embedded and loaded in-process; nothing is installed. -->
+    <EmbeddedResource Include="assets\fonts\*.ttf" LogicalName="VeraXfer.font.%(Filename)" />
+    <None Include="assets\fonts\OFL-Barlow.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Veraxfer.Delivery\Veraxfer.Delivery.csproj" />
   </ItemGroup>
 </Project>

@@ -62,6 +62,34 @@ public sealed class SegmentedDownloader
 
     public event EventHandler? Changed;
 
+    // ---- the live story: what is happening, in plain words, at the real milestones ----
+    private readonly List<(DateTime At, string Text)> _story = new();
+    private int _connections;
+    private int _checkpoints;
+    /// <summary>Milestones so far (probe, split, each connection, links added or dropped, checkpoints, hash).</summary>
+    public IReadOnlyList<(DateTime At, string Text)> Story { get { lock (_story) return _story.ToList(); } }
+    /// <summary>TCP connections opened for this download.</summary>
+    public int Connections => Volatile.Read(ref _connections);
+    /// <summary>Times the progress was flushed to disk and the checkpoint rewritten.</summary>
+    public int Checkpoints => Volatile.Read(ref _checkpoints);
+    /// <summary>Workers currently pulling a byte range.</summary>
+    public int ActiveWorkers => Segments.Count(s => s.active);
+
+    private void Tell(string text)
+    {
+        lock (_story) { _story.Add((DateTime.Now, text)); if (_story.Count > 200) _story.RemoveAt(1); }
+    }
+
+    private static string Bytes(long b) => b switch
+    {
+        >= 1_000_000_000 => $"{b / 1e9:0.00} GB",
+        >= 1_000_000 => $"{b / 1e6:0.0} MB",
+        >= 1_000 => $"{b / 1e3:0} KB",
+        _ => $"{b} B",
+    };
+
+    private string LinkName(LinkInfo? l) => l?.Name ?? "the default route";
+
     public SegmentedDownloader(DownloadRequest request, LinkManager links, RateLimiter limiter)
     {
         _request = request;
@@ -95,6 +123,12 @@ public sealed class SegmentedDownloader
             var probeClock = PhaseClock.Start();
             _probe = await RangeProbe.ProbeAsync(_clients.For(primary), _request.Url, _request, ct).ConfigureAwait(false);
             FirstByte = probeClock.Elapsed;
+            Tell($"Asked the server about the file: {(_probe.Length is { } pl ? Bytes(pl) : "size not given")}, answered in {FirstByte.Value.TotalMilliseconds:0} ms.");
+            Tell(_probe.CanSegment
+                ? $"The server accepts byte ranges and gave a {(_probe.StrongETag != null ? "strong ETag" : "safe Last-Modified date")}, so the file can be split into pieces and fetched in parallel."
+                : _probe.AcceptsRanges
+                    ? "The server accepts ranges but gave no strong ETag or safe date, so pieces could come from two different versions. One connection carries the whole file."
+                    : "The server does not accept byte ranges, so one connection carries the whole file.");
 
             Directory.CreateDirectory(_request.OutputFolder);
             FinalPath ??= UniquePath(Path.Combine(_request.OutputFolder, SafeName(_request.FileName ?? _probe.FileName ?? NameFromUrl(_probe.FinalUri))));
@@ -116,6 +150,7 @@ public sealed class SegmentedDownloader
         catch (OperationCanceledException)
         {
             FlushAndCheckpoint();
+            Tell($"Paused. {Bytes(BytesDone)} is flushed to disk and the checkpoint saved, so Resume continues exactly where it stopped.");
             SetState(DownloadState.Paused);
         }
         catch (Exception ex)
@@ -141,6 +176,12 @@ public sealed class SegmentedDownloader
     {
         _sockets[socket] = link.Id;
         FirstConnection ??= timings;
+        var n = Interlocked.Increment(ref _connections);
+        var parts = new List<string>();
+        if (timings.Dns is { } dns) parts.Add($"DNS {dns.TotalMilliseconds:0} ms");
+        if (timings.TcpConnect is { } tcp) parts.Add($"TCP handshake {tcp.TotalMilliseconds:0} ms");
+        if (timings.Tls is { } tls) parts.Add($"TLS {tls.TotalMilliseconds:0} ms");
+        Tell($"Connection {n} opened on {link.Name}{(parts.Count > 0 ? ": " + string.Join(", ", parts) : "")}.");
     }
 
     /// <summary>Smooths speed twice a second and samples TCP retransmits every 2 s.</summary>
@@ -205,6 +246,9 @@ public sealed class SegmentedDownloader
         if (!canResume) _file.SetLength(length);
 
         _plan = new SegmentPlan(length, canResume ? resume!.Segments.Select(s => (s[0], s[1], s[2])) : null);
+        Tell(canResume
+            ? $"Picked up from the checkpoint: {Bytes(_plan.Completed)} was already safe on disk, only the rest is fetched."
+            : $"Reserved {Bytes(length)} on disk as a .part file. Each connection takes the largest piece nobody owns yet.");
 
         using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var workers = new List<Task>();
@@ -219,6 +263,7 @@ public sealed class SegmentedDownloader
         // Ramp: start on the first link alone so the Doctor can measure what each step adds,
         // then add links and connections while total speed keeps rising.
         Spawn(links[0]);
+        Tell($"Started with one connection on {LinkName(links[0])} to measure what each extra step adds.");
         var pendingLinks = new Queue<LinkInfo?>(links.Skip(1));
         var lastTotal = 0.0;
         LinkInfo? probation = null;
@@ -245,8 +290,16 @@ public sealed class SegmentedDownloader
             // A link on probation that added no measurable speed is dropped (shared uplink).
             if (probation != null)
             {
-                if (total < speedBeforeProbation * 1.05) DropLink(probation.Id);
-                else LinksThatHelped.Add(probation.Id);
+                if (total < speedBeforeProbation * 1.05)
+                {
+                    DropLink(probation.Id);
+                    Tell($"{probation.Name} added less than 5% speed (it likely shares the same uplink), so it was dropped.");
+                }
+                else
+                {
+                    LinksThatHelped.Add(probation.Id);
+                    Tell($"{probation.Name} helped: total went from {speedBeforeProbation * 8 / 1e6:0.0} to {total * 8 / 1e6:0.0} Mbps.");
+                }
                 probation = null;
             }
 
@@ -260,6 +313,7 @@ public sealed class SegmentedDownloader
                 probation = next;
                 speedBeforeProbation = total;
                 Spawn(next);
+                Tell($"Speed was still rising, so {LinkName(next)} joined on trial.");
                 continue;
             }
 
@@ -268,7 +322,11 @@ public sealed class SegmentedDownloader
                 .Where(l => perLink[l?.Id ?? "default"] < _request.MaxConnectionsPerLink)
                 .OrderBy(l => perLink[l?.Id ?? "default"])
                 .ToList();
-            if (candidates.Count > 0) Spawn(candidates[0]);
+            if (candidates.Count > 0)
+            {
+                Spawn(candidates[0]);
+                Tell($"Speed rose more than 10%, so another connection was added on {LinkName(candidates[0])} ({perLink.Values.Sum()} in total).");
+            }
         }
 
         await Task.WhenAll(workers.Select(w => w.ContinueWith(_ => { }, TaskScheduler.Default))).ConfigureAwait(false);
@@ -428,6 +486,7 @@ public sealed class SegmentedDownloader
                     Segments = _plan.Snapshot().Select(s => new[] { s.start, s.next, s.end }).ToList(),
                 }.Save(PartPath);
                 Interlocked.Exchange(ref _bytesSinceCheckpoint, 0);
+                Interlocked.Increment(ref _checkpoints);
             }
             catch (ObjectDisposedException) { }
             catch (IOException) { }
@@ -439,6 +498,7 @@ public sealed class SegmentedDownloader
         lock (_fileLock) { _file?.Flush(flushToDisk: true); _file?.Dispose(); _file = null; }
 
         SetState(DownloadState.Verifying);
+        Tell("All pieces are in. Data flushed to disk; now reading the whole file back to compute its SHA-256 fingerprint.");
         var expected = _request.ExpectedSha256;
         var source = _request.ExpectedSha256Source;
         if (expected == null && _request.AutoFindHash)
@@ -452,6 +512,12 @@ public sealed class SegmentedDownloader
         }
 
         Verification = await HashVerifier.VerifyAsync(PartPath!, expected, ct, source).ConfigureAwait(false);
+        Tell(Verification.State switch
+        {
+            VerificationState.Verified => "The fingerprint matches the one the publisher gave: this is exactly the file they published.",
+            VerificationState.VerificationFailed => "The fingerprint does NOT match the publisher's. The file is kept as .part and never shown as finished.",
+            _ => "No published fingerprint was found, so the hash is recorded for you but nothing could be compared.",
+        });
         if (Verification.State == VerificationState.VerificationFailed)
         {
             // Keep the .part name: a file that does not match never looks finished.
@@ -463,6 +529,7 @@ public sealed class SegmentedDownloader
         File.Move(PartPath!, FinalPath!, overwrite: false);
         Checkpoint.Delete(PartPath!);
         MarkOfTheWeb.Apply(FinalPath!, _probe!.FinalUri, _request.Referrer);
+        Tell("Renamed from .part to its real name and marked as downloaded from the internet, so Windows checks it before it runs.");
         SetState(DownloadState.Completed);
     }
 

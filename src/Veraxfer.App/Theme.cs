@@ -1,36 +1,179 @@
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Runtime.InteropServices;
 
 namespace Veraxfer.App;
 
 /// <summary>
-/// Restrained palette: neutral surfaces, one accent hue. Links are told apart by
-/// three shades of that hue plus a label. Warning and failure colours appear only on a problem.
+/// VeraXfer's visual system. Ink sidebar, airy content, one indigo accent for actions,
+/// and a fixed colour per network link (indigo, teal, amber) used everywhere that link
+/// appears: segment map, lanes, legends. Status colours appear only on a state.
 /// </summary>
 internal static class Theme
 {
-    public static readonly Color Background = Color.FromArgb(247, 247, 245);
+    // Surfaces
+    public static readonly Color Sidebar = Color.FromArgb(11, 18, 32);
+    public static readonly Color SidebarHover = Color.FromArgb(22, 32, 52);
+    public static readonly Color SidebarSelected = Color.FromArgb(32, 40, 78);
+    public static readonly Color SidebarText = Color.FromArgb(203, 213, 225);
+    public static readonly Color SidebarMuted = Color.FromArgb(100, 116, 139);
+    public static readonly Color Background = Color.FromArgb(244, 246, 251);
     public static readonly Color Surface = Color.White;
-    public static readonly Color Border = Color.FromArgb(226, 226, 222);
-    public static readonly Color Text = Color.FromArgb(31, 35, 40);
-    public static readonly Color Muted = Color.FromArgb(107, 114, 128);
-    public static readonly Color Accent = Color.FromArgb(37, 99, 170);
-    public static readonly Color NavSelected = Color.FromArgb(232, 238, 246);
-    public static readonly Color CellEmpty = Color.FromArgb(236, 236, 232);
-    public static readonly Color Warning = Color.FromArgb(180, 110, 20);
-    public static readonly Color Failure = Color.FromArgb(185, 45, 45);
+    public static readonly Color SurfaceHover = Color.FromArgb(249, 250, 253);
+    public static readonly Color Border = Color.FromArgb(228, 231, 240);
+    public static readonly Color Shadow = Color.FromArgb(15, 23, 42);
 
-    /// <summary>Link shades: strongest for the first link, lighter for the next ones.</summary>
-    public static Color LinkShade(int linkIndex) => linkIndex switch
+    // Text
+    public static readonly Color Text = Color.FromArgb(15, 23, 42);
+    public static readonly Color Muted = Color.FromArgb(100, 116, 139);
+
+    // Accent and states
+    public static readonly Color Accent = Color.FromArgb(91, 91, 247);
+    public static readonly Color AccentHover = Color.FromArgb(74, 74, 226);
+    public static readonly Color AccentPressed = Color.FromArgb(60, 60, 200);
+    public static readonly Color AccentTint = Color.FromArgb(238, 238, 255);
+    public static readonly Color Success = Color.FromArgb(21, 128, 61);
+    public static readonly Color SuccessTint = Color.FromArgb(220, 252, 231);
+    public static readonly Color Warning = Color.FromArgb(180, 83, 9);
+    public static readonly Color WarningTint = Color.FromArgb(254, 243, 199);
+    public static readonly Color Failure = Color.FromArgb(185, 28, 28);
+    public static readonly Color FailureTint = Color.FromArgb(254, 226, 226);
+    public static readonly Color CellEmpty = Color.FromArgb(232, 235, 244);
+
+    // Compatibility names used across views.
+    public static Color NavSelected => AccentTint;
+
+    /// <summary>One colour per link, stable everywhere: indigo, teal, amber.</summary>
+    public static Color LinkShade(int linkIndex) => (linkIndex % 3) switch
     {
-        0 => Accent,
-        1 => Color.FromArgb(104, 148, 199),
-        _ => Color.FromArgb(166, 192, 222),
+        0 => Color.FromArgb(91, 91, 247),
+        1 => Color.FromArgb(13, 175, 160),
+        _ => Color.FromArgb(240, 150, 20),
     };
 
-    public static readonly Font Body = new("Segoe UI", 9.5f);
-    public static readonly Font Title = new("Segoe UI Semibold", 10.5f);
-    public static readonly Font Small = new("Segoe UI", 8.5f);
-    public static readonly Font Nav = new("Segoe UI", 10f);
-    /// <summary>Fixed-width digits so speed numbers never jitter sideways.</summary>
-    public static readonly Font Numbers = new("Consolas", 9.5f);
+    private static string Family(params string[] names)
+    {
+        using var installed = new InstalledFontCollection();
+        foreach (var n in names)
+            if (installed.Families.Any(f => string.Equals(f.Name, n, StringComparison.OrdinalIgnoreCase))) return n;
+        return "Segoe UI";
+    }
+
+    // ---- Type: AdeeboMeter's exact Barlow set (assets\fonts, SIL OFL 1.1) ----
+    // Barlow SemiBold for the writing, Barlow Bold for labels and buttons, Barlow Semi Condensed Bold for headings and
+    // big numbers - one step heavier than a browser would use, because Windows draws Barlow thinner. The digits in these
+    // files are fixed-width, so live speeds never jitter sideways. Loaded once from the exe into this process only.
+    [DllImport("gdi32.dll")] private static extern IntPtr AddFontMemResourceEx(IntPtr pbFont, uint cbFont, IntPtr pdv, out uint pcFonts);
+
+    private static PrivateFontCollection? _brand;
+    private static string _uiFam = "Segoe UI", _uiSemi = "Segoe UI", _uiDisp = "Segoe UI";
+    private static FontStyle _uiFamStyle = FontStyle.Regular, _uiSemiStyle = FontStyle.Bold, _uiDispStyle = FontStyle.Bold;
+
+    private static bool LoadBrand()
+    {
+        if (_brand != null) return true;
+        try
+        {
+            var asm = typeof(Theme).Assembly;
+            var pfc = new PrivateFontCollection();
+            foreach (var w in new[] { "Barlow-SemiBold", "Barlow-Bold", "BarlowSemiCondensed-SemiBold", "BarlowSemiCondensed-Bold" })
+                try   // each font on its own: a damaged one never takes the others with it
+                {
+                    using var rs = asm.GetManifestResourceStream("VeraXfer.font." + w);
+                    if (rs == null) continue;
+                    using var ms = new MemoryStream(); rs.CopyTo(ms); var data = ms.ToArray();
+                    var mem = Marshal.AllocCoTaskMem(data.Length);   // kept for the process lifetime: GDI+ and GDI read from it
+                    Marshal.Copy(data, 0, mem, data.Length);
+                    pfc.AddMemoryFont(mem, data.Length);
+                    AddFontMemResourceEx(mem, (uint)data.Length, IntPtr.Zero, out _);   // same font for GDI (TextRenderer, labels, text boxes)
+                }
+                catch { /* GDI+ reports a bad font file as OutOfMemoryException too */ }
+            _brand = pfc;
+            foreach (var f in pfc.Families)
+            {
+                if (f.Name == "Barlow SemiBold") { _uiFam = f.Name; _uiFamStyle = FontStyle.Regular; }
+                else if (f.Name == "Barlow Bold") { _uiSemi = f.Name; _uiSemiStyle = FontStyle.Regular; }
+                else if (f.Name == "Barlow Semi Condensed" && f.IsStyleAvailable(FontStyle.Bold)) { _uiDisp = f.Name; _uiDispStyle = FontStyle.Bold; }
+            }
+            // one missing weight borrows its neighbour, so the type stays one family
+            if (_uiSemi == "Segoe UI" && _uiFam != "Segoe UI") { _uiSemi = _uiFam; _uiSemiStyle = FontStyle.Bold; }
+            if (_uiDisp == "Segoe UI" && _uiSemi != "Segoe UI") { _uiDisp = _uiSemi; _uiDispStyle = _uiSemiStyle; }
+            return true;
+        }
+        catch { _uiFam = _uiSemi = _uiDisp = "Segoe UI"; _uiFamStyle = FontStyle.Regular; _uiSemiStyle = _uiDispStyle = FontStyle.Bold; return false; }
+    }
+
+    private static Font Ui(string fam, float pt, FontStyle st)
+    {
+        if (_brand != null) foreach (var f in _brand.Families) if (f.Name == fam) return new Font(f, pt, st);
+        return new Font(fam, pt, st);
+    }
+
+    private static readonly bool _loaded = LoadBrand();
+    public static readonly string IconFamily = Family("Segoe Fluent Icons", "Segoe MDL2 Assets");
+    /// <summary>True when Barlow came from the exe (the smoke test reports it).</summary>
+    public static bool BrandFontsLoaded => _loaded && _uiFam.StartsWith("Barlow");
+
+    // Barlow is narrower than Segoe UI, so sizes sit half a point up to keep the same reading size.
+    public static readonly Font Body = Ui(_uiFam, 10.25f, _uiFamStyle);
+    public static readonly Font BodyStrong = Ui(_uiSemi, 10f, _uiSemiStyle);
+    public static readonly Font Small = Ui(_uiFam, 9.5f, _uiFamStyle);
+    public static readonly Font Nav = Ui(_uiSemi, 10.25f, _uiSemiStyle);
+    public static readonly Font Title = Ui(_uiDisp, 12f, _uiDispStyle);
+    public static readonly Font PageTitle = Ui(_uiDisp, 19f, _uiDispStyle);
+    public static readonly Font Big = Ui(_uiDisp, 23f, _uiDispStyle);
+    public static readonly Font Brand = Ui(_uiDisp, 15f, _uiDispStyle);
+    /// <summary>Live numbers: Barlow's fixed-width digits, not monospace.</summary>
+    public static readonly Font Numbers = Ui(_uiSemi, 10f, _uiSemiStyle);
+    public static readonly Font NumbersBig = Ui(_uiDisp, 19f, _uiDispStyle);
+    /// <summary>Monospace only for code, hashes and paths.</summary>
+    public static readonly Font Mono = new(Family("Cascadia Mono", "Consolas"), 9f);
+    public static readonly Font Icon = new(IconFamily, 11f);
+    public static readonly Font IconSmall = new(IconFamily, 9f);
+
+    public static GraphicsPath Rounded(RectangleF r, float radius)
+    {
+        var d = radius * 2;
+        var path = new GraphicsPath();
+        if (radius <= 0) { path.AddRectangle(r); return path; }
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    /// <summary>A soft drop shadow: offset downward with a short blur made of stacked alpha layers.</summary>
+    public static void SoftShadow(Graphics g, RectangleF r, float radius)
+    {
+        for (var i = 0; i < 4; i++)
+        {
+            var spread = 1 + i * 1.5f;
+            using var path = Rounded(new RectangleF(r.X - spread / 2, r.Y + 1 + i, r.Width + spread, r.Height + spread / 2), radius + spread / 2);
+            using var brush = new SolidBrush(Color.FromArgb(7 - i, Shadow));
+            g.FillPath(brush, path);
+        }
+    }
+}
+
+/// <summary>Icon glyphs from the Windows icon font (Segoe Fluent Icons / MDL2), one family everywhere.</summary>
+internal static class Glyph
+{
+    public const string Download = "";
+    public const string Upload = "";
+    public const string Folder = "";
+    public const string Globe = "";
+    public const string Cloud = "";
+    public const string History = "";
+    public const string Settings = "";
+    public const string More = "";
+    public const string Import = "";
+    public const string Pause = "";
+    public const string Play = "";
+    public const string Check = "";
+    public const string Cancel = "";
+    public const string Info = "";
+    public const string Shield = "";
 }

@@ -67,6 +67,8 @@ public sealed class Settings
     public HashSet<string> MeteredAllowed { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>"Leave X Mbps free": total download speed cap in megabits per second; null = no cap.</summary>
     public double? SpeedLimitMbps { get; set; }
+    /// <summary>Show speeds in megabits (Mbps, how internet plans are sold) instead of megabytes (MB/s, how files are sized).</summary>
+    public bool SpeedInBits { get; set; }
     public bool WatchClipboard { get; set; } = true;
     public bool AutoFindHashes { get; set; } = true;
     public int MaxConcurrentJobs { get; set; } = 3;

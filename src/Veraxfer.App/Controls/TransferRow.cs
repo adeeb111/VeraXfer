@@ -10,7 +10,7 @@ namespace Veraxfer.App.Controls;
 /// One transfer: name, progress line, segment map, smoothed speed, the Doctor's line, the badge,
 /// and one line per delivery destination. Pause/resume are instant; hover tint is instant.
 /// </summary>
-internal sealed class TransferRow : Panel
+internal sealed class TransferRow : CardPanel
 {
     private readonly JobManager _manager;
     private readonly TransferJob _job;
@@ -18,9 +18,10 @@ internal sealed class TransferRow : Panel
     private readonly Label _detail = new() { AutoSize = false, Font = Theme.Small, ForeColor = Theme.Muted, AutoEllipsis = true };
     private readonly Label _speed = new() { AutoSize = false, Font = Theme.Numbers, ForeColor = Theme.Text, TextAlign = ContentAlignment.MiddleRight };
     private readonly LinkLabel _verdict = new() { AutoSize = false, Font = Theme.Small, LinkColor = Theme.Muted, ActiveLinkColor = Theme.Accent, LinkBehavior = LinkBehavior.HoverUnderline, AutoEllipsis = true };
-    private readonly Label _badge = new() { AutoSize = true, Font = Theme.Small };
-    private readonly Button _pause = new() { FlatStyle = FlatStyle.Flat, Font = Theme.Small };
-    private readonly Button _menu = new() { FlatStyle = FlatStyle.Flat, Font = Theme.Small, Text = "⋯" };
+    private readonly StatusPill _badge = new();
+    private readonly PillButton _pause = new() { Kind = PillKind.Secondary, Height = 30 };
+    private readonly PillButton _inspect = new() { Kind = PillKind.Ghost, Height = 30, Text = "What's happening", IconGlyph = Glyph.Info };
+    private readonly PillButton _menu = new() { Kind = PillKind.Ghost, Height = 30, Text = "", IconGlyph = Glyph.More, AccessibleName = "More actions" };
     private readonly SegmentMapControl _map = new();
     private readonly Label _deliveries = new() { AutoSize = false, Font = Theme.Small, ForeColor = Theme.Text };
     private readonly Dictionary<string, int> _linkIndex = new();
@@ -29,22 +30,23 @@ internal sealed class TransferRow : Panel
 
     public TransferJob Job => _job;
     public event EventHandler? DoctorRequested;
+    public event EventHandler? InspectRequested;
 
     public TransferRow(JobManager manager, TransferJob job)
     {
         _manager = manager;
         _job = job;
-        BackColor = Theme.Surface;
-        Padding = new Padding(14, 10, 14, 10);
-        foreach (var b in new[] { _pause, _menu }) { b.FlatAppearance.BorderColor = Theme.Border; b.BackColor = Theme.Surface; }
+        Padding = new Padding(22, 12, 26, 14);
+        Margin = new Padding(0, 0, 0, 6);
         _pause.Click += (_, _) => TogglePause();
+        _inspect.Click += (_, _) => InspectRequested?.Invoke(this, EventArgs.Empty);
+        DoubleClick += (_, _) => InspectRequested?.Invoke(this, EventArgs.Empty);
         _menu.Click += (_, _) => ShowMenu();
         _verdict.LinkClicked += (_, _) => DoctorRequested?.Invoke(this, EventArgs.Empty);
 
-        Controls.AddRange(new Control[] { _name, _detail, _speed, _map, _verdict, _badge, _pause, _menu, _deliveries });
+        Controls.AddRange(new Control[] { _name, _detail, _speed, _map, _verdict, _badge, _inspect, _pause, _menu, _deliveries });
+        foreach (Control c in Controls) if (c is Label) c.BackColor = Theme.Surface;
         Resize += (_, _) => LayoutChildren();
-        MouseEnter += (_, _) => BackColor = Theme.Background;
-        MouseLeave += (_, _) => BackColor = Theme.Surface;
         UpdateFromJob(force: true);
     }
 
@@ -53,21 +55,28 @@ internal sealed class TransferRow : Panel
         var w = ClientSize.Width - Padding.Horizontal;
         if (w < 300) return; // not laid out yet
         var x = Padding.Left;
+        var top = Padding.Top;
         var showMap = _job.Kind == JobKind.Download;
-        _name.SetBounds(x, 8, w - 260, 22);
-        _speed.SetBounds(x + w - 250, 8, 120, 22);
-        _pause.SetBounds(x + w - 120, 6, 80, 26);
-        _menu.SetBounds(x + w - 34, 6, 34, 26);
-        _detail.SetBounds(x, 30, w - 260, 18);
+        var inspectW = _job.Downloader != null ? _inspect.PreferredWidthFor() : 0;
+        _inspect.Visible = inspectW > 0;
+        var right = x + w;
+        _menu.SetBounds(right - 34, top, 34, 30);
+        var pauseW = _pause.Visible ? 96 : 0;
+        _pause.SetBounds(right - 34 - 8 - pauseW, top, pauseW, 30);
+        _inspect.SetBounds(_pause.Left - (pauseW > 0 ? 8 : 0) - inspectW, top, inspectW, 30);
+        _speed.SetBounds(_inspect.Left - 136, top + 4, 124, 24);
+        var nameW = Math.Max(120, _speed.Left - x - 12);
+        _name.SetBounds(x, top + 2, nameW, 26);
+        _detail.SetBounds(x, top + 30, nameW, 20);
         _map.Visible = showMap;
-        _map.SetBounds(x, 52, w, 12);
-        var y = showMap ? 68 : 52;
-        _verdict.SetBounds(x, y, w - 220, 18);
-        _badge.Location = new Point(x + w - _badge.PreferredWidth, y);
+        _map.SetBounds(x, top + 58, w, 14);
+        var y = showMap ? top + 82 : top + 58;
+        _verdict.SetBounds(x, y + 2, Math.Max(100, w - _badge.Width - 16), 20);
+        _badge.Location = new Point(right - _badge.Width, y);
         var lines = _job.Deliveries.Count;
         _deliveries.Visible = lines > 0;
-        _deliveries.SetBounds(x, y + 22, w, lines * 18);
-        var height = y + 26 + lines * 18 + 6;
+        _deliveries.SetBounds(x, y + 28, w, lines * 20);
+        var height = y + 30 + lines * 20 + Padding.Bottom;
         if (Height != height) Height = height;
     }
 
@@ -121,7 +130,7 @@ internal sealed class TransferRow : Panel
         _detail.ForeColor = _job.State is JobState.Failed or JobState.VerificationFailed ? Theme.Failure : Theme.Muted;
 
         if (force || _ticks % 5 == 0)
-            _speed.Text = d?.State == DownloadState.Downloading ? $"{d.Speed.Current / 1_048_576,6:0.0} MB/s" : "";
+            _speed.Text = d?.State == DownloadState.Downloading ? Units.Speed(d.Speed.Current).Trim() : "";
 
         if (d != null && total > 0) _map.SetSegments(total, d.Segments, IndexOfLink);
 
@@ -133,12 +142,16 @@ internal sealed class TransferRow : Panel
         _verdict.Visible = verdict != null;
 
         SetBadge();
-        _pause.Text = _job.State is JobState.Running or JobState.Delivering or JobState.Queued ? "Pause" : "Resume";
-        _pause.Visible = _job.State is not (JobState.Completed or JobState.VerificationFailed);
+        var running = _job.State is JobState.Running or JobState.Delivering or JobState.Queued;
+        var pauseText = running ? "Pause" : "Resume";
+        if (_pause.Text != pauseText) { _pause.Text = pauseText; _pause.IconGlyph = running ? Glyph.Pause : Glyph.Play; }
+        var showPause = _job.State is not (JobState.Completed or JobState.VerificationFailed);
+        if (_pause.Visible != showPause) { _pause.Visible = showPause; force = true; }
 
         if (_job.Deliveries.Count > 0)
             _deliveries.Text = string.Join("\n", _job.Deliveries.Select(DeliveryLine));
 
+        if ((_job.Downloader != null) != _inspect.Visible) force = true;
         if (_lastDeliveryCount != _job.Deliveries.Count || force)
         {
             _lastDeliveryCount = _job.Deliveries.Count;
@@ -146,7 +159,7 @@ internal sealed class TransferRow : Panel
         }
         else
         {
-            _badge.Location = new Point(Padding.Left + ClientSize.Width - Padding.Horizontal - _badge.PreferredWidth, _verdict.Top);
+            _badge.Location = new Point(Padding.Left + ClientSize.Width - Padding.Horizontal - _badge.Width, _verdict.Top - 2);
         }
     }
 
@@ -169,17 +182,18 @@ internal sealed class TransferRow : Panel
     private void SetBadge()
     {
         var v = _job.Verification;
-        (string text, Color color) = _job.State switch
+        (string text, Color fg, Color bg) = _job.State switch
         {
-            JobState.VerificationFailed => ("Verification failed", Theme.Failure),
-            JobState.Completed or JobState.PartlyDelivered or JobState.Delivering when v?.State == VerificationState.Verified => ("Verified", Theme.Accent),
-            JobState.Completed or JobState.PartlyDelivered or JobState.Delivering when v?.State == VerificationState.WeakMatch => ("Weaker match", Theme.Warning),
-            JobState.Completed when _job.Kind == JobKind.Upload => ("Sent", Theme.Accent),
-            JobState.Completed => ("Not checked", Theme.Muted),
-            _ => ("", Theme.Muted),
+            JobState.VerificationFailed => ("Verification failed", Theme.Failure, Theme.FailureTint),
+            JobState.Completed or JobState.PartlyDelivered or JobState.Delivering when v?.State == VerificationState.Verified => ("Verified", Theme.Success, Theme.SuccessTint),
+            JobState.Completed or JobState.PartlyDelivered or JobState.Delivering when v?.State == VerificationState.WeakMatch => ("Weaker match", Theme.Warning, Theme.WarningTint),
+            JobState.Completed when _job.Kind == JobKind.Upload => ("Sent", Theme.Accent, Theme.AccentTint),
+            JobState.Completed => ("Not checked", Theme.Muted, Theme.Background),
+            JobState.Failed => ("Stopped", Theme.Failure, Theme.FailureTint),
+            JobState.Paused => ("Paused", Theme.Muted, Theme.Background),
+            _ => ("", Theme.Muted, Theme.Background),
         };
-        _badge.Text = text;
-        _badge.ForeColor = color;
+        _badge.Set(text, fg, bg, text == "Verified" ? Glyph.Check : null);
         _badge.Visible = text.Length > 0;
     }
 
