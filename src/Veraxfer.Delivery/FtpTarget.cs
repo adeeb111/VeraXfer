@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using FluentFTP;
 using FluentFTP.Exceptions;
 using Veraxfer.Engine.Delivery;
+using Veraxfer.Engine.Download;
 
 namespace Veraxfer.Delivery;
 
@@ -19,6 +20,10 @@ public sealed class FtpTarget : IDeliveryTarget
 
     public DestinationProfile Profile { get; }
     public bool Encrypted => Profile.Protocol == DeliveryProtocol.Ftps;
+
+    /// <summary>Shared speed limits (null = unlimited): uploads read the local file through one, downloads write through the other.</summary>
+    public RateLimiter? UploadLimiter { get; init; }
+    public RateLimiter? DownloadLimiter { get; init; }
 
     public FtpTarget(DestinationProfile profile, ISecretStore secrets, HostKeyStore hostKeys)
     {
@@ -45,7 +50,9 @@ public sealed class FtpTarget : IDeliveryTarget
             client.Config.ReadTimeout = 20000;              /* a server that stops answering cannot hold VeraXfer forever */
             client.Config.DataConnectionConnectTimeout = 20000;
             client.Config.DataConnectionReadTimeout = 30000;
-            client.Config.EncryptionMode = Encrypted ? FtpEncryptionMode.Explicit : FtpEncryptionMode.None;
+            /* Port 990 is FTPS where TLS starts at once ("implicit"); any other port asks for TLS first ("explicit"). */
+            client.Config.EncryptionMode = !Encrypted ? FtpEncryptionMode.None
+                : Profile.Port == 990 ? FtpEncryptionMode.Implicit : FtpEncryptionMode.Explicit;
             /* Passive data connections always go to the server VeraXfer is talking to, never to an
                address the server names in its reply (which could point anywhere on your network). */
             client.Config.DataConnectionType = FtpDataConnectionType.PASVUSE;
@@ -152,7 +159,8 @@ public sealed class FtpTarget : IDeliveryTarget
     public async Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct)
     {
         var p = progress == null ? null : new Progress<FtpProgress>(x => progress.Report(x.TransferredBytes));
-        var status = await Client.UploadFile(localPath, remotePath, FtpRemoteExists.Overwrite, false, FtpVerify.None, p, ct).ConfigureAwait(false);
+        await using var source = ThrottledStream.Wrap(File.OpenRead(localPath), UploadLimiter, ct);
+        var status = await Client.UploadStream(source, remotePath, FtpRemoteExists.Overwrite, false, p, ct).ConfigureAwait(false);
         if (status == FtpStatus.Failed) throw new IOException($"Upload to {Profile.Name} failed.");
     }
 
@@ -194,11 +202,28 @@ public sealed class FtpTarget : IDeliveryTarget
             .Take(RemoteLimits.MaxListing).ToList();
     }
 
-    public async Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct)
+    public async Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct, long resumeFrom = 0)
     {
-        var p = progress == null ? null : new Progress<FtpProgress>(x => progress.Report(x.TransferredBytes));
-        if (await Client.DownloadFile(localPath, remotePath, FtpLocalExists.Overwrite, FtpVerify.None, p, ct).ConfigureAwait(false) == FtpStatus.Failed)
-            throw new IOException($"Download of {remotePath} from {Profile.Name} failed.");
+        var p = progress == null ? null : new Progress<FtpProgress>(x => progress.Report(resumeFrom + x.TransferredBytes));
+        var file = new FileStream(localPath, resumeFrom > 0 ? FileMode.Open : FileMode.Create, FileAccess.Write);
+        if (resumeFrom > 0) { file.SetLength(resumeFrom); file.Position = resumeFrom; }
+        await using (var local = ThrottledStream.Wrap(file, DownloadLimiter, ct))
+        {
+            /* restartPosition: the server sends from that byte on (REST), so a resumed copy only fetches the rest. */
+            if (!await Client.DownloadStream(local, remotePath, resumeFrom, p, ct).ConfigureAwait(false))
+                throw new IOException($"Download of {remotePath} from {Profile.Name} failed.");
+            await local.FlushAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    public async Task<DateTime?> RemoteModifiedAsync(string remotePath, CancellationToken ct)
+    {
+        try
+        {
+            var t = await Client.GetModifiedTime(remotePath, ct).ConfigureAwait(false);
+            return t == DateTime.MinValue ? null : t.ToUniversalTime();
+        }
+        catch (FtpCommandException) { return null; }
     }
 
     public async ValueTask DisposeAsync()
@@ -217,12 +242,13 @@ public sealed class FtpTarget : IDeliveryTarget
 public static class DeliveryTargets
 {
     /// <summary>The factory handed to JobManager.TargetFactory.</summary>
-    public static Func<DestinationProfile, IDeliveryTarget> Factory(ISecretStore secrets, HostKeyStore hostKeys) =>
+    public static Func<DestinationProfile, IDeliveryTarget> Factory(ISecretStore secrets, HostKeyStore hostKeys,
+        RateLimiter? uploadLimiter = null, RateLimiter? downloadLimiter = null) =>
         p => p.Protocol switch
         {
-            DeliveryProtocol.Sftp => new SftpTarget(p, secrets, hostKeys),
-            DeliveryProtocol.Scp => new ScpTarget(p, secrets, hostKeys),
-            DeliveryProtocol.Ftp or DeliveryProtocol.Ftps => new FtpTarget(p, secrets, hostKeys),
+            DeliveryProtocol.Sftp => new SftpTarget(p, secrets, hostKeys) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
+            DeliveryProtocol.Scp => new ScpTarget(p, secrets, hostKeys) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
+            DeliveryProtocol.Ftp or DeliveryProtocol.Ftps => new FtpTarget(p, secrets, hostKeys) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
             _ => throw new NotSupportedException($"Unknown protocol {p.Protocol} for {p.Name}."),
         };
 }

@@ -72,7 +72,7 @@ internal sealed class MainForm : Form
         _broker = new SecretBroker(_store) { Ask = AskSecret };
         _manager.Secrets = _broker;
         _manager.HostKeys.ApproveNewHost = ApproveHost;
-        _manager.TargetFactory = DeliveryTargets.Factory(_manager.Secrets, _manager.HostKeys);
+        _manager.TargetFactory = DeliveryTargets.Factory(_manager.Secrets, _manager.HostKeys, _manager.UploadLimiter, _manager.Limiter);
 
         _network = new NetworkView(_manager);
         _explorer = new ExplorerView(_manager);
@@ -109,8 +109,42 @@ internal sealed class MainForm : Form
                     MessageBoxButtons.OK, MessageBoxIcon.Warning)));
         };
 
-        ShowSection("Transfers");
+        RestorePlacement();
         UpdateEmpty();
+    }
+
+    /// <summary>
+    /// Size, position, maximised and the last section come back as they were. A position that no
+    /// longer fits any screen (a monitor was unplugged) falls back to centred on the main screen.
+    /// </summary>
+    private void RestorePlacement()
+    {
+        var w = _manager.Settings.Window;
+        var section = w?.Section is { } s && _sections.ContainsKey(s) ? s : "Transfers";
+        if (w != null && w.Width >= MinimumSize.Width && w.Height >= MinimumSize.Height)
+        {
+            var bounds = new Rectangle(w.X, w.Y, w.Width, w.Height);
+            /* At least the title bar must be visible on some screen. */
+            var title = new Rectangle(bounds.X, bounds.Y, bounds.Width, 40);
+            if (Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(title)))
+            {
+                StartPosition = FormStartPosition.Manual;
+                Bounds = bounds;
+                if (w.Maximized) WindowState = FormWindowState.Maximized;
+            }
+        }
+        ShowSection(section);
+    }
+
+    private void SavePlacement()
+    {
+        var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        _manager.Settings.Window = new WindowPlacement
+        {
+            X = b.X, Y = b.Y, Width = b.Width, Height = b.Height,
+            Maximized = WindowState == FormWindowState.Maximized, Section = _section,
+        };
+        try { _manager.SaveSettings(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     private int RowWidth => Math.Max(300, _transfers.ClientSize.Width - 8);
@@ -607,6 +641,7 @@ internal sealed class MainForm : Form
             e.Cancel = true;
             return;
         }
+        SavePlacement();
         base.OnFormClosing(e);
     }
 

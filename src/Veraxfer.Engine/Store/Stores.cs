@@ -117,11 +117,25 @@ public static class SafeFile
         WriteAtomic(path, fs => fs.Write(bytes), keepBackup);
 }
 
+public sealed class WindowPlacement
+{
+    public int X { get; set; }
+    public int Y { get; set; }
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public bool Maximized { get; set; }
+    public string? Section { get; set; }
+}
+
 public sealed class Settings
 {
     public HashSet<string> MeteredAllowed { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>"Leave X Mbps free": total download speed cap in megabits per second; null = no cap.</summary>
     public double? SpeedLimitMbps { get; set; }
+    /// <summary>Same for uploads (deliveries to servers), all destinations together; null = no cap.</summary>
+    public double? UploadLimitMbps { get; set; }
+    /// <summary>Where the window was last time (restored only if it still fits a screen).</summary>
+    public WindowPlacement? Window { get; set; }
     /// <summary>Show speeds in megabits (Mbps, how internet plans are sold) instead of megabytes (MB/s, how files are sized).</summary>
     public bool SpeedInBits { get; set; }
     public bool WatchClipboard { get; set; } = true;

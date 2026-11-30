@@ -231,7 +231,14 @@ public interface IDeliveryTarget : IAsyncDisposable
 
     Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct);
 
-    Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct);
+    /// <summary>
+    /// Copies a remote file to localPath. With resumeFrom &gt; 0 the local file is kept and the rest is
+    /// appended, starting at that byte. Progress reports the total bytes in the local file.
+    /// </summary>
+    Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct, long resumeFrom = 0);
+
+    /// <summary>The remote file's last-modified time (UTC), or null when the server cannot say.</summary>
+    Task<DateTime?> RemoteModifiedAsync(string remotePath, CancellationToken ct);
 }
 
 public static class RemotePath
