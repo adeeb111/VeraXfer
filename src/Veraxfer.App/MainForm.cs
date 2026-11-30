@@ -47,6 +47,8 @@ internal sealed partial class MainForm : Form
     private readonly ExplorerView _explorer;
     private readonly DestinationsView _destinations;
     private readonly HistoryView _history;
+    private readonly CertificatesView _certificates;
+    private readonly System.Windows.Forms.Timer _certTimer = new() { Interval = 6 * 60 * 60 * 1000 };
     private readonly CancellationTokenSource _pipeCts = new();
     private readonly List<TransferJob> _pausedBySleep = new();
     private ClipboardWatcher? _clipboard;
@@ -82,6 +84,7 @@ internal sealed partial class MainForm : Form
         _explorer = new ExplorerView(_manager);
         _destinations = new DestinationsView(_manager);
         _history = new HistoryView(_manager);
+        _certificates = new CertificatesView(_manager);
 
         BuildNav();
         BuildHeader();
@@ -105,6 +108,10 @@ internal sealed partial class MainForm : Form
         Load += (_, _) =>
         {
             _manager.RestoreQueue();
+            /* Certificate reminders: shortly after start, then every 6 hours. */
+            _certTimer.Tick += async (_, _) => await RemindCertificatesAsync();
+            _certTimer.Start();
+            BeginInvoke(new Action(async () => { await Task.Delay(TimeSpan.FromSeconds(20)); await RemindCertificatesAsync(); }));
             _ = Task.Run(() => PipeServerAsync(_pipeCts.Token));
             _clipboard = new ClipboardWatcher();
             _clipboard.Changed += (_, _) => OnClipboard();
@@ -157,7 +164,7 @@ internal sealed partial class MainForm : Form
     private static readonly (string Name, string Glyph)[] NavSections =
     {
         ("Transfers", Glyph.Download), ("Explorer", Glyph.Folder), ("Network", Glyph.Globe),
-        ("Destinations", Glyph.Cloud), ("History", Glyph.History),
+        ("Destinations", Glyph.Cloud), ("History", Glyph.History), ("Certificates", "\uEB95"),
     };
 
     private void BuildNav()
@@ -287,6 +294,7 @@ internal sealed partial class MainForm : Form
         _sections["Network"] = _network;
         _sections["Destinations"] = _destinations;
         _sections["History"] = _history;
+        _sections["Certificates"] = _certificates;
         foreach (var c in _sections.Values) { c.Dock = DockStyle.Fill; c.Visible = false; _content.Controls.Add(c); }
     }
 
@@ -597,6 +605,36 @@ internal sealed partial class MainForm : Form
             _bannerShownAt = DateTime.UtcNow;
         }
         catch (System.Runtime.InteropServices.ExternalException) { }
+    }
+
+    /// <summary>
+    /// A Windows notification when a watched certificate or CRL is 30, 7 or 1 days from expiry (each
+    /// once). Clicking it opens the calendar.
+    /// </summary>
+    private async Task RemindCertificatesAsync()
+    {
+        var w = _manager.Settings.Certificates;
+        List<Engine.Verify.CertEntry> entries;
+        try { entries = await CertificatesView.CollectAsync(_manager, CancellationToken.None); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
+        var now = DateTime.Now;
+        var due = new List<string>();
+        foreach (var e in entries.Where(e => e.Expires != DateTime.MaxValue))
+        {
+            if (Engine.Verify.CertificateCalendar.DueReminder(e, now, w.Reminded) is not { } at) continue;
+            /* This threshold and the wider ones are done: no "30 days" note after a "7 days" one. */
+            foreach (var t in Engine.Verify.CertificateCalendar.RemindAt.Where(t => t >= at)) w.Reminded.Add($"{e.Key}|{t}");
+            var left = e.DaysLeft(now);
+            due.Add(left < 0 ? $"{e.Name}: expired" : $"{e.Name}: {left} day{(left == 1 ? "" : "s")} left");
+        }
+        if (due.Count == 0 || IsDisposed) return;
+        _manager.SaveSettings();
+        var icon = new NotifyIcon { Icon = Icon ?? SystemIcons.Information, Visible = true, Text = "VeraXfer" };
+        icon.BalloonTipClicked += (_, _) => { ShowSection("Certificates"); Activate(); };
+        icon.BalloonTipClosed += (_, _) => icon.Dispose();
+        icon.ShowBalloonTip(10_000, due.Count == 1 ? "A certificate expires soon" : $"{due.Count} certificates expire soon",
+            string.Join("\n", due.Take(4)) + (due.Count > 4 ? "\n…" : ""), ToolTipIcon.Warning);
+        _ = Task.Delay(TimeSpan.FromSeconds(30)).ContinueWith(_ => { if (!IsDisposed) BeginInvoke(new Action(icon.Dispose)); }, TaskScheduler.Default);
     }
 
     private void HideBanner() { _banner.Visible = false; _bannerUrl = null; }
