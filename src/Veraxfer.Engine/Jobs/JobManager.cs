@@ -219,6 +219,17 @@ public sealed class JobManager : IDisposable
 
     public TransferJob AddDownload(DownloadRequest request)
     {
+        /* A sign-in you chose to remember (or Windows sign-in you allowed) for this site goes with it. */
+        if (request.SignIn == null)
+        {
+            var origin = WebSignIn.OriginOf(request.Url);
+            if (Settings.WindowsSignInSites.Contains(origin.GetLeftPart(UriPartial.Authority), StringComparer.OrdinalIgnoreCase))
+                request = request with { SignIn = WebSignIn.Windows(origin) };
+            /* The vault is only opened for a site known to have a remembered sign-in, so other downloads never ask for the master password. */
+            else if (Settings.RememberedSignInSites.Contains(origin.GetLeftPart(UriPartial.Authority), StringComparer.OrdinalIgnoreCase)
+                     && Secrets.Get(WebSignIn.SecretKey(origin)) is { } saved && saved.IndexOf('\n') is var nl and > 0)
+                request = request with { SignIn = WebSignIn.Password(origin, new[] { "Basic", "Digest", "NTLM", "Negotiate" }, saved[..nl], saved[(nl + 1)..]) };
+        }
         /* A download with no recipe of its own gets its category's default one (Software → its folder, SHA-256 rule...). */
         if (ApplyCategoryRecipes && request.Recipe == null)
         {
@@ -283,6 +294,19 @@ public sealed class JobManager : IDisposable
     /// already saved is kept only if the server proves it is the same file (same address path, size
     /// and version tag); otherwise the download starts again.
     /// </summary>
+    /// <summary>Retries a download that stopped at a sign-in, now with one (for its own site only).</summary>
+    public bool SignInAndRetry(TransferJob job, System.Net.ICredentials signIn)
+    {
+        if (job.Kind != JobKind.Download || job.Request == null) return false;
+        lock (_lock)
+        {
+            if (job.Active || job.State is not JobState.Failed) return false;
+            job.Request = job.Request with { SignIn = signIn };
+        }
+        Resume(job);
+        return true;
+    }
+
     public bool UseNewLink(TransferJob job, Uri url)
     {
         if (job.Kind != JobKind.Download || job.Request == null) return false;
@@ -656,6 +680,19 @@ public sealed class JobManager : IDisposable
         };
         var to = job.Deliveries.Select(r => r.Destination.Protocol.ToString().ToUpperInvariant()).Distinct().ToList();
         return to.Count == 0 ? from + " → This PC" : from + " → " + string.Join(", ", to);
+    }
+
+    /// <summary>Records a file another tool fetched (winget) in History, with the SHA-256 calculated here.</summary>
+    public TransferRecord RecordExternal(string source, string path, string sha256, string proof, DateTime started)
+    {
+        var record = new TransferRecord
+        {
+            Id = Guid.NewGuid(), Source = source, FileName = Path.GetFileName(path), LocalPath = path, Size = new FileInfo(path).Length,
+            Started = started, Finished = DateTime.Now, State = JobState.Completed.ToString(), Verification = "Not checked", Sha256 = sha256,
+            Proof = proof, Transport = "Windows Package Manager → This PC",
+        };
+        History.Upsert(record);
+        return record;
     }
 
     /// <summary>Makes the saved proxy choice the one new connections use.</summary>

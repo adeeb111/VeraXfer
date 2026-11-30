@@ -71,6 +71,9 @@ public sealed partial class SegmentedDownloader
         return false;
     }
 
+    /// <summary>The site asked for a user name and password; the app asks you and retries.</summary>
+    public SignInRequiredException? SignInChallenge { get; private set; }
+
     /// <summary>The run stopped because a time-limited link ran out; a fresh link continues it.</summary>
     public bool LinkExpired { get; private set; }
     public bool Segmented => _probe?.CanSegment == true;
@@ -248,7 +251,7 @@ public sealed partial class SegmentedDownloader
     public async Task RunAsync(CancellationToken ct)
     {
         Started = DateTime.Now;
-        _clients = new LinkHttpClientFactory { HandlerOverride = LabHandler };
+        _clients = new LinkHttpClientFactory { HandlerOverride = LabHandler, Credentials = _request.SignIn };
         _clients.ConnectionOpened += OnConnectionOpened;
         using var tickCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
@@ -312,7 +315,8 @@ public sealed partial class SegmentedDownloader
         catch (Exception ex)
         {
             FlushAndCheckpoint();
-            LinkExpired = ex is HttpRequestException { StatusCode: { } status } && LinkExpiry.MeansExpired(status, _request.Url, BytesDone > 0);
+            SignInChallenge = ex as SignInRequiredException;
+            LinkExpired = SignInChallenge == null && ex is HttpRequestException { StatusCode: { } status } && LinkExpiry.MeansExpired(status, _request.Url, BytesDone > 0);
             FailedOnNetwork = !LinkExpired && IsNetworkLoss(ex);
             /* A refused secure connection gets its reason in words (expired, wrong name, an inspecting proxy...). */
             var tls = TlsCheck.IsTlsFailure(ex) ? await TlsCheck.ExplainAsync(_probe?.FinalUri ?? _request.Url, CancellationToken.None).ConfigureAwait(false) : null;

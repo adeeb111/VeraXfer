@@ -28,6 +28,9 @@ public sealed class LinkHttpClientFactory : IDisposable
     /// <summary>Transfer Lab (tests only): a stand-in handler per link, to cut a link or a connection on purpose.</summary>
     internal Func<LinkInfo?, HttpMessageHandler>? HandlerOverride { get; init; }
 
+    /// <summary>Sign-ins keyed by site (a CredentialCache), so each goes only to its own site.</summary>
+    public ICredentials? Credentials { get; init; }
+
     private HttpClient Create(LinkInfo? link)
     {
         if (HandlerOverride != null)
@@ -39,6 +42,8 @@ public sealed class LinkHttpClientFactory : IDisposable
             AutomaticDecompression = DecompressionMethods.None, /* byte ranges must stay raw */
             AllowAutoRedirect = false, /* redirects are followed by hand so auth headers never leak across origins */
             UseCookies = false,
+            Credentials = Credentials,
+            PreAuthenticate = false,
         };
         if (link is { Unbound: false })
             handler.ConnectCallback = (ctx, ct) => ConnectBoundAsync(link, ctx, ct);

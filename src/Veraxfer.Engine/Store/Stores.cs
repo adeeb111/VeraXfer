@@ -169,6 +169,10 @@ public sealed class Settings
     public string ScheduleText => ScheduleFrom is { } f && ScheduleTo is { } t ? $"{f:hh\\:mm}–{t:hh\\:mm}" : "";
 
     public List<Recipe> Recipes { get; set; } = new();
+    /// <summary>Sites (scheme://host:port) you allowed to use your Windows sign-in.</summary>
+    public List<string> WindowsSignInSites { get; set; } = new();
+    /// <summary>Sites with a sign-in you chose to remember (the sign-in itself is in the encrypted store).</summary>
+    public List<string> RememberedSignInSites { get; set; } = new();
     /// <summary>Default recipe per category (Documents, Software, Archives, Media, Other), by recipe name.</summary>
     public Dictionary<string, string> CategoryRecipes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Finished transfers leave the Transfers list after this many hours (History keeps them); null = never.</summary>
