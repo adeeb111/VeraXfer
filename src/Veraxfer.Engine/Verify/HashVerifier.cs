@@ -5,7 +5,7 @@ namespace Veraxfer.Engine.Verify;
 /// <summary>What the check proved. SizeOnly is used for deliveries; WeakMatch for a pasted MD5/SHA-1.</summary>
 public enum VerificationState { Verified, VerificationFailed, WeakMatch, SizeOnly, NotChecked }
 
-public enum HashSource { None, Sidecar, UserPasted, Manifest, PageSuggestion }
+public enum HashSource { None, Sidecar, UserPasted, Manifest, PageSuggestion, Release }
 
 public sealed record VerificationResult(VerificationState State, string? ActualSha256, string? Expected, HashSource Source)
 {
@@ -14,7 +14,7 @@ public sealed record VerificationResult(VerificationState State, string? ActualS
     /// page). A match then proves the copy is intact, not that the server is honest: a tampered
     /// server can serve a matching hash too. Only a hash you supplied earns "Verified".
     /// </summary>
-    public bool FromSameServer => Source is HashSource.Sidecar or HashSource.PageSuggestion;
+    public bool FromSameServer => Source is HashSource.Sidecar or HashSource.PageSuggestion or HashSource.Release;
 
     public string Label => State switch
     {

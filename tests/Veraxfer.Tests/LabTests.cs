@@ -196,3 +196,171 @@ public class DoctorCheckTests
         Assert.False(SegmentedDownloader.IsNetworkLoss(new IOException("There is not enough space on the disk.")));
     }
 }
+
+/// <summary>Mirrors: the same file from two servers, a third with a different size that must be left out.</summary>
+public class MirrorTests : IDisposable
+{
+    private readonly byte[] _file = RandomNumberGenerator.GetBytes(10 * 1024 * 1024);
+    private readonly List<HttpListener> _servers = new();
+    private readonly Dictionary<string, long> _served = new();
+    private readonly string _out = Directory.CreateTempSubdirectory("vxmirror").FullName;
+
+    public void Dispose()
+    {
+        foreach (var s in _servers) s.Close();
+        try { Directory.Delete(_out, true); } catch (IOException) { }
+    }
+
+    private string Server(string name, int extraBytes = 0)
+    {
+        var (listener, prefix) = TestHttp.Start(43000 + _servers.Count * 1000, 43999 + _servers.Count * 1000);
+        _servers.Add(listener);
+        var body = extraBytes == 0 ? _file : _file.Concat(new byte[extraBytes]).ToArray();
+        lock (_served) _served[name] = 0;
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync(); } catch (Exception) { return; }
+                _ = Task.Run(async () =>
+                {
+                    var res = ctx.Response;
+                    try
+                    {
+                        res.Headers["ETag"] = $"\"{name}\"";
+                        res.Headers["Accept-Ranges"] = "bytes";
+                        long from = 0, to = body.Length - 1;
+                        if (ctx.Request.Headers["Range"] is { } range)
+                        {
+                            var spec = range["bytes=".Length..].Split('-');
+                            from = long.Parse(spec[0]);
+                            if (spec[1].Length > 0) to = long.Parse(spec[1]);
+                            res.StatusCode = 206;
+                            res.Headers["Content-Range"] = $"bytes {from}-{to}/{body.Length}";
+                        }
+                        /* A mirror never sees the main server's cookie. */
+                        if (name != "main" && ctx.Request.Headers["Cookie"] != null) { res.StatusCode = 400; res.Close(); return; }
+                        res.ContentLength64 = to - from + 1;
+                        for (var p = from; p <= to; p += 65536)
+                        {
+                            var n = (int)Math.Min(65536, to - p + 1);
+                            await res.OutputStream.WriteAsync(body.AsMemory((int)p, n));
+                            lock (_served) _served[name] += n;
+                            await Task.Delay(6);
+                        }
+                        res.Close();
+                    }
+                    catch (Exception) { try { res.Abort(); } catch (Exception) { } }
+                });
+            }
+        });
+        return prefix + "file.bin";
+    }
+
+    private SegmentedDownloader New(string main, IEnumerable<string> mirrors, bool withHash = true) => new(new DownloadRequest
+    {
+        Url = new Uri(main), OutputFolder = _out, FileName = "file.bin", AutoFindHash = false, CookieHeader = "session=main-only",
+        ExpectedSha256 = withHash ? Convert.ToHexString(SHA256.HashData(_file)) : null,
+        Mirrors = mirrors.Select(m => new Uri(m)).ToList(),
+    }, new LinkManager(), new RateLimiter())
+    {
+        LabLinks = new[] { new LinkInfo("lab", "Lab link", LinkKind.Ethernet, -1, -1, IPAddress.Loopback, null, false) },
+        LabHandler = _ => new SocketsHttpHandler(),
+    };
+
+    [Fact]
+    public async Task Pieces_come_from_the_mirror_and_a_different_size_mirror_is_left_out()
+    {
+        var main = Server("main");
+        var good = Server("good");
+        var bad = Server("bad", extraBytes: 1);
+        var d = New(main, new[] { bad, good });
+        var run = d.RunAsync(CancellationToken.None);
+        Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(120))));
+        Assert.True(d.State == DownloadState.Completed, d.Error);
+        Assert.Equal(_file, File.ReadAllBytes(Path.Combine(_out, "file.bin")));
+        Assert.Contains(d.Story, s => s.Text.Contains("different size"));
+        lock (_served) Assert.True(_served["good"] > 0, "the good mirror sent nothing");
+    }
+
+    [Fact]
+    public async Task Without_a_hash_mirrors_are_not_used()
+    {
+        var main = Server("main");
+        var good = Server("good");
+        var d = New(main, new[] { good }, withHash: false);
+        await d.RunAsync(CancellationToken.None);
+        Assert.Equal(DownloadState.Completed, d.State);
+        Assert.Contains(d.Story, s => s.Text.Contains("can't be trusted"));
+        lock (_served) Assert.Equal(0, _served["good"]);
+    }
+}
+
+public class SourceParserTests
+{
+    [Theory]
+    [InlineData("https://github.com/owner/repo", "owner", "repo", null, null)]
+    [InlineData("owner/repo", "owner", "repo", null, null)]
+    [InlineData("https://github.com/owner/repo/releases/latest", "owner", "repo", null, null)]
+    [InlineData("https://github.com/owner/repo/releases/tag/v1.2", "owner", "repo", "v1.2", null)]
+    [InlineData("https://github.com/owner/repo/releases/download/v1.2/tool.zip", "owner", "repo", "v1.2", "tool.zip")]
+    public void GitHub_addresses_are_read(string text, string owner, string repo, string? tag, string? asset)
+    {
+        Assert.True(GitHubReleases.TryParse(text, out var o, out var r, out var t, out var a));
+        Assert.Equal((owner, repo, tag, asset), (o, r, t, a));
+    }
+
+    [Theory]
+    [InlineData("https://gitlab.com/owner/repo")]
+    [InlineData("http://github.com/owner/repo")]
+    [InlineData("https://github.com/owner/repo/issues/1")]
+    [InlineData("https://github.com/../repo")]
+    public void Other_addresses_are_not(string text) => Assert.False(GitHubReleases.TryParse(text, out _, out _, out _, out _));
+
+    [Fact]
+    public void A_release_lists_digests_and_ignores_foreign_addresses()
+    {
+        var hash = new string('d', 64);
+        var json = $$"""
+        {"tag_name":"v2.0","name":"Two","published_at":"2026-11-01T10:00:00Z","assets":[
+          {"name":"tool.zip","size":1234,"browser_download_url":"https://github.com/o/r/releases/download/v2.0/tool.zip","digest":"sha256:{{hash}}"},
+          {"name":"evil.zip","size":1,"browser_download_url":"https://evil.example.com/evil.zip"},
+          {"name":"SHA256SUMS","size":100,"browser_download_url":"https://github.com/o/r/releases/download/v2.0/SHA256SUMS"}]}
+        """;
+        var rel = GitHubReleases.ParseRelease("o", "r", json);
+        Assert.Equal("v2.0", rel.Tag);
+        Assert.Equal(new[] { "tool.zip", "SHA256SUMS" }, rel.Assets.Select(a => a.Name).ToArray());
+        Assert.Equal(hash, rel.Assets[0].Sha256);
+        Assert.True(GitHubReleases.IsSumsFile(rel.Assets[1]));
+    }
+
+    [Fact]
+    public void A_metalink_gives_hash_and_mirrors_best_first()
+    {
+        var hash = new string('e', 64);
+        var xml = $"""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <metalink xmlns="urn:ietf:params:xml:ns:metalink">
+          <file name="../../image.iso">
+            <size>1000</size>
+            <hash type="sha-256">{hash}</hash>
+            <url priority="2">https://mirror2.example.com/image.iso</url>
+            <url priority="1">https://mirror1.example.com/image.iso</url>
+            <url priority="3">ftp://old.example.com/image.iso</url>
+          </file>
+        </metalink>
+        """;
+        var file = Assert.Single(Metalink.Parse(xml));
+        Assert.Equal("image.iso", file.Name);
+        Assert.Equal(hash, file.Sha256);
+        Assert.Equal(new[] { "mirror1.example.com", "mirror2.example.com" }, file.Urls.Select(u => u.Host).ToArray());
+    }
+
+    [Fact]
+    public void A_metalink_with_a_DTD_is_refused()
+    {
+        var xml = """<?xml version="1.0"?><!DOCTYPE m [<!ENTITY x SYSTEM "file:///c:/windows/win.ini">]><metalink><file name="a"><url>https://e.com/&x;</url></file></metalink>""";
+        Assert.Throws<InvalidDataException>(() => Metalink.Parse(xml));
+    }
+}

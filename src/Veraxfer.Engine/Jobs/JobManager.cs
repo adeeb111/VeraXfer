@@ -341,6 +341,14 @@ public sealed class JobManager : IDisposable
         switch (downloader.State)
         {
             case DownloadState.Paused: throw new OperationCanceledException();
+            case DownloadState.VerificationFailed when downloader.MirrorsUsed.Count > 0 && request.Mirrors is { Count: > 0 }:
+                /* One of the servers sent a different file. The bad bytes were thrown away, so try
+                   once more from the main source alone; the next attempt has no mirrors to retry with. */
+                job.Request = request with { Mirrors = null };
+                await RunDownloadAsync(job, ct).ConfigureAwait(false);
+                if (job.State == JobState.VerificationFailed)
+                    job.Error += $" (Mirrors {string.Join(", ", downloader.MirrorsUsed)} were also tried first.)";
+                return;
             case DownloadState.VerificationFailed:
                 job.State = JobState.VerificationFailed;
                 job.Error = "The downloaded file does not match the expected hash.";
@@ -535,6 +543,7 @@ public sealed class JobManager : IDisposable
             {
                 HashSource.UserPasted => "Matched a SHA-256 you supplied.",
                 HashSource.Manifest => "Matched the SHA-256 in an imported list.",
+                HashSource.Release => "Matched the SHA-256 GitHub lists for this release file: the copy is intact; it is the file that GitHub account published.",
                 _ => "Matched a SHA-256 from the same server: the copy is intact, but that does not prove the server is honest.",
             },
             VerificationState.WeakMatch => "Matched an MD5 or SHA-1 you supplied (weaker than SHA-256).",

@@ -34,10 +34,11 @@ public sealed partial class SegmentedDownloader
             var startedAt = seg.Next;
             try
             {
-                using var msg = new HttpRequestMessage(HttpMethod.Get, _probe!.FinalUri);
+                var source = SourceFor(key);
+                using var msg = new HttpRequestMessage(HttpMethod.Get, source);
                 msg.Headers.Range = new RangeHeaderValue(seg.Next, seg.End - 1);
                 msg.Headers.IfRange = _probe.IfRange;
-                RangeProbe.ApplyHeaders(msg, _request, RangeProbe.SameOrigin(_request.Url, _probe.FinalUri));
+                RangeProbe.ApplyHeaders(msg, _request, RangeProbe.SameOrigin(_request.Url, source));
 
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(RequestTimeout);

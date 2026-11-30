@@ -41,6 +41,9 @@ public sealed record DownloadRequest
     /// <summary>Keep a backup of a file being replaced on the server; null = each server's own setting.</summary>
     public bool? KeepBackup { get; init; }
 
+    /// <summary>Other addresses with the same file (a Metalink's mirrors). Used only with a trusted SHA-256.</summary>
+    public IReadOnlyList<Uri>? Mirrors { get; init; }
+
     /// <summary>The recipe this download came from, for History and the receipt.</summary>
     public string? Recipe { get; init; }
 }

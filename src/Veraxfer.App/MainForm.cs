@@ -290,6 +290,21 @@ internal sealed partial class MainForm : Form
     {
         using var dlg = new AddDownloadDialog(_manager, url);
         if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Request == null) return;
+        /* A GitHub repository or release page: pick the files from the release instead of downloading the page. */
+        if (GitHubReleases.TryParse(dlg.Request.Url.ToString(), out var owner, out var repo, out var tag, out var asset) && asset == null)
+        {
+            using var pick = new ReleaseDialog(owner, repo, tag);
+            if (pick.ShowDialog(this) != DialogResult.OK) return;
+            foreach (var a in pick.Chosen)
+                _manager.AddDownload(WithDefaults(dlg.Request with
+                {
+                    Url = a.Url, FileName = a.Name,
+                    ExpectedSha256 = a.Sha256 ?? (pick.Chosen.Count == 1 ? dlg.Request.ExpectedSha256 : null),
+                    ExpectedSha256Source = a.Sha256 != null ? Engine.Verify.HashSource.Release : dlg.Request.ExpectedSha256Source,
+                }));
+            ShowSection("Transfers");
+            return;
+        }
         _manager.AddDownload(WithDefaults(dlg.Request));
         ShowSection("Transfers");
     }
@@ -358,10 +373,19 @@ internal sealed partial class MainForm : Form
 
     private void ImportManifest()
     {
-        using var dlg = new OpenFileDialog { Filter = "Transfer list (*.csv;*.json)|*.csv;*.json", Title = "Import a list of URLs, hashes and destinations" };
+        using var dlg = new OpenFileDialog
+        {
+            Filter = "Transfer list or Metalink (*.csv;*.json;*.meta4;*.metalink)|*.csv;*.json;*.meta4;*.metalink",
+            Title = "Import a list of URLs, hashes and destinations",
+        };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         try
         {
+            if (Metalink.IsMetalink(dlg.FileName))
+            {
+                ImportMetalink(dlg.FileName);
+                return;
+            }
             var skipped = new List<string>();
             var entries = ManifestParser.Parse(dlg.FileName, skipped);
             /* An entry naming a recipe that does not exist is skipped: guessing could deliver it somewhere wrong. */
@@ -385,10 +409,30 @@ internal sealed partial class MainForm : Form
                 note += $"\n\n{skipped.Count} not imported:\n" + string.Join("\n", skipped.Take(10)) + (skipped.Count > 10 ? "\n…" : "");
             MessageBox.Show(this, $"Added {entries.Count} transfer{(entries.Count == 1 ? "" : "s")}.{note}", "VeraXfer");
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidDataException)
         {
             MessageBox.Show(this, $"Could not read that list: {ex.Message}", "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
+
+    /// <summary>Each file of a Metalink becomes one download, with its SHA-256 and its mirrors.</summary>
+    private void ImportMetalink(string path)
+    {
+        if (new FileInfo(path).Length > Metalink.MaxBytes) throw new InvalidDataException("The Metalink is larger than 5 MB.");
+        var skipped = new List<string>();
+        var files = Metalink.Parse(File.ReadAllText(path), skipped);
+        foreach (var f in files)
+            _manager.AddDownload(new DownloadRequest
+            {
+                Url = f.Urls[0], Mirrors = f.Urls.Skip(1).ToList(), FileName = f.Name.Length > 0 ? f.Name : null,
+                OutputFolder = _manager.Settings.DefaultFolder, ExpectedSha256 = f.Sha256,
+                ExpectedSha256Source = Engine.Verify.HashSource.Manifest, AutoFindHash = _manager.Settings.AutoFindHashes,
+            });
+        var noHash = files.Count(f => f.Sha256 == null && f.Urls.Count > 1);
+        var note = (noHash > 0 ? $"\n\n{noHash} file{(noHash == 1 ? " has" : "s have")} no SHA-256, so only the first address is used for {(noHash == 1 ? "it" : "them")}." : "")
+                   + (skipped.Count > 0 ? $"\n\n{skipped.Count} not imported:\n" + string.Join("\n", skipped.Take(10)) : "");
+        MessageBox.Show(this, $"Added {files.Count} download{(files.Count == 1 ? "" : "s")} from the Metalink.{note}", "VeraXfer");
+        ShowSection("Transfers");
     }
 
     private void AddRow(TransferJob job)

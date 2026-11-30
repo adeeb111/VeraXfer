@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Text.Json;
 using Adeebo.NetCore;
 using Veraxfer.Engine.Doctor;
 using Veraxfer.Engine.Links;
@@ -134,6 +135,66 @@ public sealed partial class SegmentedDownloader
         _ => $"{b} B",
     };
 
+    /// <summary>Where each lane fetches from: a mirror's address, or (not listed) the main source.</summary>
+    private readonly ConcurrentDictionary<string, Uri> _sources = new();
+
+    private Uri SourceFor(string key) => _sources.TryGetValue(key, out var u) ? u : _probe!.FinalUri;
+
+    /// <summary>Mirrors that took part, by host, for the verification message.</summary>
+    public IReadOnlyList<string> MirrorsUsed => _sources.Values.Select(u => u.Host).Distinct().ToList();
+
+    /// <summary>Most mirrors used for one file.</summary>
+    public const int MaxMirrors = 8;
+
+    /// <summary>
+    /// Extra sources for the same file. Each becomes a lane the ramp can add and drop like a link.
+    /// A mirror is used only when a trusted SHA-256 will check the result (pieces from several
+    /// servers are otherwise unprovable), and only if it sends pieces and has exactly the same size.
+    /// Cookies and sign-in headers are never sent to a mirror.
+    /// </summary>
+    private async Task<List<LinkInfo?>> MirrorLanesAsync(LinkInfo? via, CancellationToken ct)
+    {
+        var lanes = new List<LinkInfo?>();
+        var mirrors = (_request.Mirrors ?? Array.Empty<Uri>())
+            .Where(m => m.IsAbsoluteUri && (m.Scheme == Uri.UriSchemeHttps || m.Scheme == Uri.UriSchemeHttp) && m != _request.Url)
+            .Distinct().Take(MaxMirrors).ToList();
+        if (mirrors.Count == 0) return lanes;
+        if (_request.ExpectedSha256 is not { Length: 64 })
+        {
+            Tell($"{mirrors.Count} mirror{(mirrors.Count == 1 ? "" : "s")} not used: without a SHA-256 to check, pieces from different servers can't be trusted.");
+            return lanes;
+        }
+        var anonymous = _request with { CookieHeader = null, Authorization = null };
+        for (var i = 0; i < mirrors.Count; i++)
+        {
+            var m = mirrors[i];
+            var lane = via is null
+                ? new LinkInfo($"mirror{i + 1}", m.Host, LinkKind.Other, -1, -1, null, null, false) { Unbound = true }
+                : via with { Id = $"{via.Id}|mirror{i + 1}", Name = $"{m.Host} via {via.Name}" };
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                var probe = await RangeProbe.ProbeAsync(_clients!.For(lane), m, anonymous, timeout.Token).ConfigureAwait(false);
+                if (!probe.CanSegment || probe.Length != _probe!.Length)
+                {
+                    Tell($"Mirror {m.Host} skipped: {(probe.Length != _probe!.Length ? "its file is a different size" : "it doesn't send pieces")}.");
+                    continue;
+                }
+                _sources[lane.Id] = probe.FinalUri;
+                LinkNames[lane.Id] = "Mirror " + m.Host;
+                lanes.Add(lane);
+                Tell($"Mirror {m.Host} has the same file size and sends pieces: it can join if it adds speed.");
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or TimeoutException or InvalidOperationException
+                                       || (ex is OperationCanceledException && !ct.IsCancellationRequested))
+            {
+                Tell($"Mirror {m.Host} skipped: {ex.Message}");
+            }
+        }
+        return lanes;
+    }
+
     private string LinkName(LinkInfo? l) => l?.Name ?? "the default route";
 
     public SegmentedDownloader(DownloadRequest request, LinkManager links, RateLimiter limiter)
@@ -150,7 +211,6 @@ public sealed partial class SegmentedDownloader
 
     public long BytesDone => _plan?.Completed ?? 0;
 
-    /// <summary>Fraction of wall time spent writing to disk; feeds the Doctor's disk rule.</summary>
     /// <summary>Bytes written per second of time spent writing (a rough disk speed; overlapping writes make it read low).</summary>
     public double? DiskBytesPerSecond
     {
@@ -161,6 +221,7 @@ public sealed partial class SegmentedDownloader
         }
     }
 
+    /// <summary>Fraction of wall time spent writing to disk; feeds the Doctor's disk rule.</summary>
     public double DiskShare => _wall.ElapsedTicks == 0 ? 0 : (double)Interlocked.Read(ref _writeTicks) / _wall.ElapsedTicks;
 
     public async Task RunAsync(CancellationToken ct)
@@ -194,6 +255,7 @@ public sealed partial class SegmentedDownloader
                     : "The server does not accept byte ranges, so one connection carries the whole file.");
             if (!_probe.CanSegment)
                 Tell("This server can't continue part-way: a pause means starting over.");
+            else links.AddRange(await MirrorLanesAsync(primary, ct).ConfigureAwait(false));
 
             Directory.CreateDirectory(_request.OutputFolder);
             if (FinalPath == null)
@@ -405,6 +467,28 @@ public sealed partial class SegmentedDownloader
         Tell("All pieces are in. Data flushed to disk; now reading the whole file back to compute its SHA-256 fingerprint.");
         var expected = _request.ExpectedSha256;
         var source = _request.ExpectedSha256Source;
+        /* A GitHub release file: GitHub lists its SHA-256 (or the release has a checksum file). */
+        if (expected == null && _request.AutoFindHash && GitHubReleases.TryParse(_request.Url.ToString(), out var owner, out var repo, out var tag, out var asset) && asset != null)
+        {
+            try
+            {
+                using var http = GitHubReleases.CreateClient();
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                limit.CancelAfter(TimeSpan.FromSeconds(20));
+                var release = await GitHubReleases.GetAsync(http, owner, repo, tag, limit.Token).ConfigureAwait(false);
+                if (release.Assets.FirstOrDefault(a => a.Name == asset) is { Sha256: { } listed } found)
+                {
+                    expected = listed;
+                    source = HashSource.Release;
+                    Tell($"Found this file's SHA-256 in the GitHub release (from {found.HashFrom}).");
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or InvalidDataException or JsonException
+                                       || (ex is OperationCanceledException && !ct.IsCancellationRequested))
+            {
+                Tell("Couldn't read the GitHub release for its SHA-256: " + ex.Message);
+            }
+        }
         if (expected == null && _request.AutoFindHash)
         {
             try
