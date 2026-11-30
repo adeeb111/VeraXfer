@@ -1,0 +1,452 @@
+using System.Drawing;
+using Veraxfer.App.Controls;
+using Veraxfer.Engine.Delivery;
+using Veraxfer.Engine.Jobs;
+using Veraxfer.Engine.Links;
+using Veraxfer.Engine.Store;
+
+namespace Veraxfer.App;
+
+internal static class Ui
+{
+    public static Button Button(string text, bool primary = false, int width = 110)
+    {
+        var b = new Button
+        {
+            Text = text, FlatStyle = FlatStyle.Flat, Height = 30, Width = width, Font = Theme.Body,
+            BackColor = primary ? Theme.Accent : Theme.Surface, ForeColor = primary ? Color.White : Theme.Text,
+            Margin = new Padding(0, 0, 8, 0),
+        };
+        b.FlatAppearance.BorderColor = primary ? Theme.Accent : Theme.Border;
+        return b;
+    }
+
+    public static Label Heading(string text) => new()
+    {
+        Text = text, Font = Theme.Title, ForeColor = Theme.Text, AutoSize = true, Margin = new Padding(0, 12, 0, 6),
+    };
+
+    public static Label Note(string text) => new()
+    {
+        Text = text, Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true, MaximumSize = new Size(760, 0), Margin = new Padding(0, 0, 0, 8),
+    };
+
+    public static ListView List(params (string title, int width)[] columns)
+    {
+        var lv = new ListView
+        {
+            View = View.Details, FullRowSelect = true, HideSelection = false, BorderStyle = BorderStyle.FixedSingle,
+            Font = Theme.Body, BackColor = Theme.Surface, ForeColor = Theme.Text,
+        };
+        foreach (var (title, width) in columns) lv.Columns.Add(title, width);
+        return lv;
+    }
+
+    public static FlowLayoutPanel Row() => new() { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = new Padding(0, 4, 0, 4) };
+}
+
+/// <summary>Links with their speed lanes, metered consent, speed limit and Compare links.</summary>
+internal sealed class NetworkView : Panel
+{
+    private readonly JobManager _manager;
+    private readonly FlowLayoutPanel _links = new() { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
+    private readonly Dictionary<string, SparklineControl> _lanes = new();
+    private readonly NumericUpDown _limit = new() { Minimum = 0, Maximum = 100000, DecimalPlaces = 0, Width = 90 };
+    private readonly TextBox _compareUrl = new() { Width = 460, PlaceholderText = "A large file URL to test each link with" };
+    private readonly Label _compareResult = new() { AutoSize = true, Font = Theme.Numbers, ForeColor = Theme.Text };
+
+    public NetworkView(JobManager manager)
+    {
+        _manager = manager;
+        AutoScroll = true;
+        BackColor = Theme.Background;
+        var stack = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Dock = DockStyle.Top };
+
+        stack.Controls.Add(Ui.Heading("Links"));
+        stack.Controls.Add(Ui.Note("Auto uses every allowed link and drops any that add no measurable speed. Mobile and tethered links are metered: VeraXfer never uses them until you allow it."));
+        stack.Controls.Add(_links);
+
+        stack.Controls.Add(Ui.Heading("Speed limit"));
+        stack.Controls.Add(Ui.Note("Leave room for games and meetings. 0 means no limit."));
+        var limitRow = Ui.Row();
+        _limit.Value = (decimal)(_manager.Limiter.LimitMbps ?? 0);
+        var apply = Ui.Button("Apply");
+        apply.Click += (_, _) =>
+        {
+            _manager.Limiter.LimitMbps = _limit.Value > 0 ? (double)_limit.Value : null;
+            _manager.SaveSettings();
+        };
+        limitRow.Controls.AddRange(new Control[] { _limit, new Label { Text = "Mbps", AutoSize = true, Padding = new Padding(4, 6, 12, 0) }, apply });
+        stack.Controls.Add(limitRow);
+
+        stack.Controls.Add(Ui.Heading("Compare links"));
+        stack.Controls.Add(Ui.Note("Downloads the same file over each allowed link for 5 seconds and shows which path is actually faster. Uses data, so it only runs when you ask."));
+        var cmpRow = Ui.Row();
+        var run = Ui.Button("Compare", primary: true);
+        run.Click += async (_, _) =>
+        {
+            if (!Uri.TryCreate(_compareUrl.Text.Trim(), UriKind.Absolute, out var u)) { _compareResult.Text = "Enter an http or https address."; return; }
+            run.Enabled = false;
+            _compareResult.Text = "Testing each link…";
+            try
+            {
+                var results = await LinkComparer.CompareAsync(u, _manager.Links.AllowedLinks(), TimeSpan.FromSeconds(5), CancellationToken.None);
+                _compareResult.Text = results.Count == 0 ? "No allowed links found." : string.Join("\n", results.Select(r =>
+                    $"{r.Link.Name,-28} {r.BytesPerSecond / 1_048_576,7:0.0} MB/s   first byte {r.FirstByte.TotalMilliseconds,5:0} ms   {r.Error}"));
+            }
+            finally { run.Enabled = true; }
+        };
+        cmpRow.Controls.AddRange(new Control[] { _compareUrl, new Label { Width = 8 }, run });
+        stack.Controls.Add(cmpRow);
+        stack.Controls.Add(_compareResult);
+
+        Controls.Add(stack);
+        _manager.Links.LinksChanged += (_, _) => { if (IsHandleCreated) BeginInvoke(new Action(RebuildLinks)); };
+        RebuildLinks();
+    }
+
+    private void RebuildLinks()
+    {
+        _links.SuspendLayout();
+        _links.Controls.Clear();
+        _lanes.Clear();
+        var links = _manager.Links.Discover();
+        if (links.Count == 0) _links.Controls.Add(Ui.Note("No network links with a gateway were found."));
+        foreach (var link in links)
+        {
+            var row = new Panel { Width = 760, Height = 44, BackColor = Theme.Surface, Margin = new Padding(0, 0, 0, 6) };
+            var name = new Label { Text = link.Name, Font = Theme.Title, Location = new Point(12, 4), AutoSize = true };
+            var info = new Label
+            {
+                Text = $"{link.Kind} · {link.LocalV4?.ToString() ?? link.LocalV6?.ToString()}{(link.LooksMetered ? " · metered" : "")}",
+                Font = Theme.Small, ForeColor = Theme.Muted, Location = new Point(12, 24), AutoSize = true,
+            };
+            row.Controls.Add(name);
+            row.Controls.Add(info);
+            if (link.LooksMetered)
+            {
+                var allow = new CheckBox { Text = "Allow", Checked = _manager.Links.IsAllowed(link), Location = new Point(420, 12), AutoSize = true };
+                var id = link.Id;
+                allow.CheckedChanged += (_, _) => { _manager.Links.AllowMetered(id, allow.Checked); _manager.SaveSettings(); };
+                row.Controls.Add(allow);
+            }
+            var lane = new SparklineControl { Location = new Point(500, 8), Size = new Size(250, 28) };
+            _lanes[link.Id] = lane;
+            row.Controls.Add(lane);
+            _links.Controls.Add(row);
+        }
+        _links.ResumeLayout();
+    }
+
+    /// <summary>Called once a second: adds one column per lane (only the new column is drawn).</summary>
+    public void Tick()
+    {
+        var perLink = new Dictionary<string, double>();
+        foreach (var job in _manager.Jobs)
+        {
+            var d = job.Downloader;
+            if (d == null) continue;
+            lock (d.PerLinkSpeed)
+                foreach (var (id, meter) in d.PerLinkSpeed)
+                    perLink[id] = perLink.GetValueOrDefault(id) + meter.Current;
+        }
+        foreach (var (id, lane) in _lanes) lane.Push(perLink.GetValueOrDefault(id));
+    }
+}
+
+/// <summary>Saved servers, credentials and verification policy.</summary>
+internal sealed class DestinationsView : Panel
+{
+    private readonly JobManager _manager;
+    private readonly ListView _list = Ui.List(("Name", 160), ("Protocol", 80), ("Server", 220), ("Folder", 200), ("Jump host", 140), ("Minimum check", 110));
+    private readonly Label _status = Ui.Note("");
+
+    public DestinationsView(JobManager manager)
+    {
+        _manager = manager;
+        BackColor = Theme.Background;
+        var buttons = Ui.Row();
+        var add = Ui.Button("Add server", primary: true);
+        var edit = Ui.Button("Edit");
+        var remove = Ui.Button("Remove");
+        var test = Ui.Button("Dry run", width: 100);
+        add.Click += (_, _) => Edit(null);
+        edit.Click += (_, _) => { if (Selected() is { } p) Edit(p); };
+        _list.DoubleClick += (_, _) => { if (Selected() is { } p) Edit(p); };
+        remove.Click += (_, _) =>
+        {
+            if (Selected() is not { } p) return;
+            _manager.Settings.Destinations.Remove(p);
+            _manager.Secrets.Set(p.SecretKey, null);
+            _manager.Secrets.Set(p.JumpSecretKey, null);
+            _manager.SaveSettings();
+            Reload();
+        };
+        test.Click += async (_, _) => await DryRun();
+        buttons.Controls.AddRange(new Control[] { add, edit, remove, test });
+
+        var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        top.Controls.Add(Ui.Note("Servers VeraXfer can deliver to and browse. Passwords are encrypted for your Windows account. Host keys are checked strictly: a changed key stops the connection."));
+        top.Controls.Add(buttons);
+        top.Controls.Add(_status);
+        _list.Dock = DockStyle.Fill;
+        Controls.Add(_list);
+        Controls.Add(top);
+        Reload();
+    }
+
+    private DestinationProfile? Selected() =>
+        _list.SelectedItems.Count == 0 ? null : _list.SelectedItems[0].Tag as DestinationProfile;
+
+    public void Reload()
+    {
+        _list.Items.Clear();
+        foreach (var p in _manager.Settings.Destinations)
+        {
+            var item = new ListViewItem(new[]
+            {
+                p.Name, p.Protocol.ToString().ToUpperInvariant(), $"{p.Username}@{p.Host}:{p.Port}", p.RemoteFolder,
+                string.IsNullOrEmpty(p.JumpHost) ? "" : p.JumpHost!, p.MinimumCheck.ToString(),
+            }) { Tag = p };
+            _list.Items.Add(item);
+        }
+    }
+
+    private void Edit(DestinationProfile? existing)
+    {
+        using var dlg = new DestinationDialog(_manager, existing);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        if (existing == null) _manager.Settings.Destinations.Add(dlg.Profile);
+        _manager.SaveSettings();
+        Reload();
+    }
+
+    private async Task DryRun()
+    {
+        if (Selected() is not { } p || _manager.TargetFactory == null) return;
+        _status.Text = $"Checking {p.Name}…";
+        var probe = Path.Combine(Path.GetTempPath(), "VeraXfer dry run.txt");
+        File.WriteAllText(probe, "VeraXfer dry run");
+        var job = _manager.AddUpload(probe, new[] { p }, dryRun: true);
+        while (job.State is JobState.Queued or JobState.Running or JobState.Delivering) await Task.Delay(250);
+        var run = job.Deliveries[0];
+        _status.Text = run.Succeeded ? $"{p.Name}: {run.Message}" : $"{p.Name}: {run.Message}";
+        _status.ForeColor = run.Succeeded ? Theme.Muted : Theme.Failure;
+        _manager.Remove(job);
+    }
+}
+
+/// <summary>Local and remote browsing; upload and download between them.</summary>
+internal sealed class ExplorerView : Panel
+{
+    private readonly JobManager _manager;
+    private readonly TextBox _localPath = new() { Width = 360 };
+    private readonly ListView _local = Ui.List(("Name", 240), ("Size", 90), ("Modified", 130));
+    private readonly ComboBox _server = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
+    private readonly TextBox _remotePath = new() { Width = 240 };
+    private readonly ListView _remote = Ui.List(("Name", 240), ("Size", 90), ("Modified", 130));
+    private readonly Label _status = Ui.Note("");
+    private IDeliveryTarget? _target;
+
+    public ExplorerView(JobManager manager)
+    {
+        _manager = manager;
+        BackColor = Theme.Background;
+        _localPath.Text = _manager.Settings.DefaultFolder;
+
+        var split = new SplitContainer { Dock = DockStyle.Fill, BackColor = Theme.Background };
+        split.SizeChanged += (_, _) =>
+        {
+            // Set only once the control has a real size; an early value throws.
+            if (split.Width > 400) try { split.SplitterDistance = split.Width / 2; } catch (InvalidOperationException) { }
+        };
+        // Left: this PC
+        var localTop = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
+        var up = Ui.Button("Up", width: 50);
+        up.Click += (_, _) => { var parent = Directory.GetParent(_localPath.Text); if (parent != null) LoadLocal(parent.FullName); };
+        _localPath.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) LoadLocal(_localPath.Text); };
+        localTop.Controls.AddRange(new Control[] { new Label { Text = "This PC", Font = Theme.Title, AutoSize = true, Padding = new Padding(0, 6, 8, 0) }, _localPath, up });
+        _local.Dock = DockStyle.Fill;
+        _local.DoubleClick += (_, _) =>
+        {
+            if (_local.SelectedItems.Count == 1 && _local.SelectedItems[0].Tag is DirectoryInfo dir) LoadLocal(dir.FullName);
+        };
+        split.Panel1.Controls.Add(_local);
+        split.Panel1.Controls.Add(localTop);
+
+        // Right: a saved server
+        var remoteTop = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
+        var connect = Ui.Button("Open", width: 64);
+        var rup = Ui.Button("Up", width: 50);
+        connect.Click += async (_, _) => await ConnectAsync();
+        rup.Click += async (_, _) => await LoadRemoteAsync(RemotePath.Folder(_remotePath.Text));
+        _remotePath.KeyDown += async (_, e) => { if (e.KeyCode == Keys.Enter) await LoadRemoteAsync(_remotePath.Text); };
+        remoteTop.Controls.AddRange(new Control[] { _server, connect, _remotePath, rup });
+        _remote.Dock = DockStyle.Fill;
+        _remote.DoubleClick += async (_, _) =>
+        {
+            if (_remote.SelectedItems.Count == 1 && _remote.SelectedItems[0].Tag is RemoteEntry { IsDirectory: true } e) await LoadRemoteAsync(e.FullPath);
+        };
+        split.Panel2.Controls.Add(_remote);
+        split.Panel2.Controls.Add(remoteTop);
+
+        var actions = Ui.Row();
+        actions.Dock = DockStyle.Bottom;
+        var uploadBtn = Ui.Button("Upload →", primary: true);
+        var downloadBtn = Ui.Button("← Download");
+        uploadBtn.Click += (_, _) => Upload();
+        downloadBtn.Click += (_, _) => Download();
+        actions.Controls.AddRange(new Control[] { uploadBtn, downloadBtn, _status });
+
+        Controls.Add(split);
+        Controls.Add(actions);
+        VisibleChanged += (_, _) => { if (Visible) ReloadServers(); };
+        LoadLocal(_localPath.Text);
+    }
+
+    public void ReloadServers()
+    {
+        var current = _server.SelectedItem as DestinationProfile;
+        _server.Items.Clear();
+        foreach (var p in _manager.Settings.Destinations) _server.Items.Add(p);
+        if (current != null && _server.Items.Contains(current)) _server.SelectedItem = current;
+        else if (_server.Items.Count > 0) _server.SelectedIndex = 0;
+    }
+
+    private void LoadLocal(string path)
+    {
+        try
+        {
+            var dir = new DirectoryInfo(path);
+            _local.BeginUpdate();
+            _local.Items.Clear();
+            foreach (var d in dir.GetDirectories().OrderBy(d => d.Name))
+                _local.Items.Add(new ListViewItem(new[] { d.Name + "\\", "", d.LastWriteTime.ToString("yyyy-MM-dd HH:mm") }) { Tag = d });
+            foreach (var f in dir.GetFiles().OrderBy(f => f.Name))
+                _local.Items.Add(new ListViewItem(new[] { f.Name, TransferRow.Format(f.Length), f.LastWriteTime.ToString("yyyy-MM-dd HH:mm") }) { Tag = f });
+            _local.EndUpdate();
+            _localPath.Text = dir.FullName;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            _status.Text = ex.Message;
+        }
+    }
+
+    private async Task ConnectAsync()
+    {
+        if (_server.SelectedItem is not DestinationProfile p || _manager.TargetFactory == null) return;
+        if (_target != null) await _target.DisposeAsync();
+        _status.Text = $"Connecting to {p.Name}…";
+        try
+        {
+            _target = _manager.TargetFactory(p);
+            await _target.PreflightAsync(0, CancellationToken.None);
+            await LoadRemoteAsync(p.RemoteFolder);
+            _status.Text = $"Connected to {p.Name}";
+        }
+        catch (Exception ex)
+        {
+            _status.Text = ex.Message;
+            _target = null;
+        }
+    }
+
+    private async Task LoadRemoteAsync(string folder)
+    {
+        if (_target == null) return;
+        try
+        {
+            var entries = await _target.ListAsync(folder, CancellationToken.None);
+            _remote.BeginUpdate();
+            _remote.Items.Clear();
+            foreach (var e in entries)
+                _remote.Items.Add(new ListViewItem(new[] { e.IsDirectory ? e.Name + "/" : e.Name, e.IsDirectory ? "" : TransferRow.Format(e.Size), e.Modified.ToString("yyyy-MM-dd HH:mm") }) { Tag = e });
+            _remote.EndUpdate();
+            _remotePath.Text = folder;
+        }
+        catch (Exception ex) { _status.Text = ex.Message; }
+    }
+
+    private void Upload()
+    {
+        if (_server.SelectedItem is not DestinationProfile p) { _status.Text = "Choose a server first."; return; }
+        var files = _local.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<FileInfo>().ToList();
+        if (files.Count == 0) { _status.Text = "Select one or more files on the left."; return; }
+        var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
+        var here = Clone(p, folder);
+        foreach (var f in files) _manager.AddUpload(f.FullName, new[] { here });
+        _status.Text = $"{files.Count} upload{(files.Count == 1 ? "" : "s")} added to Transfers";
+    }
+
+    private void Download()
+    {
+        if (_server.SelectedItem is not DestinationProfile p) return;
+        var entries = _remote.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<RemoteEntry>().Where(e => !e.IsDirectory).ToList();
+        if (entries.Count == 0) { _status.Text = "Select one or more files on the right."; return; }
+        foreach (var e in entries) _manager.AddRemoteFetch(p, e.FullPath, _localPath.Text);
+        _status.Text = $"{entries.Count} download{(entries.Count == 1 ? "" : "s")} added to Transfers";
+    }
+
+    private static DestinationProfile Clone(DestinationProfile p, string folder) => new()
+    {
+        Name = p.Name, Protocol = p.Protocol, Host = p.Host, Port = p.Port, Username = p.Username, Auth = p.Auth,
+        KeyPath = p.KeyPath, RemoteFolder = folder, JumpHost = p.JumpHost, JumpPort = p.JumpPort, JumpUser = p.JumpUser,
+        LinkId = p.LinkId, MinimumCheck = p.MinimumCheck, KeepBackup = p.KeepBackup,
+    };
+}
+
+/// <summary>Transfer records, verification and receipts.</summary>
+internal sealed class HistoryView : Panel
+{
+    private readonly JobManager _manager;
+    private readonly ListView _list = Ui.List(("Finished", 130), ("File", 220), ("Size", 80), ("Result", 120), ("Check", 140), ("Delivered to", 220), ("Source", 260));
+
+    public HistoryView(JobManager manager)
+    {
+        _manager = manager;
+        BackColor = Theme.Background;
+        var buttons = Ui.Row();
+        buttons.Dock = DockStyle.Top;
+        var receipt = Ui.Button("Export receipt", width: 130);
+        var copy = Ui.Button("Copy SHA-256", width: 120);
+        var open = Ui.Button("Show file", width: 100);
+        receipt.Click += (_, _) => ExportReceipt();
+        copy.Click += (_, _) => { if (Selected()?.Sha256 is { } s) Clipboard.SetText(s); };
+        open.Click += (_, _) =>
+        {
+            if (Selected()?.LocalPath is { } p && File.Exists(p)) System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{p}\"");
+        };
+        buttons.Controls.AddRange(new Control[] { receipt, copy, open });
+        _list.Dock = DockStyle.Fill;
+        Controls.Add(_list);
+        Controls.Add(buttons);
+        _manager.History.Changed += (_, _) => { if (IsHandleCreated) BeginInvoke(new Action(Reload)); };
+        Reload();
+    }
+
+    private TransferRecord? Selected() => _list.SelectedItems.Count == 0 ? null : _list.SelectedItems[0].Tag as TransferRecord;
+
+    public void Reload()
+    {
+        _list.BeginUpdate();
+        _list.Items.Clear();
+        foreach (var r in _manager.History.All.Take(1000))
+        {
+            var delivered = string.Join(", ", r.Deliveries.Select(d => $"{d.Destination} ({d.Outcome.Split(':')[0]})"));
+            _list.Items.Add(new ListViewItem(new[]
+            {
+                r.Finished.ToString("yyyy-MM-dd HH:mm"), r.FileName, TransferRow.Format(r.Size), r.State,
+                r.Verification + (r.TimeSaved != null ? " · " + r.TimeSaved : ""), delivered, r.Source,
+            }) { Tag = r, ToolTipText = r.Error ?? r.Doctor ?? "" });
+        }
+        _list.EndUpdate();
+    }
+
+    private void ExportReceipt()
+    {
+        if (Selected() is not { } r) return;
+        using var dlg = new SaveFileDialog { FileName = $"{r.FileName}.receipt.json", Filter = "Receipt (*.json)|*.json" };
+        if (dlg.ShowDialog(this) == DialogResult.OK) File.WriteAllText(dlg.FileName, HistoryStore.Receipt(r));
+    }
+}

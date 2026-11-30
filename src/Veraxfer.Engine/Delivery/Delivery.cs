@@ -1,51 +1,351 @@
+using System.Text.Json;
+using Veraxfer.Engine.Store;
+using Veraxfer.Engine.Verify;
+
 namespace Veraxfer.Engine.Delivery;
 
-/// <summary>
-/// Transactional delivery contracts. Implementations (SFTP, SCP, FTP/FTPS) arrive in
-/// milestone M4; SSH.NET and FluentFTP are added then. The order of steps is fixed:
-/// a file is published only after it has been verified at the destination.
-/// </summary>
-public enum DeliveryStep { Preflight, SkipIfPresent, Stage, VerifyRemote, Backup, Publish, Record }
-
+public enum DeliveryProtocol { Sftp, Scp, Ftp, Ftps }
+public enum AuthMethod { Password, PrivateKey }
+public enum DeliveryStep { Waiting, Preflight, SkipIfPresent, Stage, VerifyRemote, Backup, Publish, Done, Failed }
 public enum RemoteHashMethod { None, SshExecSha256, FtpHashCommand, ReadBackCompare }
+public enum RemoteCheckLevel { NotChecked = 0, SizeOnly = 1, Verified = 2 }
+
+/// <summary>A saved server. Passwords and key passphrases live in the secret store, never here.</summary>
+public sealed class DestinationProfile
+{
+    public string Name { get; set; } = "";
+    public DeliveryProtocol Protocol { get; set; } = DeliveryProtocol.Sftp;
+    public string Host { get; set; } = "";
+    public int Port { get; set; } = 22;
+    public string Username { get; set; } = "";
+    public AuthMethod Auth { get; set; } = AuthMethod.Password;
+    public string? KeyPath { get; set; }
+    public string RemoteFolder { get; set; } = "/";
+    public string? JumpHost { get; set; }
+    public int JumpPort { get; set; } = 22;
+    public string? JumpUser { get; set; }
+    public string? LinkId { get; set; }
+    public RemoteCheckLevel MinimumCheck { get; set; } = RemoteCheckLevel.Verified;
+    public bool KeepBackup { get; set; } = true;
+
+    public string SecretKey => $"dest:{Name}";
+    public string JumpSecretKey => $"jump:{Name}";
+    public override string ToString() => $"{Name} ({Protocol.ToString().ToUpperInvariant()} {Username}@{Host})";
+}
 
 /// <summary>What a destination can actually do, discovered at preflight, never assumed.</summary>
 public sealed record DestinationCapabilities(
     bool Resume,
     RemoteHashMethod HashMethod,
     bool AtomicReplace,
-    bool FreeSpaceCheck,
-    bool HostKeyVerified);
+    long? FreeBytes,
+    string HostKeyFingerprint);
 
-public sealed record DestinationProfile(
-    string Name,
-    string Protocol,          // sftp | scp | ftp | ftps
-    string Host,
-    int Port,
-    string RemoteFolder,
-    string? JumpHost,
-    string? LinkId,           // per-destination link, e.g. internal servers over Ethernet
-    string MinimumVerification = "Verified");
+public sealed record RemoteEntry(string Name, string FullPath, bool IsDirectory, long Size, DateTime Modified);
 
-public sealed record PreflightResult(bool Ok, DestinationCapabilities? Capabilities, string Message);
+public interface ISecretStore
+{
+    string? Get(string key);
+    void Set(string key, string? value);
+}
 
-public interface IDeliveryTarget
+public sealed class MemorySecretStore : ISecretStore
+{
+    private readonly Dictionary<string, string> _values = new();
+    public string? Get(string key) => _values.TryGetValue(key, out var v) ? v : null;
+    public void Set(string key, string? value) { if (value == null) _values.Remove(key); else _values[key] = value; }
+}
+
+/// <summary>
+/// Strict host keys: a known host whose key changes is refused outright. A new host is
+/// trusted only when the user approves its fingerprint (the callback), then remembered.
+/// </summary>
+public sealed class HostKeyStore
+{
+    private readonly string _path;
+    private readonly Dictionary<string, string> _keys;
+    private readonly object _lock = new();
+    public Func<string, string, bool>? ApproveNewHost { get; set; }
+
+    public HostKeyStore(string? path = null)
+    {
+        _path = path ?? AppPaths.KnownHosts;
+        _keys = JsonFile.LoadOr(_path, () => new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Returns true when the connection may continue.</summary>
+    public bool Check(string host, int port, string fingerprint)
+    {
+        var id = $"{host}:{port}";
+        lock (_lock)
+        {
+            if (_keys.TryGetValue(id, out var known)) return string.Equals(known, fingerprint, StringComparison.Ordinal);
+        }
+        if (ApproveNewHost?.Invoke(id, fingerprint) != true) return false;
+        lock (_lock)
+        {
+            _keys[id] = fingerprint;
+            JsonFile.Save(_path, _keys);
+        }
+        return true;
+    }
+
+    public void Forget(string host, int port)
+    {
+        lock (_lock) { _keys.Remove($"{host}:{port}"); JsonFile.Save(_path, _keys); }
+    }
+}
+
+public sealed class HostKeyRejectedException : Exception
+{
+    public HostKeyRejectedException(string host)
+        : base($"The server key for {host} is unknown or has changed. The connection was stopped.") { }
+}
+
+public interface IDeliveryTarget : IAsyncDisposable
 {
     DestinationProfile Profile { get; }
+    bool Encrypted { get; }
 
-    /// <summary>Connectivity, authentication, strict host key, permissions, free space, capabilities.</summary>
-    Task<PreflightResult> PreflightAsync(CancellationToken ct);
+    /// <summary>Connectivity, authentication, strict host key, permissions, free space and capabilities.</summary>
+    Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct);
 
-    Task<bool> AlreadyHasAsync(string remoteName, string sha256, CancellationToken ct);
+    Task<bool> ExistsAsync(string remotePath, CancellationToken ct);
 
-    /// <summary>Uploads under an unpredictable job-specific temporary name.</summary>
-    Task<string> StageAsync(string localPath, IProgress<long> progress, CancellationToken ct);
-
+    /// <summary>SHA-256 of a remote file using the best method the destination supports, or null.</summary>
     Task<string?> RemoteSha256Async(string remotePath, CancellationToken ct);
 
-    /// <summary>Copies the current file aside; the original stays at its name.</summary>
-    Task BackupAsync(string remoteName, CancellationToken ct);
+    Task<long?> RemoteSizeAsync(string remotePath, CancellationToken ct);
 
-    /// <summary>Atomic overwrite rename where supported (posix-rename@openssh.com).</summary>
-    Task PublishAsync(string stagedPath, string remoteName, CancellationToken ct);
+    /// <summary>Uploads to the given (temporary) path.</summary>
+    Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct);
+
+    /// <summary>Copies the current file aside; the original stays at its name.</summary>
+    Task CopyAsync(string from, string to, CancellationToken ct);
+
+    /// <summary>Puts staged in place of final. Returns true when the replace was atomic.</summary>
+    Task<bool> PublishAsync(string stagedPath, string finalPath, CancellationToken ct);
+
+    Task DeleteAsync(string remotePath, CancellationToken ct);
+
+    Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct);
+
+    Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct);
+}
+
+public static class RemotePath
+{
+    public static string Combine(string folder, string name) =>
+        (folder.EndsWith('/') ? folder : folder + "/") + name.TrimStart('/');
+
+    public static string Folder(string path)
+    {
+        var i = path.LastIndexOf('/');
+        return i <= 0 ? "/" : path[..i];
+    }
+
+    /// <summary>
+    /// Quotes one argument for a POSIX shell. Filenames are never pasted raw into commands:
+    /// everything goes inside single quotes, and embedded quotes are closed and escaped.
+    /// </summary>
+    public static string ShellQuote(string value)
+    {
+        if (value.IndexOf('\0') >= 0 || value.Contains('\n') || value.Contains('\r'))
+            throw new ArgumentException("Path contains characters that are not allowed.");
+        return "'" + value.Replace("'", "'\\''") + "'";
+    }
+}
+
+/// <summary>One destination's progress inside a job, shown as a row of steps.</summary>
+public sealed class DeliveryRun
+{
+    public required DestinationProfile Destination { get; init; }
+    public DeliveryStep Step { get; set; } = DeliveryStep.Waiting;
+    public string Message { get; set; } = "";
+    public RemoteCheckLevel Check { get; set; }
+    public bool AtomicPublish { get; set; }
+    public string? RemotePath { get; set; }
+    public string? BackupPath { get; set; }
+    public int Attempts { get; set; }
+    public long BytesSent { get; set; }
+    public bool Skipped { get; set; }
+    public bool Succeeded => Step == DeliveryStep.Done;
+}
+
+/// <summary>
+/// Transactional delivery: preflight, skip if already there, stage under a temporary name,
+/// verify at the destination, keep a backup, publish, record. The original file stays at
+/// its name the whole time, so an interruption never leaves the destination without one.
+/// </summary>
+public sealed class DeliveryCoordinator
+{
+    private readonly Func<DestinationProfile, IDeliveryTarget> _targetFactory;
+    public int MaxAttempts { get; init; } = 3;
+
+    public DeliveryCoordinator(Func<DestinationProfile, IDeliveryTarget> targetFactory)
+    {
+        _targetFactory = targetFactory;
+    }
+
+    public async Task DeliverAsync(DeliveryRun run, string localPath, string localSha256, Action? changed, CancellationToken ct,
+        bool dryRun = false)
+    {
+        var size = new FileInfo(localPath).Length;
+        var name = Path.GetFileName(localPath);
+        if (name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Unverified .part files are never delivered.");
+        var final = RemotePath.Combine(run.Destination.RemoteFolder, name);
+        run.RemotePath = final;
+
+        while (true)
+        {
+            run.Attempts++;
+            try
+            {
+                await DeliverOnceAsync(run, localPath, localSha256, size, final, changed, ct, dryRun).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (IsPermanent(ex) || run.Attempts >= MaxAttempts || ct.IsCancellationRequested)
+            {
+                run.Step = DeliveryStep.Failed;
+                run.Message = ex.Message;
+                changed?.Invoke();
+                return;
+            }
+            catch (Exception ex)
+            {
+                run.Message = $"Retrying ({ex.Message})";
+                changed?.Invoke();
+                await Task.Delay(TimeSpan.FromSeconds(2 * run.Attempts), ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static bool IsPermanent(Exception ex) =>
+        ex is HostKeyRejectedException or UnauthorizedAccessException or InvalidOperationException or ArgumentException
+        || ex.GetType().Name.Contains("Authentication", StringComparison.Ordinal)
+        || ex.GetType().Name.Contains("Permission", StringComparison.Ordinal);
+
+    private async Task DeliverOnceAsync(DeliveryRun run, string localPath, string localSha256, long size, string final,
+        Action? changed, CancellationToken ct, bool dryRun)
+    {
+        await using var target = _targetFactory(run.Destination);
+        void Step(DeliveryStep s, string msg) { run.Step = s; run.Message = msg; changed?.Invoke(); }
+
+        Step(DeliveryStep.Preflight, "Checking connection, login, permissions and free space");
+        var caps = await target.PreflightAsync(size, ct).ConfigureAwait(false);
+        if (caps.FreeBytes is { } free && free < size)
+            throw new InvalidOperationException($"Not enough space at {run.Destination.Name}: {free / 1_048_576:N0} MB free.");
+        var possible = caps.HashMethod != RemoteHashMethod.None ? RemoteCheckLevel.Verified : RemoteCheckLevel.SizeOnly;
+        if (possible < run.Destination.MinimumCheck)
+            throw new InvalidOperationException($"{run.Destination.Name} cannot reach the minimum check ({run.Destination.MinimumCheck}).");
+
+        if (dryRun)
+        {
+            Step(DeliveryStep.Done, $"Dry run passed · {(caps.AtomicReplace ? "atomic publish" : "non-atomic publish")} · " +
+                                    $"{(caps.HashMethod == RemoteHashMethod.None ? "size check only" : "hash check")}");
+            return;
+        }
+
+        Step(DeliveryStep.SkipIfPresent, "Checking whether the same file is already there");
+        if (caps.HashMethod != RemoteHashMethod.ReadBackCompare && await target.ExistsAsync(final, ct).ConfigureAwait(false))
+        {
+            var existing = await target.RemoteSha256Async(final, ct).ConfigureAwait(false);
+            if (string.Equals(existing, localSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                run.Skipped = true;
+                run.Check = RemoteCheckLevel.Verified;
+                Step(DeliveryStep.Done, "Already there with the same hash — skipped");
+                return;
+            }
+        }
+
+        var staged = RemotePath.Combine(RemotePath.Folder(final), $".vx-{Guid.NewGuid():N}.part");
+        Step(DeliveryStep.Stage, "Uploading under a temporary name");
+        try
+        {
+            var progress = new Progress<long>(b => { run.BytesSent = b; changed?.Invoke(); });
+            await target.UploadAsync(localPath, staged, progress, ct).ConfigureAwait(false);
+
+            Step(DeliveryStep.VerifyRemote, "Verifying the copy at the destination");
+            var remoteSize = await target.RemoteSizeAsync(staged, ct).ConfigureAwait(false);
+            if (remoteSize != size) throw new IOException($"Size mismatch at destination ({remoteSize} vs {size}).");
+            run.Check = RemoteCheckLevel.SizeOnly;
+            if (caps.HashMethod != RemoteHashMethod.None)
+            {
+                var remoteHash = await target.RemoteSha256Async(staged, ct).ConfigureAwait(false);
+                if (remoteHash == null && run.Destination.MinimumCheck == RemoteCheckLevel.Verified)
+                    throw new IOException("The destination could not hash the file.");
+                if (remoteHash != null)
+                {
+                    if (!string.Equals(remoteHash, localSha256, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("Verification failed at the destination: hashes differ.");
+                    run.Check = RemoteCheckLevel.Verified;
+                }
+            }
+            if (run.Check < run.Destination.MinimumCheck)
+                throw new InvalidOperationException("Below the minimum check level for this destination.");
+
+            if (run.Destination.KeepBackup && await target.ExistsAsync(final, ct).ConfigureAwait(false))
+            {
+                Step(DeliveryStep.Backup, "Keeping a copy of the current file");
+                var backup = $"{final}.bak-{DateTime.Now:yyyyMMdd-HHmmss}";
+                await target.CopyAsync(final, backup, ct).ConfigureAwait(false);
+                run.BackupPath = backup;
+            }
+
+            Step(DeliveryStep.Publish, "Putting the new file in place");
+            run.AtomicPublish = await target.PublishAsync(staged, final, ct).ConfigureAwait(false);
+            staged = null!;
+            Step(DeliveryStep.Done, run.AtomicPublish ? "Delivered and verified" : "Delivered (non-atomic publish)");
+        }
+        finally
+        {
+            if (staged != null)
+            {
+                try { await target.DeleteAsync(staged, CancellationToken.None).ConfigureAwait(false); } catch (Exception) { }
+            }
+        }
+    }
+}
+
+/// <summary>CSV or JSON list of URLs, expected hashes and destinations, imported as jobs.</summary>
+public static class ManifestParser
+{
+    public sealed record Entry(Uri Url, string? Sha256, IReadOnlyList<string> Destinations);
+
+    public static IReadOnlyList<Entry> Parse(string path) =>
+        Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase)
+            ? ParseJson(File.ReadAllText(path))
+            : ParseCsv(File.ReadAllLines(path));
+
+    public static IReadOnlyList<Entry> ParseCsv(IEnumerable<string> lines)
+    {
+        var result = new List<Entry>();
+        foreach (var raw in lines)
+        {
+            var line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith('#') || line.StartsWith("url,", StringComparison.OrdinalIgnoreCase)) continue;
+            var cols = line.Split(',');
+            if (!Uri.TryCreate(cols[0].Trim(), UriKind.Absolute, out var uri)) continue;
+            var sha = cols.Length > 1 && cols[1].Trim().Length == 64 ? cols[1].Trim() : null;
+            var dests = cols.Length > 2 ? cols[2].Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : Array.Empty<string>();
+            result.Add(new Entry(uri, sha, dests));
+        }
+        return result;
+    }
+
+    private sealed class JsonEntry
+    {
+        public string? Url { get; set; }
+        public string? Sha256 { get; set; }
+        public List<string>? Destinations { get; set; }
+    }
+
+    public static IReadOnlyList<Entry> ParseJson(string json)
+    {
+        var items = JsonSerializer.Deserialize<List<JsonEntry>>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
+        return items.Where(i => Uri.TryCreate(i.Url, UriKind.Absolute, out _))
+            .Select(i => new Entry(new Uri(i.Url!), i.Sha256?.Length == 64 ? i.Sha256 : null, (IReadOnlyList<string>?)i.Destinations ?? Array.Empty<string>()))
+            .ToList();
+    }
 }

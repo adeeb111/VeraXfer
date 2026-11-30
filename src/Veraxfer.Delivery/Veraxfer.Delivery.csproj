@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Veraxfer.Delivery</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SSH.NET" Version="2024.2.0" />
+    <PackageReference Include="FluentFTP" Version="50.0.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Veraxfer.Engine\Veraxfer.Engine.csproj" />
+  </ItemGroup>
+</Project>

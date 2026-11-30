@@ -1,0 +1,87 @@
+# Windows smoke test: launch the real exe, start a download, click through every section,
+# check the native messaging host, close cleanly. Screenshots are printed as base64 lines
+# (SHOT:<name>:<data>) so they can be read from the job log.
+param([string]$App, [string]$Data)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
+
+function Shot($name) {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+  $ms = New-Object System.IO.MemoryStream
+  $small = New-Object System.Drawing.Bitmap $bmp, ([int]($b.Width * 0.75)), ([int]($b.Height * 0.75))
+  $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+  Write-Output ("SHOT:" + $name + ":" + [Convert]::ToBase64String($ms.ToArray()))
+}
+
+function Alive($p) { if ($p.HasExited) { if (Test-Path "$Data\crash.log") { Get-Content "$Data\crash.log" }; throw "App exited with code $($p.ExitCode)" } }
+
+$env:VERAXFER_DATA = $Data
+New-Item -ItemType Directory -Force -Path $Data | Out-Null
+$p = Start-Process -FilePath $App -ArgumentList "http://localhost:8765/big.bin" -PassThru
+Start-Sleep -Seconds 10
+Alive $p
+Shot "transfers"
+
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
+$win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
+if ($null -eq $win) { throw "Main window not found" }
+
+function Click($name) {
+  $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+  $el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
+  if ($null -eq $el) { throw "Button '$name' not found" }
+  $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  Start-Sleep -Seconds 2
+}
+
+foreach ($s in 'Explorer', 'Network', 'Destinations', 'History', 'Transfers') {
+  Click $s
+  Alive $p
+  Shot $s.ToLower()
+}
+
+# Wait for the download to finish and check it in History.
+$deadline = (Get-Date).AddSeconds(90)
+while ((Get-Date) -lt $deadline -and -not (Test-Path "$env:USERPROFILE\Downloads\big.bin")) { Start-Sleep -Seconds 2 }
+Alive $p
+Shot "transfers-done"
+if (-not (Test-Path "$env:USERPROFILE\Downloads\big.bin")) { throw "Download did not finish" }
+$expected = (Get-Content tests\smoke\big.bin.sha256).Split(' ')[0]
+$actual = (Get-FileHash "$env:USERPROFILE\Downloads\big.bin" -Algorithm SHA256).Hash.ToLower()
+if ($expected -ne $actual) { throw "Downloaded file hash mismatch" }
+Click 'History'
+Shot "history-done"
+
+# Native messaging host: the exe answers a ping from the extension's origin only.
+function Ping($origin) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo $App, $origin
+  $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false
+  $h = [System.Diagnostics.Process]::Start($psi)
+  $msg = [System.Text.Encoding]::UTF8.GetBytes('{"type":"ping"}')
+  $h.StandardInput.BaseStream.Write([BitConverter]::GetBytes($msg.Length), 0, 4)
+  $h.StandardInput.BaseStream.Write($msg, 0, $msg.Length)
+  $h.StandardInput.BaseStream.Flush()
+  $h.StandardInput.Close()
+  $out = $h.StandardOutput.BaseStream
+  $len = New-Object byte[] 4
+  $n = $out.Read($len, 0, 4)
+  $h.WaitForExit(5000) | Out-Null
+  if ($n -lt 4) { return "" }
+  $buf = New-Object byte[] ([BitConverter]::ToInt32($len, 0))
+  $out.Read($buf, 0, $buf.Length) | Out-Null
+  return [System.Text.Encoding]::UTF8.GetString($buf)
+}
+$good = Ping "chrome-extension://pabnimplkjkiilemmkjobhgdonpnckkg/"
+if ($good -notmatch '"ok":true') { throw "Native host did not answer the extension: $good" }
+$bad = Ping "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
+if ($bad -ne "") { throw "Native host answered an unknown extension" }
+Write-Output "Native host OK"
+
+$p.CloseMainWindow() | Out-Null
+if (-not $p.WaitForExit(15000)) { throw "App did not close within 15 s" }
+if (Test-Path "$Data\crash.log") { Get-Content "$Data\crash.log"; throw "crash.log was written" }
+Write-Output "Smoke test passed"

@@ -1,0 +1,164 @@
+using System.Security.Cryptography;
+using FluentFTP;
+using Veraxfer.Engine.Delivery;
+
+namespace Veraxfer.Delivery;
+
+/// <summary>
+/// FTP and FTPS (explicit TLS). Remote hash via HASH/XSHA256 when the server offers it,
+/// otherwise read-back compare. FTP rename over an existing file is not atomic on most
+/// servers, so publish reports non-atomic. Plain FTP is flagged as unencrypted.
+/// </summary>
+public sealed class FtpTarget : IDeliveryTarget
+{
+    private readonly ISecretStore _secrets;
+    private readonly HostKeyStore _hostKeys;
+    private AsyncFtpClient? _client;
+    private bool _serverHash;
+
+    public DestinationProfile Profile { get; }
+    public bool Encrypted => Profile.Protocol == DeliveryProtocol.Ftps;
+
+    public FtpTarget(DestinationProfile profile, ISecretStore secrets, HostKeyStore hostKeys)
+    {
+        Profile = profile;
+        _secrets = secrets;
+        _hostKeys = hostKeys;
+    }
+
+    private AsyncFtpClient Client => _client ?? throw new InvalidOperationException("Not connected.");
+
+    public async Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct)
+    {
+        if (_client == null)
+        {
+            var client = new AsyncFtpClient(Profile.Host, Profile.Username, _secrets.Get(Profile.SecretKey) ?? "", Profile.Port);
+            client.Config.ConnectTimeout = 20000;
+            client.Config.EncryptionMode = Encrypted ? FtpEncryptionMode.Explicit : FtpEncryptionMode.None;
+            var fingerprint = "";
+            client.ValidateCertificate += (_, e) =>
+            {
+                fingerprint = "TLS:" + e.Certificate.GetCertHashString(HashAlgorithmName.SHA256);
+                // A publicly valid certificate passes; anything else must be approved once by the user.
+                e.Accept = e.PolicyErrors == System.Net.Security.SslPolicyErrors.None
+                           || _hostKeys.Check(Profile.Host, Profile.Port, fingerprint);
+            };
+            try
+            {
+                await client.Connect(ct).ConfigureAwait(false);
+            }
+            catch (FtpAuthenticationException)
+            {
+                throw new UnauthorizedAccessException($"Login to {Profile.Name} was refused. Check the user name and password.");
+            }
+            _client = client;
+        }
+
+        if (!await Client.DirectoryExists(Profile.RemoteFolder, ct).ConfigureAwait(false))
+            throw new InvalidOperationException($"Folder {Profile.RemoteFolder} does not exist on {Profile.Name}.");
+
+        var probe = RemotePath.Combine(Profile.RemoteFolder, $".vx-probe-{Guid.NewGuid():N}");
+        try
+        {
+            await Client.UploadBytes(new byte[] { 0x6f, 0x6b }, probe, FtpRemoteExists.Overwrite, false, null, ct).ConfigureAwait(false);
+            await Client.DeleteFile(probe, ct).ConfigureAwait(false);
+        }
+        catch (FtpCommandException ex)
+        {
+            throw new UnauthorizedAccessException($"No write permission in {Profile.RemoteFolder} on {Profile.Name}: {ex.Message}");
+        }
+
+        _serverHash = Client.HashAlgorithms.HasFlag(FtpHashAlgorithm.SHA256);
+        var method = _serverHash ? RemoteHashMethod.FtpHashCommand : RemoteHashMethod.ReadBackCompare;
+        return new DestinationCapabilities(Resume: true, method, AtomicReplace: false, FreeBytes: null, HostKeyFingerprint: "");
+    }
+
+    public Task<bool> ExistsAsync(string remotePath, CancellationToken ct) => Client.FileExists(remotePath, ct);
+
+    public async Task<long?> RemoteSizeAsync(string remotePath, CancellationToken ct)
+    {
+        var size = await Client.GetFileSize(remotePath, -1, ct).ConfigureAwait(false);
+        return size < 0 ? null : size;
+    }
+
+    public async Task<string?> RemoteSha256Async(string remotePath, CancellationToken ct)
+    {
+        if (_serverHash)
+        {
+            try
+            {
+                var hash = await Client.GetChecksum(remotePath, FtpHashAlgorithm.SHA256, ct).ConfigureAwait(false);
+                if (hash.IsValid) return hash.Value.ToLowerInvariant();
+            }
+            catch (FtpCommandException) { }
+        }
+        // Read-back compare: download the remote copy and hash it here.
+        var bytes = await Client.DownloadBytes(remotePath, token: ct).ConfigureAwait(false);
+        return bytes == null ? null : Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    }
+
+    public async Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct)
+    {
+        var p = progress == null ? null : new Progress<FtpProgress>(x => progress.Report(x.TransferredBytes));
+        var status = await Client.UploadFile(localPath, remotePath, FtpRemoteExists.Overwrite, false, FtpVerify.None, p, ct).ConfigureAwait(false);
+        if (status == FtpStatus.Failed) throw new IOException($"Upload to {Profile.Name} failed.");
+    }
+
+    public async Task CopyAsync(string from, string to, CancellationToken ct)
+    {
+        // FTP has no server-side copy: copy through this PC.
+        var tmp = Path.GetTempFileName();
+        try
+        {
+            await Client.DownloadFile(tmp, from, FtpLocalExists.Overwrite, FtpVerify.None, null, ct).ConfigureAwait(false);
+            await Client.UploadFile(tmp, to, FtpRemoteExists.Overwrite, false, FtpVerify.None, null, ct).ConfigureAwait(false);
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    public async Task<bool> PublishAsync(string stagedPath, string finalPath, CancellationToken ct)
+    {
+        await Client.MoveFile(stagedPath, finalPath, FtpRemoteExists.Overwrite, ct).ConfigureAwait(false);
+        return false;
+    }
+
+    public async Task DeleteAsync(string remotePath, CancellationToken ct)
+    {
+        if (await Client.FileExists(remotePath, ct).ConfigureAwait(false)) await Client.DeleteFile(remotePath, ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct)
+    {
+        var items = await Client.GetListing(folder, ct).ConfigureAwait(false);
+        return items.Select(i => new RemoteEntry(i.Name, i.FullName, i.Type == FtpObjectType.Directory, i.Size, i.Modified))
+            .OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public async Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct)
+    {
+        var p = progress == null ? null : new Progress<FtpProgress>(x => progress.Report(x.TransferredBytes));
+        await Client.DownloadFile(localPath, remotePath, FtpLocalExists.Overwrite, FtpVerify.None, p, ct).ConfigureAwait(false);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_client != null)
+        {
+            try { await _client.Disconnect().ConfigureAwait(false); } catch (Exception) { }
+            _client.Dispose();
+            _client = null;
+        }
+    }
+}
+
+public static class DeliveryTargets
+{
+    /// <summary>The factory handed to JobManager.TargetFactory.</summary>
+    public static Func<DestinationProfile, IDeliveryTarget> Factory(ISecretStore secrets, HostKeyStore hostKeys) =>
+        p => p.Protocol switch
+        {
+            DeliveryProtocol.Sftp => new SftpTarget(p, secrets, hostKeys),
+            DeliveryProtocol.Scp => new ScpTarget(p, secrets, hostKeys),
+            _ => new FtpTarget(p, secrets, hostKeys),
+        };
+}

@@ -31,19 +31,18 @@ public sealed class RampRecorder
 /// </summary>
 public static class TransferDoctor
 {
-    public static Verdict? Evaluate(IReadOnlyList<RampSample> ramp, double? linkCapacityBps, double diskShare, double retransmitRatio)
+    public static Verdict? Evaluate(IReadOnlyList<RampSample> ramp, double? linkCapacityBps, double diskShare, double retransmitRatio, int droppedLinks = 0)
     {
         if (diskShare > 0.5)
             return new Verdict("Disk writes are limiting speed", Confidence.Measured);
 
+        // A link that added nothing measurable was dropped by the ramp.
+        if (droppedLinks > 0)
+            return new Verdict(droppedLinks == 1 ? "Second link added nothing — dropped" : $"{droppedLinks} links added nothing — dropped", Confidence.Measured);
+
         if (ramp.Count < 3) return null;
         var first = ramp[0];
         var last = ramp[^1];
-
-        // A second link that adds nothing measurable.
-        var beforeLink = ramp.LastOrDefault(s => s.Links < last.Links);
-        if (beforeLink != null && last.Links > beforeLink.Links && last.BytesPerSecond < beforeLink.BytesPerSecond * 1.05)
-            return new Verdict("Second link added nothing — dropped", Confidence.Measured);
 
         if (retransmitRatio > 0.02 && last.Connections > first.Connections)
             return new Verdict("Loss on the path — fewer connections", Confidence.Suspected);

@@ -46,6 +46,11 @@ public sealed class LinkManager
         LinksChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    public IReadOnlyCollection<string> AllowedMetered
+    {
+        get { lock (_gate) return _meteredAllowed.ToList(); }
+    }
+
     public bool IsAllowed(LinkInfo link)
     {
         if (!link.LooksMetered) return true;

@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "VeraXfer",
+  "version": "0.1.0",
+  "description": "Send downloads to VeraXfer for faster, verified transfers.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwcn1P1zg45HhUTvDEU/7MxAPDTlRFsNGHTpiMH+gtO/2nNWCVehnh3/gaNq4RpTkm0YRen28rnH42Uw2mJx2FtvoxyUA14YPofRrwQXtlNV09i97t8guAsh0FSrEN369KqqIbaoIw7tFFWjj3fBSX/TKC7jo/cDi0gjjcG76CIyM4/VS2bOyGGX/6TDCWlOyVkaxImhtsrRWeRB8hz8POZ9/NQEVsxDToREPxgOSh5QMQVGyWbPEc02uIUTHS5DZ5BkLrhcVMud0bkjy7LvfWgK7sRzhYgD2FzlUcLSx7jV0NaQWLcZlZxeTjqitkUL11HGMQX2iw7HV6NmsfYCcUwIDAQAB",
+  "permissions": ["downloads", "nativeMessaging", "contextMenus", "cookies", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "VeraXfer", "default_popup": "popup.html" },
+  "icons": { "128": "icon128.png" }
+}

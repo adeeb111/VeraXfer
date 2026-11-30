@@ -1,0 +1,240 @@
+using System.Net;
+using System.Security.Cryptography;
+using Veraxfer.Engine.Delivery;
+using Veraxfer.Engine.Doctor;
+using Veraxfer.Engine.Download;
+using Veraxfer.Engine.Jobs;
+using Veraxfer.Engine.Store;
+using Veraxfer.Engine.Verify;
+using Xunit;
+
+namespace Veraxfer.Tests;
+
+public class SegmentPlanTests
+{
+    [Fact]
+    public void Splits_never_overlap_and_cover_the_file()
+    {
+        var plan = new SegmentPlan(10_000_000) { MinSplit = 64 * 1024 };
+        var owned = new List<Segment>();
+        for (var i = 0; i < 8; i++) owned.Add(plan.Acquire("link")!);
+        var ranges = plan.Snapshot().OrderBy(s => s.start).ToList();
+        for (var i = 1; i < ranges.Count; i++) Assert.Equal(ranges[i - 1].end, ranges[i].start);
+        Assert.Equal(0, ranges[0].start);
+        Assert.Equal(10_000_000, ranges[^1].end);
+    }
+
+    [Fact]
+    public void Owner_stops_at_shrunk_end()
+    {
+        var plan = new SegmentPlan(4_000_000) { MinSplit = 64 * 1024 };
+        var first = plan.Acquire("a")!;
+        plan.Advance(first, 1_000_000);
+        var second = plan.Acquire("b")!; // splits the rest of the first range
+        Assert.True(plan.Allowance(first) > 0);
+        Assert.Equal(second.Start, first.End);
+        Assert.Equal(first.End - first.Next, plan.Allowance(first));
+    }
+}
+
+public class CheckpointTests
+{
+    [Fact]
+    public void Round_trips_and_strips_query()
+    {
+        var part = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".part");
+        File.WriteAllBytes(part, new byte[10]);
+        new Checkpoint { Url = "https://x/y.iso", Length = 10, StrongETag = "\"a\"", Segments = { new long[] { 0, 5, 10 } } }.Save(part);
+        var loaded = Checkpoint.TryLoad(part)!;
+        Assert.Equal(10, loaded.Length);
+        Assert.Equal(5, loaded.Segments[0][1]);
+        Assert.Equal("https://x/y?a=1".Length > 0 ? "https://x/y" : "", TransferRecord.Redact(new Uri("https://x/y?token=secret")));
+        Checkpoint.Delete(part);
+        File.Delete(part);
+    }
+}
+
+public class DoctorTests
+{
+    private static List<RampSample> Ramp(params (int conns, double mbps)[] points) =>
+        points.Select(p => new RampSample(DateTime.UtcNow, p.conns, 1, p.mbps * 1_048_576)).ToList();
+
+    [Fact] public void Quiet_when_healthy() => Assert.Null(TransferDoctor.Evaluate(Ramp((1, 10), (1, 10), (1, 10)), null, 0, 0));
+
+    [Fact]
+    public void More_connections_helped_is_measured()
+    {
+        var v = TransferDoctor.Evaluate(Ramp((1, 10), (2, 18), (4, 30)), null, 0, 0)!;
+        Assert.Equal(Confidence.Measured, v.Confidence);
+        Assert.Contains("now using 4", v.Text);
+    }
+
+    [Fact]
+    public void Flat_total_is_only_suspected()
+    {
+        var v = TransferDoctor.Evaluate(Ramp((1, 10), (2, 10.2), (4, 10.4)), null, 0, 0)!;
+        Assert.Equal(Confidence.Suspected, v.Confidence);
+        Assert.EndsWith("(suspected)", v.ToString());
+    }
+
+    [Fact] public void Dropped_link_is_reported() => Assert.Contains("added nothing", TransferDoctor.Evaluate(Ramp((1, 10)), null, 0, 0, droppedLinks: 1)!.Text);
+    [Fact] public void Slow_disk_is_reported() => Assert.Contains("Disk", TransferDoctor.Evaluate(Ramp((1, 10)), null, 0.7, 0)!.Text);
+}
+
+public class ParsingTests
+{
+    [Fact]
+    public void Manifest_csv_and_json()
+    {
+        var sha = new string('a', 64);
+        var csv = ManifestParser.ParseCsv(new[] { "url,sha256,destinations", $"https://h/f.bin,{sha},lab1;lab2", "# comment", "not a url" });
+        Assert.Single(csv);
+        Assert.Equal(new[] { "lab1", "lab2" }, csv[0].Destinations);
+        var json = ManifestParser.ParseJson($"[{{\"url\":\"https://h/f.bin\",\"sha256\":\"{sha}\",\"destinations\":[\"lab1\"]}}]");
+        Assert.Equal(sha, json[0].Sha256);
+    }
+
+    [Theory]
+    [InlineData("simple.bin", "'simple.bin'")]
+    [InlineData("it's; rm -rf ~.bin", "'it'\\''s; rm -rf ~.bin'")]
+    [InlineData("$(reboot)", "'$(reboot)'")]
+    public void Shell_quote_never_lets_a_name_escape(string input, string expected) => Assert.Equal(expected, RemotePath.ShellQuote(input));
+
+    [Fact] public void Shell_quote_rejects_newlines() => Assert.Throws<ArgumentException>(() => RemotePath.ShellQuote("a\nb"));
+}
+
+/// <summary>End to end against an in-process HTTP server with ranges, ETags and If-Range.</summary>
+public sealed class DownloadTests : IDisposable
+{
+    private readonly HttpListener _listener = new();
+    private readonly string _prefix;
+    private readonly byte[] _file = RandomNumberGenerator.GetBytes(12_000_000);
+    private string _etag = "\"v1\"";
+    private int _requests;
+    private readonly string _out = Path.Combine(Path.GetTempPath(), "vxtest-" + Guid.NewGuid().ToString("N"));
+
+    public DownloadTests()
+    {
+        Environment.SetEnvironmentVariable("VERAXFER_DATA", Path.Combine(_out, "data"));
+        var port = Random.Shared.Next(20000, 40000);
+        _prefix = $"http://localhost:{port}/";
+        _listener.Prefixes.Add(_prefix);
+        _listener.Start();
+        _ = Task.Run(Serve);
+    }
+
+    private async Task Serve()
+    {
+        while (_listener.IsListening)
+        {
+            HttpListenerContext ctx;
+            try { ctx = await _listener.GetContextAsync(); } catch (Exception) { return; }
+            _ = Task.Run(async () =>
+            {
+                var n = Interlocked.Increment(ref _requests);
+                if (_slow && n == 3) _etag = "\"v2\""; // the source changes in the middle (only for the change test)
+                var res = ctx.Response;
+                var path = ctx.Request.Url!.AbsolutePath;
+                if (path.EndsWith(".sha256"))
+                {
+                    var hash = Convert.ToHexString(SHA256.HashData(_file)).ToLowerInvariant();
+                    var bytes = System.Text.Encoding.ASCII.GetBytes($"{hash}  file.bin\n");
+                    res.ContentLength64 = bytes.Length;
+                    await res.OutputStream.WriteAsync(bytes);
+                    res.Close();
+                    return;
+                }
+                res.Headers["ETag"] = _etag;
+                res.Headers["Accept-Ranges"] = "bytes";
+                var range = ctx.Request.Headers["Range"];
+                var ifRange = ctx.Request.Headers["If-Range"];
+                long from = 0, to = _file.Length - 1;
+                if (range != null && (ifRange == null || ifRange == _etag))
+                {
+                    var spec = range["bytes=".Length..].Split('-');
+                    from = long.Parse(spec[0]);
+                    if (spec[1].Length > 0) to = long.Parse(spec[1]);
+                    res.StatusCode = 206;
+                    res.Headers["Content-Range"] = $"bytes {from}-{to}/{_file.Length}";
+                }
+                res.ContentLength64 = to - from + 1;
+                try
+                {
+                    for (var p = from; p <= to; p += 65536)
+                    {
+                        await res.OutputStream.WriteAsync(_file.AsMemory((int)p, (int)Math.Min(65536, to - p + 1)));
+                        if (_slow) await Task.Delay(20);
+                    }
+                    res.Close();
+                }
+                catch (Exception) { }
+            });
+        }
+    }
+
+    private bool _slow;
+
+    private async Task<TransferJob> Run(string? sha = null, bool autoFind = false)
+    {
+        using var manager = new JobManager(new Settings());
+        var job = manager.AddDownload(new DownloadRequest
+        {
+            Url = new Uri(_prefix + "file.bin"), OutputFolder = _out, ExpectedSha256 = sha, AutoFindHash = autoFind,
+        });
+        var deadline = DateTime.UtcNow.AddSeconds(60);
+        while (job.State is JobState.Queued or JobState.Running && DateTime.UtcNow < deadline) await Task.Delay(100);
+        return job;
+    }
+
+    [Fact]
+    public async Task Downloads_and_verifies_with_given_hash()
+    {
+        var job = await Run(Convert.ToHexString(SHA256.HashData(_file)));
+        Assert.Equal(JobState.Completed, job.State);
+        Assert.Equal(VerificationState.Verified, job.Verification!.State);
+        Assert.Equal(_file, File.ReadAllBytes(job.LocalPath!));
+        Assert.False(File.Exists(job.LocalPath + ".part"));
+    }
+
+    [Fact]
+    public async Task Finds_sidecar_hash_on_its_own()
+    {
+        var job = await Run(autoFind: true);
+        Assert.Equal(VerificationState.Verified, job.Verification!.State);
+        Assert.Equal(HashSource.Sidecar, job.Verification.Source);
+    }
+
+    [Fact]
+    public async Task Wrong_hash_keeps_part_file()
+    {
+        var job = await Run(new string('0', 64));
+        Assert.Equal(JobState.VerificationFailed, job.State);
+        Assert.EndsWith(".part", job.LocalPath);
+        Assert.True(File.Exists(job.LocalPath));
+    }
+
+    [Fact]
+    public async Task Source_change_mid_download_never_mixes_versions()
+    {
+        _slow = true;
+        _requests = 0;
+        var job = await Run();
+        Assert.Equal(JobState.Failed, job.State);
+        Assert.Contains("changed on the server", job.Error);
+    }
+
+    [Fact]
+    public void Never_overwrites_a_finished_file()
+    {
+        Directory.CreateDirectory(_out);
+        var path = Path.Combine(_out, "same.bin");
+        File.WriteAllText(path, "x");
+        Assert.EndsWith("same (1).bin", SegmentedDownloader.UniquePath(path));
+    }
+
+    public void Dispose()
+    {
+        _listener.Stop();
+        try { Directory.Delete(_out, true); } catch (Exception) { }
+    }
+}

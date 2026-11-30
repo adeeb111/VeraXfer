@@ -1,0 +1,267 @@
+using System.Text;
+using Renci.SshNet;
+using Renci.SshNet.Common;
+using Veraxfer.Engine.Delivery;
+
+namespace Veraxfer.Delivery;
+
+/// <summary>
+/// One SSH connection to a destination, optionally through a jump host. Both hops use strict
+/// host-key checking against the HostKeyStore. Remote commands quote every path.
+/// </summary>
+internal sealed class SshSession : IDisposable
+{
+    private readonly SshClient? _jump;
+    private readonly ForwardedPortLocal? _tunnel;
+    public SshClient Shell { get; }
+    public SftpClient Sftp { get; }
+    public string Fingerprint { get; private set; } = "";
+
+    public SshSession(DestinationProfile p, ISecretStore secrets, HostKeyStore hostKeys, TimeSpan timeout)
+    {
+        var host = p.Host;
+        var port = p.Port;
+
+        if (!string.IsNullOrWhiteSpace(p.JumpHost))
+        {
+            var jumpInfo = Connection(p.JumpHost!, p.JumpPort, p.JumpUser ?? p.Username, p, secrets.Get(p.JumpSecretKey) ?? secrets.Get(p.SecretKey), timeout);
+            _jump = new SshClient(jumpInfo);
+            AttachHostKeyCheck(_jump, p.JumpHost!, p.JumpPort, hostKeys, _ => { });
+            _jump.Connect();
+            _tunnel = new ForwardedPortLocal("127.0.0.1", 0, p.Host, (uint)p.Port);
+            _jump.AddForwardedPort(_tunnel);
+            _tunnel.Start();
+            host = "127.0.0.1";
+            port = (int)_tunnel.BoundPort;
+        }
+
+        var info = Connection(host, port, p.Username, p, secrets.Get(p.SecretKey), timeout);
+        Shell = new SshClient(info);
+        Sftp = new SftpClient(info) { OperationTimeout = TimeSpan.FromMinutes(2) };
+        // The host key is checked against the real destination name, even through a tunnel.
+        AttachHostKeyCheck(Shell, p.Host, p.Port, hostKeys, fp => Fingerprint = fp);
+        AttachHostKeyCheck(Sftp, p.Host, p.Port, hostKeys, _ => { });
+        Shell.Connect();
+        Sftp.Connect();
+    }
+
+    private static ConnectionInfo Connection(string host, int port, string user, DestinationProfile p, string? secret, TimeSpan timeout)
+    {
+        AuthenticationMethod auth = p.Auth == AuthMethod.PrivateKey && !string.IsNullOrEmpty(p.KeyPath)
+            ? new PrivateKeyAuthenticationMethod(user, string.IsNullOrEmpty(secret) ? new PrivateKeyFile(p.KeyPath) : new PrivateKeyFile(p.KeyPath, secret))
+            : new PasswordAuthenticationMethod(user, secret ?? "");
+        return new ConnectionInfo(host, port, user, auth) { Timeout = timeout };
+    }
+
+    private static void AttachHostKeyCheck(BaseClient client, string host, int port, HostKeyStore store, Action<string> seen)
+    {
+        client.HostKeyReceived += (_, e) =>
+        {
+            var fp = "SHA256:" + e.FingerPrintSHA256;
+            seen(fp);
+            e.CanTrust = store.Check(host, port, fp);
+        };
+    }
+
+    /// <summary>Runs a command and returns stdout, or null when it exits non-zero.</summary>
+    public string? Run(string command)
+    {
+        using var cmd = Shell.CreateCommand(command);
+        cmd.CommandTimeout = TimeSpan.FromMinutes(30);
+        var output = cmd.Execute();
+        return cmd.ExitStatus == 0 ? output : null;
+    }
+
+    public void Dispose()
+    {
+        try { Sftp.Dispose(); } catch (Exception) { }
+        try { Shell.Dispose(); } catch (Exception) { }
+        try { _tunnel?.Stop(); } catch (Exception) { }
+        try { _jump?.Dispose(); } catch (Exception) { }
+    }
+}
+
+/// <summary>SFTP (and the SCP variant): stage, sha256sum over SSH exec, posix-rename publish.</summary>
+public class SftpTarget : IDeliveryTarget
+{
+    private readonly ISecretStore _secrets;
+    private readonly HostKeyStore _hostKeys;
+    private SshSession? _session;
+    private bool _hasSha256sum;
+    private bool _posixRename = true;
+
+    public DestinationProfile Profile { get; }
+    public bool Encrypted => true;
+
+    public SftpTarget(DestinationProfile profile, ISecretStore secrets, HostKeyStore hostKeys)
+    {
+        Profile = profile;
+        _secrets = secrets;
+        _hostKeys = hostKeys;
+    }
+
+    internal SshSession Session => _session ?? throw new InvalidOperationException("Not connected.");
+
+    private Task<T> Io<T>(Func<T> work, CancellationToken ct) => Task.Run(work, ct);
+    private Task Io(Action work, CancellationToken ct) => Task.Run(work, ct);
+
+    public Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct) => Io(() =>
+    {
+        try
+        {
+            _session ??= new SshSession(Profile, _secrets, _hostKeys, TimeSpan.FromSeconds(20));
+        }
+        catch (SshConnectionException ex) when (ex.Message.Contains("Key exchange", StringComparison.OrdinalIgnoreCase)
+                                               || ex.DisconnectReason == DisconnectReason.HostKeyNotVerifiable)
+        {
+            throw new HostKeyRejectedException($"{Profile.Host}:{Profile.Port}");
+        }
+        catch (SshAuthenticationException)
+        {
+            throw new UnauthorizedAccessException($"Login to {Profile.Name} was refused. Check the user name, password or key.");
+        }
+
+        var folder = Profile.RemoteFolder;
+        if (!Session.Sftp.Exists(folder)) throw new InvalidOperationException($"Folder {folder} does not exist on {Profile.Name}.");
+
+        // Permission probe: create and remove a tiny file.
+        var probe = RemotePath.Combine(folder, $".vx-probe-{Guid.NewGuid():N}");
+        try
+        {
+            using (var ms = new MemoryStream(Encoding.ASCII.GetBytes("ok"))) Session.Sftp.UploadFile(ms, probe);
+            Session.Sftp.DeleteFile(probe);
+        }
+        catch (SftpPermissionDeniedException)
+        {
+            throw new UnauthorizedAccessException($"No write permission in {folder} on {Profile.Name}.");
+        }
+
+        _hasSha256sum = Session.Run("command -v sha256sum") != null;
+        long? free = null;
+        var df = Session.Run($"df -Pk -- {RemotePath.ShellQuote(folder)}");
+        if (df != null)
+        {
+            var lines = df.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var cols = lines.Length > 1 ? lines[^1].Split(' ', StringSplitOptions.RemoveEmptyEntries) : Array.Empty<string>();
+            if (cols.Length >= 4 && long.TryParse(cols[3], out var kb)) free = kb * 1024;
+        }
+        var method = _hasSha256sum ? RemoteHashMethod.SshExecSha256 : RemoteHashMethod.ReadBackCompare;
+        return new DestinationCapabilities(Resume: true, method, AtomicReplace: _posixRename, free, Session.Fingerprint);
+    }, ct);
+
+    public Task<bool> ExistsAsync(string remotePath, CancellationToken ct) => Io(() => Session.Sftp.Exists(remotePath), ct);
+
+    public Task<long?> RemoteSizeAsync(string remotePath, CancellationToken ct) => Io<long?>(() =>
+        Session.Sftp.Exists(remotePath) ? Session.Sftp.GetAttributes(remotePath).Size : null, ct);
+
+    public Task<string?> RemoteSha256Async(string remotePath, CancellationToken ct) => Io(() =>
+    {
+        if (_hasSha256sum)
+        {
+            var output = Session.Run($"sha256sum -- {RemotePath.ShellQuote(remotePath)}");
+            var hash = output?.Split(' ', 2)[0].Trim();
+            return hash is { Length: 64 } ? hash.ToLowerInvariant() : null;
+        }
+        // Read-back compare: stream the remote file and hash it here.
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        using var stream = new HashingStream(sha);
+        Session.Sftp.DownloadFile(remotePath, stream);
+        sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+        return Convert.ToHexString(sha.Hash!).ToLowerInvariant();
+    }, ct);
+
+    public virtual Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct) => Io(() =>
+    {
+        using var fs = File.OpenRead(localPath);
+        Session.Sftp.UploadFile(fs, remotePath, canOverride: false, uploaded => progress?.Report((long)uploaded));
+        ct.ThrowIfCancellationRequested();
+    }, ct);
+
+    public Task CopyAsync(string from, string to, CancellationToken ct) => Io(() =>
+    {
+        if (Session.Run($"cp -p -- {RemotePath.ShellQuote(from)} {RemotePath.ShellQuote(to)}") == null)
+        {
+            // No shell copy available: copy through this PC.
+            using var buffer = new MemoryStream();
+            Session.Sftp.DownloadFile(from, buffer);
+            buffer.Position = 0;
+            Session.Sftp.UploadFile(buffer, to);
+        }
+    }, ct);
+
+    public Task<bool> PublishAsync(string stagedPath, string finalPath, CancellationToken ct) => Io(() =>
+    {
+        try
+        {
+            Session.Sftp.RenameFile(stagedPath, finalPath, isPosix: true); // atomic overwrite
+            return true;
+        }
+        catch (Exception ex) when (ex is NotSupportedException or SshException)
+        {
+            _posixRename = false;
+            // Fallback: mv over SSH is atomic on the same filesystem.
+            if (Session.Run($"mv -f -- {RemotePath.ShellQuote(stagedPath)} {RemotePath.ShellQuote(finalPath)}") != null) return true;
+            if (Session.Sftp.Exists(finalPath)) Session.Sftp.DeleteFile(finalPath);
+            Session.Sftp.RenameFile(stagedPath, finalPath);
+            return false;
+        }
+    }, ct);
+
+    public Task DeleteAsync(string remotePath, CancellationToken ct) => Io(() =>
+    {
+        if (Session.Sftp.Exists(remotePath)) Session.Sftp.DeleteFile(remotePath);
+    }, ct);
+
+    public Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct) => Io<IReadOnlyList<RemoteEntry>>(() =>
+        Session.Sftp.ListDirectory(folder)
+            .Where(f => f.Name is not "." and not "..")
+            .Select(f => new RemoteEntry(f.Name, f.FullName, f.IsDirectory, f.Length, f.LastWriteTime))
+            .OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList(), ct);
+
+    public Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct) => Io(() =>
+    {
+        using var fs = new FileStream(localPath, FileMode.Create, FileAccess.Write);
+        Session.Sftp.DownloadFile(remotePath, fs, done => progress?.Report((long)done));
+        fs.Flush(flushToDisk: true);
+    }, ct);
+
+    public ValueTask DisposeAsync()
+    {
+        _session?.Dispose();
+        _session = null;
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>SCP upload over the same SSH session; verification and publish reuse the SFTP/exec path.</summary>
+public sealed class ScpTarget : SftpTarget
+{
+    public ScpTarget(DestinationProfile profile, ISecretStore secrets, HostKeyStore hostKeys) : base(profile, secrets, hostKeys) { }
+
+    public override Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct) => Task.Run(() =>
+    {
+        using var scp = new ScpClient(Session.Shell.ConnectionInfo);
+        scp.Uploading += (_, e) => progress?.Report(e.Uploaded);
+        scp.Connect();
+        using var fs = File.OpenRead(localPath);
+        scp.Upload(fs, remotePath);
+    }, ct);
+}
+
+/// <summary>Write-only stream that feeds a hash; used for read-back verification.</summary>
+internal sealed class HashingStream : Stream
+{
+    private readonly System.Security.Cryptography.HashAlgorithm _hash;
+    public HashingStream(System.Security.Cryptography.HashAlgorithm hash) { _hash = hash; }
+    public override void Write(byte[] buffer, int offset, int count) => _hash.TransformBlock(buffer, offset, count, null, 0);
+    public override bool CanRead => false;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => 0;
+    public override long Position { get => 0; set { } }
+    public override void Flush() { }
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+}
