@@ -71,6 +71,7 @@ public sealed class SegmentedDownloader
     /// <summary>TCP connections opened for this download.</summary>
     public int Connections => Math.Max(Volatile.Read(ref _connections), Volatile.Read(ref _workersStarted));
     private int _workersStarted;
+    private volatile string? _lastLinkError;
     /// <summary>Times the progress was flushed to disk and the checkpoint rewritten.</summary>
     public int Checkpoints => Volatile.Read(ref _checkpoints);
     /// <summary>Workers currently pulling a byte range.</summary>
@@ -282,7 +283,9 @@ public sealed class SegmentedDownloader
                 if (faulted?.Exception?.InnerException is SourceChangedException sce) throw sce;
                 if (_plan.AllDone) break;
                 var alive = links.Where(l => !IsDropped(l)).ToList();
-                if (alive.Count == 0) throw faulted?.Exception?.InnerException ?? new IOException("All links failed.");
+                if (alive.Count == 0)
+                    throw faulted?.Exception?.InnerException
+                          ?? new IOException("All links failed" + (_lastLinkError is { } why ? ": " + why : "."));
                 // Bounded retry: a server that keeps failing (or lying about ranges) cannot keep VeraXfer looping.
                 if (_plan.Completed == progressAtLastRetry)
                 {
@@ -354,6 +357,12 @@ public sealed class SegmentedDownloader
     /// <summary>Rounds of retries in a row that brought no new bytes before the download gives up.</summary>
     public const int MaxRoundsWithoutProgress = 5;
 
+    /// <summary>Timeouts in a row without new bytes before a link is given up for this download.</summary>
+    public const int MaxStalledTimeouts = 5;
+
+    /// <summary>Per-request idle limit; tests shorten it.</summary>
+    public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
     private bool IsDropped(LinkInfo? l)
     {
         lock (_droppedLinks) return _droppedLinks.Contains(l?.Id ?? "default");
@@ -379,11 +388,13 @@ public sealed class SegmentedDownloader
 
         var client = _clients!.For(link);
         var buffer = new byte[128 * 1024];
+        var stalls = 0;   // timeouts in a row that brought no new bytes
 
         while (!ct.IsCancellationRequested && !IsDropped(link))
         {
             var seg = _plan!.Acquire(key);
             if (seg == null) return;
+            var startedAt = seg.Next;
             try
             {
                 using var msg = new HttpRequestMessage(HttpMethod.Get, _probe!.FinalUri);
@@ -392,7 +403,7 @@ public sealed class SegmentedDownloader
                 RangeProbe.ApplyHeaders(msg, _request, RangeProbe.SameOrigin(_request.Url, _probe.FinalUri));
 
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                timeout.CancelAfter(RequestTimeout);
                 using var resp = await client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
                 if (resp.StatusCode == HttpStatusCode.OK) throw new SourceChangedException(); // If-Range failed: a whole new file
                 if (resp.StatusCode == HttpStatusCode.Forbidden && link != null && LinkNames.Keys.First() != key)
@@ -434,11 +445,21 @@ public sealed class SegmentedDownloader
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (OperationCanceledException)
             {
-                // Per-request or idle timeout: release the range and try again.
+                // Per-request or idle timeout: release the range and try again - but a server that accepts and never
+                // sends cannot keep this worker retrying forever.
+                stalls = seg.Next == startedAt ? stalls + 1 : 0;
+                if (stalls >= MaxStalledTimeouts)
+                {
+                    Tell($"{LinkName(link)} timed out {stalls} times in a row without sending data, so it was dropped.");
+                    _lastLinkError = "the server stopped sending data";
+                    DropLink(key);
+                    return;
+                }
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException)
             {
                 // Link trouble: give the range back so another link can pick it up.
+                _lastLinkError = ex.Message;
                 DropLink(key);
                 return;
             }

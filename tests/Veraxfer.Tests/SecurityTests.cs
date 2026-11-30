@@ -416,6 +416,12 @@ public sealed class DownloadSecurityTests : IDisposable
                     }
                     long from = 0, to = _file.Length - 1;
                     var range = ctx.Request.Headers["Range"];
+                    if (_mode == "silent" && range != null && !range.EndsWith("=0-0", StringComparison.Ordinal))
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(30));   // accepts, never answers (the probe is answered)
+                        res.Abort();
+                        return;
+                    }
                     if (range != null)
                     {
                         var spec = range["bytes=".Length..].Split('-');
@@ -468,10 +474,25 @@ public sealed class DownloadSecurityTests : IDisposable
         _mode = "badrange";
         var d = New("badrange.bin");
         var run = d.RunAsync(CancellationToken.None);
-        // it must give up on its own (bounded retries), not loop forever
+        // it must give up on its own, not loop
         Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(90))));
         Assert.Equal(DownloadState.Failed, d.State);
         Assert.False(File.Exists(Path.Combine(_out, "badrange.bin")));
+        Assert.Contains("different byte range", d.Error ?? "");
+    }
+
+    [Fact]
+    public async Task Server_that_never_sends_data_is_given_up()
+    {
+        _mode = "silent";
+        var d = new SegmentedDownloader(new DownloadRequest
+        {
+            Url = new Uri(_prefix + "silent.bin"), OutputFolder = _out, FileName = "silent.bin", AutoFindHash = false,
+        }, new LinkManager(), new RateLimiter()) { RequestTimeout = TimeSpan.FromSeconds(1) };
+        var run = d.RunAsync(CancellationToken.None);
+        Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(60))));
+        Assert.Equal(DownloadState.Failed, d.State);
+        Assert.Contains(d.Story, s => s.Text.Contains("without sending data"));
     }
 
     [Fact]
