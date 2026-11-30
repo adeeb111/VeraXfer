@@ -33,6 +33,15 @@ public sealed class TransferJob
     public VerificationResult? Verification { get; internal set; }
     public DateTime Added { get; } = DateTime.Now;
     public Task? Running { get; internal set; }
+
+    /// <summary>
+    /// True from the moment a run is started until it has fully finished (including History).
+    /// A resumed job waits for this, so two runs never write the same .part file.
+    /// </summary>
+    internal bool Active { get; set; }
+
+    /// <summary>Removed from the list: it is stopped and never recorded in History.</summary>
+    public bool Removed { get; internal set; }
     public bool DryRun { get; init; }
     public long ProgressBytes { get; internal set; }
     public long? TotalBytes { get; internal set; }
@@ -120,7 +129,6 @@ public sealed class JobManager : IDisposable
             or JobState.VerificationFailed)) return;
         job.State = JobState.Queued;
         job.Error = null;
-        job.Running = null;
         foreach (var d in job.Deliveries.Where(d => !d.Succeeded)) { d.Step = DeliveryStep.Waiting; d.Attempts = 0; d.Message = ""; }
         Changed(job);
         Pump();
@@ -128,6 +136,7 @@ public sealed class JobManager : IDisposable
 
     public void Remove(TransferJob job)
     {
+        job.Removed = true;
         job.Pause();
         lock (_lock) _jobs.Remove(job);
     }
@@ -137,9 +146,11 @@ public sealed class JobManager : IDisposable
         lock (_lock)
         {
             var running = _jobs.Count(j => j.State is JobState.Running or JobState.Delivering);
-            foreach (var job in _jobs.Where(j => j.State == JobState.Queued && j.Running == null))
+            /* A job whose previous run is still finishing waits; its own end calls Pump again. */
+            foreach (var job in _jobs.Where(j => j.State == JobState.Queued && !j.Active))
             {
                 if (running >= Math.Max(1, Settings.MaxConcurrentJobs)) break;
+                job.Active = true;
                 job.Cts = new CancellationTokenSource();
                 job.State = JobState.Running;
                 job.Running = Task.Run(() => RunAsync(job, job.Cts.Token));
@@ -190,12 +201,12 @@ public sealed class JobManager : IDisposable
         }
         finally
         {
-            job.Running = null;
             /* History and the change event must never stop the queue: whatever they throw,
                the next queued job still starts. */
-            try { Record(job); }
+            try { if (!job.Removed) Record(job); }
             finally
             {
+                lock (_lock) { job.Running = null; job.Active = false; }
                 try { Changed(job); }
                 finally { Pump(); }
             }
