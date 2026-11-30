@@ -481,3 +481,19 @@ public sealed class FakeFetchTarget(long? reportedSize, long sentBytes, bool giv
     public Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct) => throw new NotSupportedException();
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
+
+public class LinkPinTests
+{
+    [Fact]
+    public async Task Pin_that_cannot_be_used_fails_instead_of_taking_the_default_route()
+    {
+        var d = new SegmentedDownloader(new DownloadRequest
+        {
+            Url = new Uri("https://example.invalid/file.bin"), OutputFolder = Path.GetTempPath(),
+            PinnedLinks = new List<string> { "no-such-link" }, AutoFindHash = false,
+        }, new LinkManager(), new RateLimiter());
+        await d.RunAsync(CancellationToken.None);
+        Assert.Equal(DownloadState.Failed, d.State);
+        Assert.Contains("no-such-link", d.Error, StringComparison.Ordinal);
+    }
+}
