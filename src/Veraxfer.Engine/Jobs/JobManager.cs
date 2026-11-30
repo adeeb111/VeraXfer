@@ -339,10 +339,15 @@ public sealed class JobManager : IDisposable
                 FileName = job.DisplayName,
                 LocalPath = job.LocalPath,
                 Size = job.TotalBytes ?? (job.LocalPath != null && File.Exists(job.LocalPath) ? new FileInfo(job.LocalPath).Length : 0),
+                Received = job.State == JobState.Completed || job.Kind == JobKind.Upload ? null
+                         : d?.BytesDone ?? job.ProgressBytes,
                 Started = d?.Started ?? job.Added,
                 Finished = DateTime.Now,
                 State = job.State.ToString(),
-                Verification = job.Verification?.Label ?? "Not checked",
+                Verification = job.Kind == JobKind.Upload && job.Deliveries.Count > 0
+                               && job.Deliveries.All(r => r.Succeeded && r.Check == RemoteCheckLevel.Verified)
+                    ? "Verified at every destination"
+                    : job.Verification?.Label ?? "Not checked",
                 HashSource = job.Verification?.Source.ToString(),
                 Sha256 = job.LocalSha256,
                 Doctor = job.CurrentVerdict()?.ToString(),
@@ -356,6 +361,7 @@ public sealed class JobManager : IDisposable
                     Verification = r.Check.ToString(),
                     AtomicPublish = r.AtomicPublish,
                     BackupPath = r.BackupPath,
+                    At = r.FinishedAt ?? DateTime.Now,
                 }).ToList(),
                 Error = job.Error,
             });

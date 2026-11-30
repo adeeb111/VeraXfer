@@ -38,28 +38,83 @@ internal static class JsonFile
         Converters = { new JsonStringEnumConverter() },
     };
 
+    /// <summary>
+    /// Loads a file. A damaged file is never silently replaced: it is kept as .broken-&lt;time&gt;,
+    /// the last good copy (.bak, kept by every save) is used instead, and a notice is queued
+    /// for the app to show once.
+    /// </summary>
     public static T LoadOr<T>(string path, Func<T> fallback)
     {
+        if (!File.Exists(path)) return fallback();
         try
         {
-            if (File.Exists(path)) return JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options) ?? fallback();
+            return JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options) ?? fallback();
         }
-        catch (JsonException) { }
-        catch (IOException) { }
+        catch (JsonException)
+        {
+            var kept = path + ".broken-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+            try { File.Move(path, kept); } catch (IOException) { kept = path; } catch (UnauthorizedAccessException) { kept = path; }
+            var backup = path + ".bak";
+            try
+            {
+                if (File.Exists(backup) && JsonSerializer.Deserialize<T>(File.ReadAllText(backup), Options) is { } good)
+                {
+                    StoreNotices.Add($"{Path.GetFileName(path)} was damaged. The last good copy was restored; the damaged file is kept as {Path.GetFileName(kept)}.");
+                    return good;
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { }
+            StoreNotices.Add($"{Path.GetFileName(path)} was damaged and no good copy exists, so it starts empty. The damaged file is kept as {Path.GetFileName(kept)}.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            StoreNotices.Add($"{Path.GetFileName(path)} could not be read ({ex.Message}). Nothing was changed on disk.");
+        }
         return fallback();
     }
 
-    /// <summary>Atomic write: temp file, flush to disk, rename over.</summary>
-    public static void Save<T>(string path, T value)
+    /// <summary>Atomic write that keeps the previous good copy as .bak.</summary>
+    public static void Save<T>(string path, T value) =>
+        SafeFile.WriteAtomic(path, fs => JsonSerializer.Serialize(fs, value, Options), keepBackup: true);
+}
+
+/// <summary>Messages about damaged or unreadable data files, shown once by the app.</summary>
+public static class StoreNotices
+{
+    private static readonly List<string> Pending = new();
+    public static void Add(string message) { lock (Pending) Pending.Add(message); }
+    public static IReadOnlyList<string> Take()
     {
-        var tmp = path + ".tmp";
-        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            JsonSerializer.Serialize(fs, value, Options);
-            fs.Flush(flushToDisk: true);
-        }
-        File.Move(tmp, path, overwrite: true);
+        lock (Pending) { var all = Pending.ToList(); Pending.Clear(); return all; }
     }
+}
+
+/// <summary>Writes that are never half-done and never follow a planted link.</summary>
+public static class SafeFile
+{
+    public static void WriteAtomic(string path, Action<Stream> write, bool keepBackup = false)
+    {
+        /* A fresh, unpredictable temp name created with CreateNew: a link planted at a known
+           name cannot redirect this write anywhere else. */
+        var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                write(fs);
+                fs.Flush(flushToDisk: true);
+            }
+            if (keepBackup && File.Exists(path)) File.Replace(tmp, path, path + ".bak", ignoreMetadataErrors: true);
+            else File.Move(tmp, path, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    public static void WriteAllBytesAtomic(string path, byte[] bytes, bool keepBackup = false) =>
+        WriteAtomic(path, fs => fs.Write(bytes), keepBackup);
 }
 
 public sealed class Settings
@@ -98,6 +153,8 @@ public sealed class TransferRecord
     public string FileName { get; set; } = "";
     public string? LocalPath { get; set; }
     public long Size { get; set; }
+    /// <summary>Bytes actually received, when the transfer did not finish (null when it did).</summary>
+    public long? Received { get; set; }
     public DateTime Started { get; set; }
     public DateTime Finished { get; set; }
     public string State { get; set; } = "";
@@ -143,9 +200,21 @@ public sealed class HistoryStore
         lock (_lock)
         {
             var i = _records.FindIndex(r => r.Id == record.Id);
+            var previous = i >= 0 ? _records[i] : null;
             if (i >= 0) _records[i] = record; else _records.Add(record);
-            if (_records.Count > 5000) _records.RemoveRange(0, _records.Count - 5000);
-            JsonFile.Save(AppPaths.History, _records);
+            if (_records.Count > 5000)
+            {
+                /* Keep the newest 5,000 by finish time, whatever order the file was in. */
+                _records.Sort((a, b) => a.Finished.CompareTo(b.Finished));
+                _records.RemoveRange(0, _records.Count - 5000);
+            }
+            try { JsonFile.Save(AppPaths.History, _records); }
+            catch
+            {
+                /* Memory never claims a write that did not happen. */
+                if (i >= 0) _records[i] = previous!; else _records.Remove(record);
+                throw;
+            }
         }
         Changed?.Invoke(this, EventArgs.Empty);
     }
@@ -155,7 +224,10 @@ public sealed class HistoryStore
         receipt = "VeraXfer transfer receipt",
         r.FileName,
         r.Source,
+        outcome = r.State,
+        r.Error,
         r.Size,
+        r.Received,
         r.Sha256,
         r.Verification,
         r.HashSource,

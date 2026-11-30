@@ -6,6 +6,9 @@
     <RootNamespace>Veraxfer.Engine</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Veraxfer.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Adeebo.NetCore\Adeebo.NetCore.csproj" />
   </ItemGroup>
 </Project>
