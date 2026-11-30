@@ -185,6 +185,7 @@ internal sealed class TransferRow : CardPanel
         (string text, Color fg, Color bg) = _job.State switch
         {
             JobState.VerificationFailed => ("Verification failed", Theme.Failure, Theme.FailureTint),
+            JobState.Completed or JobState.PartlyDelivered or JobState.Delivering when v is { State: VerificationState.Verified, FromSameServer: true } => ("Matches server's hash", Theme.Accent, Theme.AccentTint),
             JobState.Completed or JobState.PartlyDelivered or JobState.Delivering when v?.State == VerificationState.Verified => ("Verified", Theme.Success, Theme.SuccessTint),
             JobState.Completed or JobState.PartlyDelivered or JobState.Delivering when v?.State == VerificationState.WeakMatch => ("Weaker match", Theme.Warning, Theme.WarningTint),
             JobState.Completed when _job.Kind == JobKind.Upload => ("Sent", Theme.Accent, Theme.AccentTint),

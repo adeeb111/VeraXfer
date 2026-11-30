@@ -589,7 +589,8 @@ public sealed class SegmentedDownloader
         Verification = await HashVerifier.VerifyAsync(PartPath!, expected, ct, source).ConfigureAwait(false);
         Tell(Verification.State switch
         {
-            VerificationState.Verified => "The fingerprint matches the one the publisher gave: this is exactly the file they published.",
+            VerificationState.Verified when Verification.FromSameServer => "The fingerprint matches the one the server published next to the file: the copy arrived intact. (Only a fingerprint you paste from the publisher proves it is their file.)",
+            VerificationState.Verified => "The fingerprint matches the one you gave: this is exactly the file the publisher released.",
             VerificationState.VerificationFailed => "The fingerprint does NOT match the publisher's. The file is kept as .part and never shown as finished. Download again fetches it fresh.",
             _ => "No published fingerprint was found, so the hash is recorded for you but nothing could be compared.",
         });
