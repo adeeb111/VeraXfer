@@ -149,6 +149,8 @@ internal sealed class InspectorForm : Form
             JobState.Paused => "Paused - safe to close, Resume continues from the checkpoint",
             JobState.Completed => "Finished",
             JobState.Failed => "Stopped: " + (_job.Error ?? "failed"),
+            JobState.VerificationFailed => "Verification failed",
+            JobState.PartlyDelivered => "Partly delivered",
             _ => _job.State.ToString(),
         });
         if (d == null) return;
@@ -176,11 +178,15 @@ internal sealed class InspectorForm : Form
         var story = d.Story;
         if (story.Count != _storyCount)
         {
+            /* Follows the newest line only when you are already at the bottom: scrolling up to
+               read an earlier line is never interrupted. */
+            var visible = Math.Max(1, _story.ClientSize.Height / Math.Max(1, _story.ItemHeight));
+            var atBottom = _story.TopIndex + visible >= _story.Items.Count - 1;
             _story.BeginUpdate();
             for (var i = _storyCount; i < story.Count; i++) _story.Items.Add($"{story[i].At:HH:mm:ss}|{story[i].Text}");
             _story.EndUpdate();
             _storyCount = story.Count;
-            _story.TopIndex = Math.Max(0, _story.Items.Count - 1);
+            if (atBottom) _story.TopIndex = Math.Max(0, _story.Items.Count - 1);
         }
     }
 

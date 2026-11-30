@@ -87,6 +87,9 @@ internal sealed class TransferRow : CardPanel
         UpdateFromJob(force: true);
     }
 
+    /// <summary>The row was removed from the list (the form shows the empty state when needed).</summary>
+    public event EventHandler? Removed;
+
     private void ShowMenu()
     {
         var menu = new ContextMenuStrip();
@@ -94,10 +97,10 @@ internal sealed class TransferRow : CardPanel
             menu.Items.Add("Show in folder", null, (_, _) =>
                 Shell.Reveal(_job.LocalPath));
         if (_job.LocalSha256 != null)
-            menu.Items.Add("Copy SHA-256", null, (_, _) => Clipboard.SetText(_job.LocalSha256));
+            menu.Items.Add("Copy SHA-256", null, (_, _) => Ui.TrySetClipboard(_job.LocalSha256));
         if (_job.Downloader != null)
             menu.Items.Add("Transfer Doctor…", null, (_, _) => DoctorRequested?.Invoke(this, EventArgs.Empty));
-        menu.Items.Add("Remove from list", null, (_, _) => { _manager.Remove(_job); Parent?.Controls.Remove(this); Dispose(); });
+        menu.Items.Add("Remove from list", null, (_, _) => { _manager.Remove(_job); Removed?.Invoke(this, EventArgs.Empty); Parent?.Controls.Remove(this); Dispose(); });
         menu.Show(_menu, new Point(0, _menu.Height));
     }
 

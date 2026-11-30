@@ -21,7 +21,9 @@ internal abstract class FormDialog : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(width, height + 40);
+        /* Never taller than the screen; the fields scroll inside. */
+        var screen = Screen.PrimaryScreen?.WorkingArea.Height ?? 900;
+        ClientSize = new Size(width, Math.Min(height + 40, screen - 80));
         Theme.ApplyChrome(this, Theme.Surface);
         Grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
         Grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -41,9 +43,37 @@ internal abstract class FormDialog : Form
     {
         Grid.Controls.Add(new Label { Text = label, AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(0, 11, 0, 0), BackColor = Theme.Surface });
         control.Width = Math.Max(control.Width, 300);
-        if (control is TextBox tb) Grid.Controls.Add(new RoundedInput(tb) { Width = tb.Width + 28, Margin = new Padding(0, 3, 0, 5) });
+        if (control is TextBox tb)
+        {
+            /* Fits the field column, inside the dialog's padding. */
+            tb.Width = Math.Min(tb.Width, FieldWidth - 28);
+            Grid.Controls.Add(new RoundedInput(tb) { Width = tb.Width + 28, Margin = new Padding(0, 3, 0, 5) });
+        }
         else Grid.Controls.Add(control);
         return control;
+    }
+
+    /// <summary>Room for a field: dialog width minus padding, the label column and a scrollbar.</summary>
+    protected int FieldWidth => ClientSize.Width - Grid.Padding.Horizontal - 150 - SystemInformation.VerticalScrollBarWidth;
+
+    /// <summary>A folder box with a Browse button, so nobody has to type a path.</summary>
+    protected TextBox FolderField(string label, string text)
+    {
+        var tb = new TextBox { Text = text, Width = FieldWidth - 28 - 44 };
+        Grid.Controls.Add(new Label { Text = label, AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(0, 11, 0, 0), BackColor = Theme.Surface });
+        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0), BackColor = Theme.Surface };
+        row.Controls.Add(new RoundedInput(tb) { Width = tb.Width + 28, Margin = new Padding(0, 3, 4, 5) });
+        var browse = Ui.Button("", width: 36, icon: Glyph.Folder);
+        browse.Margin = new Padding(0, 5, 0, 0);
+        new ToolTip().SetToolTip(browse, "Choose a folder");
+        browse.Click += (_, _) =>
+        {
+            using var pick = new FolderBrowserDialog { SelectedPath = Directory.Exists(tb.Text) ? tb.Text : "", UseDescriptionForTitle = true, Description = label };
+            if (pick.ShowDialog(this) == DialogResult.OK) tb.Text = pick.SelectedPath;
+        };
+        row.Controls.Add(browse);
+        Grid.Controls.Add(row);
+        return tb;
     }
 
     protected abstract bool Validate(out string message);
@@ -59,6 +89,7 @@ internal sealed class DestinationDialog : FormDialog
     private readonly CheckBox _backup, _remember, _remoteHash, _legacySsh;
 
     public DestinationProfile Profile { get; private set; } = new();
+    private readonly IReadOnlyList<Veraxfer.Engine.Links.LinkInfo> _links;
 
     public DestinationDialog(JobManager manager, DestinationProfile? existing) : base(existing == null ? "Add server" : "Edit server", 560, 600)
     {
@@ -68,14 +99,16 @@ internal sealed class DestinationDialog : FormDialog
 
         _name = Field("Name", new TextBox { Text = p.Name });
         _protocol = Field("Protocol", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
-        _protocol.Items.AddRange(Enum.GetNames<DeliveryProtocol>());
-        _protocol.SelectedItem = p.Protocol.ToString();
+        /* Shown as people write them (SFTP, not "Sftp"); the index is the enum value. */
+        _protocol.Items.AddRange(new object[] { "SFTP", "SCP", "FTP", "FTPS" });
+        _protocol.SelectedIndex = (int)p.Protocol;
         _host = Field("Server", new TextBox { Text = p.Host });
         _port = Field("Port", new NumericUpDown { Minimum = 1, Maximum = 65535, Value = p.Port, Width = 100 });
         _protocol.SelectedIndexChanged += (_, _) =>
         {
-            var proto = Enum.Parse<DeliveryProtocol>((string)_protocol.SelectedItem!);
-            _port.Value = proto is DeliveryProtocol.Ftp or DeliveryProtocol.Ftps ? 21 : 22;
+            /* Only a default port follows the protocol; a custom port (2222, say) is kept. */
+            var proto = (DeliveryProtocol)_protocol.SelectedIndex;
+            if (_port.Value is 21 or 22) _port.Value = proto is DeliveryProtocol.Ftp or DeliveryProtocol.Ftps ? 21 : 22;
         };
         _user = Field("User name", new TextBox { Text = p.Username });
         _auth = Field("Sign in with", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
@@ -104,21 +137,20 @@ internal sealed class DestinationDialog : FormDialog
         _jumpUser = Field("Jump user", new TextBox { Text = p.JumpUser ?? "", PlaceholderText = "Same as user name" });
         _jumpPassword = Field("Jump password", new TextBox { UseSystemPasswordChar = true, PlaceholderText = "Same as above if empty" });
         _check = Field("Minimum check", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
-        _check.Items.AddRange(Enum.GetNames<RemoteCheckLevel>());
-        _check.SelectedItem = p.MinimumCheck.ToString();
+        _check.Items.AddRange(new object[] { "Not checked", "Size only", "Verified" });
+        _check.SelectedIndex = (int)p.MinimumCheck;
         _link = Field("Network link", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
         _link.Items.Add("Auto");
-        foreach (var l in manager.Links.Discover()) _link.Items.Add(l.Name);
-        _link.SelectedItem = manager.Links.Discover().FirstOrDefault(l => l.Id == p.LinkId)?.Name ?? "Auto";
-        _backup = Field("", new CheckBox { Text = "Keep a backup of the file being replaced", Checked = p.KeepBackup, AutoSize = true });
-        _remoteHash = Field("", new CheckBox
-        {
-            Text = "Check the file on the server with sha256sum (off: read it back instead)", Checked = p.AllowRemoteHashCommand, AutoSize = true,
-        });
-        _legacySsh = Field("", new CheckBox
-        {
-            Text = "Allow older SSH algorithms (only for old equipment that offers nothing else)", Checked = p.AllowLegacySsh, AutoSize = true,
-        });
+        _links = manager.Links.Discover();
+        foreach (var l in _links) _link.Items.Add(l.Name);
+        _link.SelectedItem = _links.FirstOrDefault(l => l.Id == p.LinkId)?.Name ?? "Auto";
+        /* Short labels (they fit the column); the details are in the tooltips. */
+        _backup = Field("", new CheckBox { Text = "Keep a backup of the replaced file", Checked = p.KeepBackup, AutoSize = true });
+        _remoteHash = Field("", new CheckBox { Text = "Verify with sha256sum on the server", Checked = p.AllowRemoteHashCommand, AutoSize = true });
+        _legacySsh = Field("", new CheckBox { Text = "Allow older SSH algorithms", Checked = p.AllowLegacySsh, AutoSize = true });
+        var tips = new ToolTip();
+        tips.SetToolTip(_remoteHash, "Off: VeraXfer reads the file back to check it instead.");
+        tips.SetToolTip(_legacySsh, "Only for old equipment that offers nothing newer. Weaker.");
         _key.Enabled = p.Auth == AuthMethod.PrivateKey;
         _password.Enabled = _remember.Enabled = p.Auth != AuthMethod.Agent;
     }
@@ -127,11 +159,12 @@ internal sealed class DestinationDialog : FormDialog
     {
         message = "";
         if (string.IsNullOrWhiteSpace(_name.Text)) { message = "Give the server a name."; return false; }
-        if (_existing == null && _manager.Destination(_name.Text.Trim()) != null) { message = "A server with that name already exists."; return false; }
+        /* Names are unique (renames too): two servers with one name would share a saved password. */
+        if (_manager.Destination(_name.Text.Trim()) is { } other && !ReferenceEquals(other, _existing)) { message = "A server with that name already exists."; return false; }
         if (string.IsNullOrWhiteSpace(_host.Text) || string.IsNullOrWhiteSpace(_user.Text)) { message = "Server and user name are required."; return false; }
         if (!_folder.Text.StartsWith('/')) { message = "Remote folder must start with /."; return false; }
         var auth = (AuthMethod)_auth.SelectedIndex;
-        var proto = Enum.Parse<DeliveryProtocol>((string)_protocol.SelectedItem!);
+        var proto = (DeliveryProtocol)_protocol.SelectedIndex;
         if (auth == AuthMethod.PrivateKey && !File.Exists(_key.Text)) { message = "Private key file not found."; return false; }
         if (auth != AuthMethod.Password && proto is DeliveryProtocol.Ftp or DeliveryProtocol.Ftps) { message = "FTP servers sign in with a password."; return false; }
 
@@ -148,7 +181,12 @@ internal sealed class DestinationDialog : FormDialog
         }
 
         var p = _existing ?? new DestinationProfile();
+        var oldKeys = (p.SecretKey, p.JumpSecretKey);
         p.Name = _name.Text.Trim();
+        /* A renamed server keeps its saved password (secrets are filed under the name). */
+        if (_existing != null && _manager.Secrets is SecretBroker moving && oldKeys.SecretKey != p.SecretKey)
+            foreach (var (from, to) in new[] { (oldKeys.SecretKey, p.SecretKey), (oldKeys.JumpSecretKey, p.JumpSecretKey) })
+                if (moving.Get(from) is { } value) { moving.Keep(to, value, moving.IsSaved(from)); moving.Forget(from); }
         p.Protocol = proto;
         p.PlainFtpAccepted = proto == DeliveryProtocol.Ftp && ftpAccepted;
         p.Host = _host.Text.Trim();
@@ -160,8 +198,8 @@ internal sealed class DestinationDialog : FormDialog
         p.JumpHost = string.IsNullOrWhiteSpace(_jumpHost.Text) ? null : _jumpHost.Text.Trim();
         p.JumpPort = (int)_jumpPort.Value;
         p.JumpUser = string.IsNullOrWhiteSpace(_jumpUser.Text) ? null : _jumpUser.Text.Trim();
-        p.MinimumCheck = Enum.Parse<RemoteCheckLevel>((string)_check.SelectedItem!);
-        p.LinkId = _manager.Links.Discover().FirstOrDefault(l => l.Name == (string)_link.SelectedItem!)?.Id;
+        p.MinimumCheck = (RemoteCheckLevel)_check.SelectedIndex;
+        p.LinkId = _links.FirstOrDefault(l => l.Name == (string)_link.SelectedItem!)?.Id;
         p.KeepBackup = _backup.Checked;
         p.AllowRemoteHashCommand = _remoteHash.Checked;
         if (_legacySsh.Checked && !p.AllowLegacySsh && proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp)
@@ -200,10 +238,10 @@ internal sealed class AddDownloadDialog : FormDialog
     {
         Ok.Text = "Download";
         _url = Field("URL", new TextBox { Width = 400, Text = url ?? "" });
-        if (url == null && Clipboard.ContainsText() && Uri.TryCreate(Clipboard.GetText().Trim(), UriKind.Absolute, out var clip)
+        if (url == null && Ui.TryClipboardText() is { } copied && Uri.TryCreate(copied.Trim(), UriKind.Absolute, out var clip)
             && (clip.Scheme == Uri.UriSchemeHttp || clip.Scheme == Uri.UriSchemeHttps))
             _url.Text = clip.ToString();
-        _folder = Field("Save to", new TextBox { Text = manager.Settings.DefaultFolder, Width = 400 });
+        _folder = FolderField("Save to", manager.Settings.DefaultFolder);
         _sha = Field("SHA-256 (optional)", new TextBox { PlaceholderText = "Paste the publisher's SHA-256", Width = 400 });
         _deliver = Field("Then deliver to", new CheckedListBox { Height = 90, CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle });
         foreach (var d in manager.Settings.Destinations) _deliver.Items.Add(d.Name);
@@ -217,6 +255,11 @@ internal sealed class AddDownloadDialog : FormDialog
         if (!Uri.TryCreate(_url.Text.Trim(), UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
             message = "Enter an http or https address.";
+            return false;
+        }
+        if (!Directory.Exists(_folder.Text.Trim()))
+        {
+            message = "That folder does not exist.";
             return false;
         }
         var sha = _sha.Text.Trim();
@@ -250,7 +293,7 @@ internal sealed class SettingsDialog : FormDialog
     {
         _manager = manager;
         var s = manager.Settings;
-        _folder = Field("Default folder", new TextBox { Text = s.DefaultFolder, Width = 360 });
+        _folder = FolderField("Default folder", s.DefaultFolder);
         _jobs = Field("Transfers at once", new NumericUpDown { Minimum = 1, Maximum = 10, Value = s.MaxConcurrentJobs, Width = 80 });
         _clipboard = Field("", new CheckBox { Text = "Offer to download links I copy", Checked = s.WatchClipboard, AutoSize = true });
         _hashes = Field("", new CheckBox { Text = "Look for a .sha256 file next to each download", Checked = s.AutoFindHashes, AutoSize = true });
@@ -272,12 +315,16 @@ internal sealed class SettingsDialog : FormDialog
                 NativeHost.Register();
                 UpdateBrowserText();
             }
-            catch (Exception ex) { _browser.Text = ex.Message; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                _browser.Text = "Could not connect the browser: VeraXfer could not write its browser settings. Try again, or run it from a folder you can write to.";
+                Program.Log(ex);
+            }
         };
     }
 
     private void UpdateBrowserText() => _browser.Text = NativeHost.IsRegistered()
-        ? "Connected for Chrome and Edge. Load the browser-extension folder from the VeraXfer zip in chrome://extensions (Developer mode › Load unpacked)."
+        ? "Connected. Load the browser-extension folder from the VeraXfer zip in chrome://extensions or edge://extensions (Developer mode › Load unpacked)."
         : "Not connected yet. Click Connect browser (no admin needed).";
 
     protected override bool Validate(out string message)
@@ -326,7 +373,9 @@ internal sealed class DoctorDialog : Form
         {
             ("DNS lookup", t?.Dns),
             ("TCP connect", t?.TcpConnect),
-            ("TLS and server response", d.FirstByte is { } fb && t != null ? fb - (t.Dns ?? TimeSpan.Zero) - (t.TcpConnect ?? TimeSpan.Zero) : d.FirstByte),
+            /* Without connection timings the only number is the whole wait, so it is labelled that way. */
+            (t != null ? "TLS and server response" : "Time to first byte",
+             d.FirstByte is { } fb && t != null ? fb - (t.Dns ?? TimeSpan.Zero) - (t.TcpConnect ?? TimeSpan.Zero) : d.FirstByte),
         }) { Width = 510, Height = 84 });
         if (t?.RemoteAddress != null) stack.Controls.Add(Ui.Note($"Server address: {t.RemoteAddress}"));
 

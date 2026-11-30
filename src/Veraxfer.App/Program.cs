@@ -32,7 +32,10 @@ internal static class Program
         if (!first)
         {
             // Already running: hand over the URL (or just bring it forward) and exit.
-            TrySend(url != null ? $"url\n{url}" : "show");
+            /* The first copy may still be starting: keep trying for about 10 seconds, and say so
+               if the link could not be handed over, instead of losing it silently. */
+            var message = url != null ? $"url\n{url}" : "show";
+            for (var attempt = 0; attempt < 6 && !TrySend(message, 1500); attempt++) Thread.Sleep(250);
             return 0;
         }
 
