@@ -123,7 +123,7 @@ internal sealed class TransferRow : CardPanel
             JobState.Paused => total > 0 ? $"Paused at {Format(done)} of {Format(total)}" : "Paused",
             JobState.Completed => total > 0 ? $"{Format(total)} · done" : "Done",
             JobState.PartlyDelivered => "Some destinations failed — Resume retries only those",
-            JobState.VerificationFailed => "The file does not match the expected SHA-256. It was kept as .part and not delivered.",
+            JobState.VerificationFailed => "The file does not match the expected SHA-256. It was kept as .part and not delivered. Download again fetches it fresh.",
             JobState.Failed => _job.Error ?? "Failed",
             _ => "",
         };
@@ -143,9 +143,9 @@ internal sealed class TransferRow : CardPanel
 
         SetBadge();
         var running = _job.State is JobState.Running or JobState.Delivering or JobState.Queued;
-        var pauseText = running ? "Pause" : "Resume";
+        var pauseText = running ? "Pause" : _job.State == JobState.VerificationFailed ? "Download again" : "Resume";
         if (_pause.Text != pauseText) { _pause.Text = pauseText; _pause.IconGlyph = running ? Glyph.Pause : Glyph.Play; }
-        var showPause = _job.State is not (JobState.Completed or JobState.VerificationFailed);
+        var showPause = _job.State is not JobState.Completed;
         if (_pause.Visible != showPause) { _pause.Visible = showPause; force = true; }
 
         if (_job.Deliveries.Count > 0)
