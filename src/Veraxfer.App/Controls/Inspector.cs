@@ -145,6 +145,7 @@ internal sealed class InspectorForm : Form
             JobState.Running when d?.State == DownloadState.Probing => "Asking the server about the file",
             JobState.Running when d?.State == DownloadState.Verifying => "Checking the SHA-256 fingerprint",
             JobState.Running => "Downloading",
+            JobState.Paused when d?.CanResume == false => "Paused - this server cannot continue part-way, so Resume starts again",
             JobState.Paused => "Paused - safe to close, Resume continues from the checkpoint",
             JobState.Completed => "Finished",
             JobState.Failed => "Stopped: " + (_job.Error ?? "failed"),

@@ -35,6 +35,12 @@ public sealed class SegmentedDownloader
     private SegmentPlan? _plan;
     private FileStream? _file;
     private ProbeResult? _probe;
+
+    /// <summary>
+    /// False when the server cannot send a part of the file (no ranges, or no reliable version
+    /// tag): then a pause loses the progress and Resume starts again. Null until the server answered.
+    /// </summary>
+    public bool? CanResume => _probe?.CanSegment;
     private long _bytesSinceCheckpoint;
     private long _writeTicks;
     private long _totalBytes;
@@ -131,6 +137,8 @@ public sealed class SegmentedDownloader
                 : _probe.AcceptsRanges
                     ? "The server accepts ranges but gave no strong ETag or safe date, so pieces could come from two different versions. One connection carries the whole file."
                     : "The server does not accept byte ranges, so one connection carries the whole file.");
+            if (!_probe.CanSegment)
+                Tell("This server cannot continue a download part-way, so pausing it means starting again from the beginning.");
 
             Directory.CreateDirectory(_request.OutputFolder);
             FinalPath ??= UniquePath(Path.Combine(_request.OutputFolder, SafeName(_request.FileName ?? _probe.FileName ?? NameFromUrl(_probe.FinalUri))));
@@ -152,7 +160,9 @@ public sealed class SegmentedDownloader
         catch (OperationCanceledException)
         {
             FlushAndCheckpoint();
-            Tell($"Paused. {Bytes(BytesDone)} is flushed to disk and the checkpoint saved, so Resume continues exactly where it stopped.");
+            Tell(CanResume
+                ? $"Paused. {Bytes(BytesDone)} is flushed to disk and the checkpoint saved, so Resume continues exactly where it stopped."
+                : "Paused. This server cannot continue part-way, so Resume downloads the file again from the beginning.");
             SetState(DownloadState.Paused);
         }
         catch (Exception ex)
