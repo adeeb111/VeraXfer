@@ -6,6 +6,7 @@ using Veraxfer.Delivery;
 using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Download;
 using Veraxfer.Engine.Links;
+using Veraxfer.Engine.Store;
 using Xunit;
 
 namespace Veraxfer.Tests;
@@ -684,4 +685,40 @@ public sealed class ServerSecurityTests
             Assert.NotNull(caps);
         }
     }
+}
+
+[Trait("Category", "Security")]
+public class MasterVaultTests
+{
+    [Fact]
+    public void Sealed_passwords_open_only_with_the_master_password()
+    {
+        var salt = MasterVault.NewSalt();
+        var key = MasterVault.DeriveKey("correct horse", salt);
+        var sealedVault = MasterVault.Seal(key, salt, new Dictionary<string, string> { ["dest:lab"] = "s3cret" });
+        Assert.DoesNotContain("s3cret", System.Text.Json.JsonSerializer.Serialize(sealedVault), StringComparison.Ordinal);
+
+        Assert.Equal("s3cret", MasterVault.Open(MasterVault.DeriveKey("correct horse", salt), sealedVault)!["dest:lab"]);
+        Assert.Null(MasterVault.Open(MasterVault.DeriveKey("wrong horse", salt), sealedVault));
+
+        /* A changed byte is detected, never decrypted into garbage. */
+        var data = Convert.FromBase64String(sealedVault.Data);
+        data[0] ^= 1;
+        sealedVault.Data = Convert.ToBase64String(data);
+        Assert.Null(MasterVault.Open(key, sealedVault));
+    }
+
+    [Fact]
+    public void Envelope_is_told_apart_from_the_plain_list()
+    {
+        var plain = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, string> { ["dest:a"] = "x" });
+        Assert.False(MasterVault.TryRead(plain, out _));
+        var salt = MasterVault.NewSalt();
+        var env = MasterVault.Seal(MasterVault.DeriveKey("pw-12345", salt), salt, new Dictionary<string, string>());
+        Assert.True(MasterVault.TryRead(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(env), out var read));
+        Assert.Equal(MasterVault.Iterations, read!.Iterations);
+    }
+
+    [Fact]
+    public void Default_key_stretching_is_strong() => Assert.True(MasterVault.Iterations >= 600_000);
 }

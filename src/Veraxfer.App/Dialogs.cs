@@ -289,9 +289,13 @@ internal sealed class SettingsDialog : FormDialog
 
     private readonly ComboBox _units;
 
-    public SettingsDialog(JobManager manager) : base("Settings", 580, 470)
+    private readonly DpapiSecretStore _store;
+    private readonly Label _masterState = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) };
+
+    public SettingsDialog(JobManager manager, DpapiSecretStore store) : base("Settings", 580, 560)
     {
         _manager = manager;
+        _store = store;
         var s = manager.Settings;
         _folder = FolderField("Default folder", s.DefaultFolder);
         _jobs = Field("Transfers at once", new NumericUpDown { Minimum = 1, Maximum = 10, Value = s.MaxConcurrentJobs, Width = 80 });
@@ -300,6 +304,25 @@ internal sealed class SettingsDialog : FormDialog
         _units = Field("Show speeds in", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 });
         _units.Items.AddRange(new object[] { "MB/s - megabytes, how file sizes are measured", "Mbps - megabits, how internet plans are sold" });
         _units.SelectedIndex = s.SpeedInBits ? 1 : 0;
+        var masterRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Surface, Margin = new Padding(0, 3, 0, 3) };
+        var setUp = Ui.Button("Set up", width: 90, icon: Glyph.Lock);
+        var turnOff = Ui.Button("Turn off", width: 90);
+        var lockNow = Ui.Button("Lock now", width: 90);
+        masterRow.Controls.AddRange(new Control[] { setUp, turnOff, lockNow });
+        Field("Master password", masterRow);
+        Field("", _masterState);
+        void Refresh()
+        {
+            setUp.Text = _store.HasMasterPassword ? "Change" : "Set up";
+            turnOff.Visible = lockNow.Visible = _store.HasMasterPassword;
+            lockNow.Enabled = !_store.IsLocked;
+            _masterState.Text = !_store.HasMasterPassword ? "Off. Saved passwords are protected by your Windows sign-in."
+                : _store.IsLocked ? "On · locked." : "On · unlocked. Locks after 15 min unused or on sleep.";
+        }
+        setUp.Click += (_, _) => { ChangeMaster(); Refresh(); };
+        turnOff.Click += (_, _) => { TurnOffMaster(); Refresh(); };
+        lockNow.Click += (_, _) => { _store.Lock(); Refresh(); };
+        Refresh();
         var connect = Field("Browser", Ui.Button("Connect browser", width: 150));
         _browser = Field("", new Label { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) });
         UpdateBrowserText();
@@ -322,6 +345,39 @@ internal sealed class SettingsDialog : FormDialog
             }
         };
     }
+
+    private string? Ask(string prompt, string title, string note, string ok)
+    {
+        using var dlg = new SecretPrompt(prompt, title, note, ok);
+        return dlg.ShowDialog(this) == DialogResult.OK ? dlg.Secret : null;
+    }
+
+    private void ChangeMaster()
+    {
+        if (_store.HasMasterPassword && _store.IsLocked)
+        {
+            var current = Ask("Current master password", "Change master password", "", "Next");
+            if (current == null) return;
+            if (!_store.Unlock(current)) { Warn("That is not the master password."); return; }
+        }
+        var first = Ask("New master password (at least 8 characters)", "Master password",
+            "If you forget it, saved passwords cannot be recovered. You would type them again.", "Next");
+        if (first == null) return;
+        if (first.Length < 8) { Warn("Use at least 8 characters."); return; }
+        var again = Ask("Type it again", "Master password", "", "Save");
+        if (again == null) return;
+        if (again != first) { Warn("The two did not match. Nothing was changed."); return; }
+        _store.SetMasterPassword(first);
+    }
+
+    private void TurnOffMaster()
+    {
+        var current = Ask("Master password", "Turn off master password", "Saved passwords stay, protected by your Windows sign-in only.", "Turn off");
+        if (current == null) return;
+        if (!_store.RemoveMasterPassword(current)) Warn("That is not the master password.");
+    }
+
+    private void Warn(string text) => MessageBox.Show(this, text, "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
     private void UpdateBrowserText() => _browser.Text = NativeHost.IsRegistered()
         ? "Connected. Load the browser-extension folder from the VeraXfer zip in chrome://extensions or edge://extensions (Developer mode › Load unpacked)."
@@ -466,9 +522,10 @@ internal sealed class SecretPrompt : Form
     private readonly TextBox _box = new() { UseSystemPasswordChar = true, Width = 360, Font = Theme.Body };
     public string Secret => _box.Text;
 
-    public SecretPrompt(string prompt)
+    public SecretPrompt(string prompt, string title = "VeraXfer needs a password",
+        string note = "Used for this session only. To keep it, edit the server and tick Remember.", string okText = "Connect")
     {
-        Text = "VeraXfer needs a password";
+        Text = title;
         Font = Theme.Body;
         BackColor = Theme.Surface;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -479,15 +536,15 @@ internal sealed class SecretPrompt : Form
         ClientSize = new Size(440, 196);
         Theme.ApplyChrome(this, Theme.Surface);
         var label = new Label { Text = prompt, AutoSize = false, Location = new Point(24, 20), Size = new Size(392, 44), ForeColor = Theme.Text, Font = Theme.BodyStrong };
-        var note = new Label { Text = "Used for this session only. To keep it, edit the server and tick Remember.", AutoSize = false, Location = new Point(24, 100), Size = new Size(392, 36), ForeColor = Theme.Muted, Font = Theme.Small };
+        var noteLabel = new Label { Text = note, AutoSize = false, Location = new Point(24, 100), Size = new Size(392, 36), ForeColor = Theme.Muted, Font = Theme.Small };
         var wrap = new RoundedInput(_box) { Location = new Point(24, 64), Width = 392 };
-        var ok = Ui.Button("Connect", primary: true, width: 100);
+        var ok = Ui.Button(okText, primary: true, width: 100);
         var cancel = Ui.Button("Cancel", width: 90);
         ok.DialogResult = DialogResult.OK;
         cancel.DialogResult = DialogResult.Cancel;
         ok.Location = new Point(ClientSize.Width - 24 - ok.Width, 146);
         cancel.Location = new Point(ok.Left - 8 - cancel.Width, 146);
-        Controls.AddRange(new Control[] { label, wrap, note, ok, cancel });
+        Controls.AddRange(new Control[] { label, wrap, noteLabel, ok, cancel });
         AcceptButton = ok;
         CancelButton = cancel;
         Shown += (_, _) => _box.Focus();

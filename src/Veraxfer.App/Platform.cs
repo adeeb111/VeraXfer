@@ -7,44 +7,166 @@ using Veraxfer.Engine.Store;
 
 namespace Veraxfer.App;
 
-/// <summary>Passwords and key passphrases, encrypted for this Windows user with DPAPI.</summary>
+/// <summary>
+/// Passwords and key passphrases, encrypted for this Windows user with DPAPI. With the optional
+/// master password they are also sealed with a key only the master password gives (see
+/// MasterVault): then they stay locked until it is typed, and lock again after 15 minutes
+/// unused, on sleep, or with Lock.
+/// </summary>
 internal sealed class DpapiSecretStore : ISecretStore
 {
     private readonly object _lock = new();
-    private Dictionary<string, string> _values;
+    private Dictionary<string, string> _values = new();
+    private MasterVault.Envelope? _envelope;
+    private byte[]? _key;
+    private DateTime _lastUse = DateTime.UtcNow;
+
+    /// <summary>Asks the person for the master password (null when nobody is there or they cancel).</summary>
+    public Func<string?>? AskMasterPassword { get; set; }
+
+    public static readonly TimeSpan IdleLock = TimeSpan.FromMinutes(15);
 
     public DpapiSecretStore()
     {
-        _values = Load();
-    }
-
-    private static Dictionary<string, string> Load()
-    {
         try
         {
-            if (!File.Exists(AppPaths.Secrets)) return new();
+            if (!File.Exists(AppPaths.Secrets)) return;
             var plain = ProtectedData.Unprotect(File.ReadAllBytes(AppPaths.Secrets), Entropy, DataProtectionScope.CurrentUser);
-            return JsonSerializer.Deserialize<Dictionary<string, string>>(plain) ?? new();
+            if (MasterVault.TryRead(plain, out var envelope)) _envelope = envelope;
+            else _values = JsonSerializer.Deserialize<Dictionary<string, string>>(plain) ?? new();
         }
-        catch (Exception) { return new(); }
+        catch (Exception ex) when (ex is CryptographicException or JsonException or IOException or UnauthorizedAccessException)
+        {
+            StoreNotices.Add("Saved passwords could not be read, so you will be asked for them again. The previous file is kept as secrets.bin.bak.");
+        }
     }
 
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("VeraXfer.secrets.v1");
 
+    public bool HasMasterPassword { get { lock (_lock) return _envelope != null; } }
+    public bool IsLocked { get { lock (_lock) return _envelope != null && _key == null; } }
+
     public string? Get(string key)
     {
-        lock (_lock) return _values.TryGetValue(key, out var v) ? v : null;
+        if (IsLocked && !TryUnlockByAsking()) return null;
+        lock (_lock)
+        {
+            _lastUse = DateTime.UtcNow;
+            return _values.TryGetValue(key, out var v) ? v : null;
+        }
     }
 
     public void Set(string key, string? value)
     {
+        /* Saving needs the vault open; if it stays locked the password is simply not saved. */
+        if (IsLocked && !TryUnlockByAsking()) return;
         lock (_lock)
         {
             if (string.IsNullOrEmpty(value)) _values.Remove(key); else _values[key] = value;
-            var plain = JsonSerializer.SerializeToUtf8Bytes(_values);
+            Persist();
+        }
+    }
+
+    private readonly SemaphoreSlim _asking = new(1, 1);
+
+    /// <summary>One prompt at a time (parallel deliveries share it), up to three tries.</summary>
+    private bool TryUnlockByAsking()
+    {
+        if (AskMasterPassword == null) return false;
+        _asking.Wait();
+        try
+        {
+            for (var attempt = 0; attempt < 3 && IsLocked; attempt++)
+            {
+                var typed = AskMasterPassword();
+                if (typed == null) return false;
+                Unlock(typed);
+            }
+            return !IsLocked;
+        }
+        finally { _asking.Release(); }
+    }
+
+    /// <summary>Opens the vault; false for a wrong master password.</summary>
+    public bool Unlock(string masterPassword)
+    {
+        lock (_lock)
+        {
+            if (_envelope == null) return true;
+            if (_key != null) return true;
+            var key = MasterVault.DeriveKey(masterPassword, Convert.FromBase64String(_envelope.Salt));
+            var opened = MasterVault.Open(key, _envelope);
+            if (opened == null) { CryptographicOperations.ZeroMemory(key); return false; }
+            _key = key;
+            _values = opened;
+            _lastUse = DateTime.UtcNow;
+            return true;
+        }
+    }
+
+    /// <summary>Forgets the key and every decrypted password in memory.</summary>
+    public void Lock()
+    {
+        lock (_lock)
+        {
+            if (_envelope == null || _key == null) return;
+            CryptographicOperations.ZeroMemory(_key);
+            _key = null;
+            _values = new();
+        }
+    }
+
+    /// <summary>Locks when nothing has used a saved password for 15 minutes.</summary>
+    public void LockIfIdle()
+    {
+        lock (_lock) if (_key != null && DateTime.UtcNow - _lastUse > IdleLock) Lock();
+    }
+
+    /// <summary>Turns the master password on (or changes it): everything saved is re-sealed.</summary>
+    public void SetMasterPassword(string masterPassword)
+    {
+        lock (_lock)
+        {
+            if (_envelope != null && _key == null) throw new InvalidOperationException("Unlock first.");
+            var salt = MasterVault.NewSalt();
+            if (_key != null) CryptographicOperations.ZeroMemory(_key);
+            _key = MasterVault.DeriveKey(masterPassword, salt);
+            _envelope = new MasterVault.Envelope { Salt = Convert.ToBase64String(salt) };
+            Persist();
+        }
+    }
+
+    /// <summary>Turns it off again after checking it; saved passwords go back to DPAPI only.</summary>
+    public bool RemoveMasterPassword(string masterPassword)
+    {
+        lock (_lock)
+        {
+            if (_envelope == null) return true;
+            if (!Unlock(masterPassword)) return false;
+            CryptographicOperations.ZeroMemory(_key!);
+            _key = null;
+            _envelope = null;
+            Persist();
+            return true;
+        }
+    }
+
+    private void Persist()
+    {
+        byte[] plain;
+        if (_envelope != null && _key != null)
+        {
+            var salt = Convert.FromBase64String(_envelope.Salt);
+            _envelope = MasterVault.Seal(_key, salt, _values);
+            plain = JsonSerializer.SerializeToUtf8Bytes(_envelope);
+        }
+        else plain = JsonSerializer.SerializeToUtf8Bytes(_values);
+        try
+        {
             /* Atomic, keeping the previous copy: a crash mid-write never loses every saved password. */
             SafeFile.WriteAllBytesAtomic(AppPaths.Secrets, ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser), keepBackup: true);
         }
+        finally { CryptographicOperations.ZeroMemory(plain); }
     }
 }
 
