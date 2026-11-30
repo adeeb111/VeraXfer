@@ -46,8 +46,15 @@ public sealed class FtpTarget : IDeliveryTarget
             client.Config.EncryptionMode = Encrypted ? FtpEncryptionMode.Explicit : FtpEncryptionMode.None;
             if (Encrypted)
             {
-                // Windows picks the TLS version (so newer versions arrive without a rebuild); anything older than
-                // TLS 1.2 is refused right after connecting, below. The data channel is always encrypted too.
+                /* Only TLS 1.2 and 1.3 are offered, so the password never crosses an older version: the
+                   floor is set before connecting, not checked after logging in. The data channel is
+                   always encrypted too. */
+                /* Suppression reason (CA5398): a fixed allow-list is the floor the security guideline
+                   requires (TLS 1.2+); letting the OS choose would allow TLS 1.0/1.1 before any check could run. */
+#pragma warning disable CA5398
+                client.Config.SslProtocols = System.Security.Authentication.SslProtocols.Tls12
+                                             | System.Security.Authentication.SslProtocols.Tls13;
+#pragma warning restore CA5398
                 client.Config.DataConnectionEncryption = true;
             }
             var fingerprint = "";
@@ -61,21 +68,23 @@ public sealed class FtpTarget : IDeliveryTarget
             try
             {
                 await client.Connect(ct).ConfigureAwait(false);
-                // CA5398 is about choosing protocols in code; here the OS chooses and this line only enforces the floor
-                // that the security guideline requires (TLS 1.2+). It is the one suppression in the code base.
-#pragma warning disable CA5398
-                if (Encrypted && client.SslProtocolActive < System.Security.Authentication.SslProtocols.Tls12)
-#pragma warning restore CA5398
-                {
-                    await client.Disconnect(ct).ConfigureAwait(false);
-                    throw new System.Security.Authentication.AuthenticationException(
-                        $"{Profile.Name} only offers {client.SslProtocolActive}. VeraXfer needs TLS 1.2 or newer.");
-                }
             }
             catch (FtpAuthenticationException)
             {
+                client.Dispose();
                 _secrets.Reject(Profile.SecretKey);
                 throw new UnauthorizedAccessException($"Login to {Profile.Name} was refused. Check the user name and password.");
+            }
+            catch (System.Security.Authentication.AuthenticationException ex) when (Encrypted)
+            {
+                client.Dispose();
+                throw new System.Security.Authentication.AuthenticationException(
+                    $"No secure connection to {Profile.Name}: it offers no TLS 1.2 or newer, or its certificate was not approved. Nothing was sent.", ex);
+            }
+            catch
+            {
+                client.Dispose();
+                throw;
             }
             _client = client;
         }
