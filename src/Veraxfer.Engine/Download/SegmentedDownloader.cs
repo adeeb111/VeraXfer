@@ -617,7 +617,7 @@ public sealed class SegmentedDownloader
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    private static void EnsureDiskSpace(string folder, long needed)
+    internal static void EnsureDiskSpace(string folder, long needed)
     {
         var root = Path.GetPathRoot(Path.GetFullPath(folder));
         if (string.IsNullOrEmpty(root)) return;

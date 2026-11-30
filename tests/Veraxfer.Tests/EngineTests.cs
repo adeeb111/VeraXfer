@@ -352,3 +352,91 @@ internal static class TestHttp
         }
     }
 }
+
+public class RemoteFetchTests : IDisposable
+{
+    private readonly string _out = Path.Combine(Path.GetTempPath(), "vxfetch-" + Guid.NewGuid().ToString("N"));
+
+    public RemoteFetchTests()
+    {
+        Directory.CreateDirectory(_out);
+        Environment.SetEnvironmentVariable("VERAXFER_DATA", Path.Combine(_out, "data"));
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_out, true); } catch (IOException) { }
+    }
+
+    private async Task<TransferJob> Fetch(FakeFetchTarget target, RemoteCheckLevel minimum = RemoteCheckLevel.Verified)
+    {
+        using var manager = new JobManager(new Settings()) { TargetFactory = _ => target };
+        var profile = new DestinationProfile { Name = "fake", MinimumCheck = minimum };
+        var job = manager.AddRemoteFetch(profile, "file.bin", _out);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (job.State is JobState.Queued or JobState.Running && DateTime.UtcNow < deadline) await Task.Delay(50);
+        return job;
+    }
+
+    [Fact]
+    public async Task Server_cannot_send_more_than_it_reported()
+    {
+        var job = await Fetch(new FakeFetchTarget(reportedSize: 1000, sentBytes: 5_000_000));
+        Assert.Equal(JobState.Failed, job.State);
+        Assert.Contains("more than", job.Error, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(_out, "file.bin")));
+    }
+
+    [Fact]
+    public async Task Copy_without_a_server_hash_is_not_done_when_verified_is_required()
+    {
+        var job = await Fetch(new FakeFetchTarget(reportedSize: 1000, sentBytes: 1000, giveHash: false));
+        Assert.Equal(JobState.VerificationFailed, job.State);
+        Assert.False(File.Exists(Path.Combine(_out, "file.bin")));
+    }
+
+    [Fact]
+    public async Task Verified_copy_completes()
+    {
+        var job = await Fetch(new FakeFetchTarget(reportedSize: 1000, sentBytes: 1000));
+        Assert.Equal(JobState.Completed, job.State);
+        Assert.Equal(1000, new FileInfo(job.LocalPath!).Length);
+    }
+}
+
+/// <summary>A server for remote-fetch tests: reports one size, sends however many bytes it likes.</summary>
+public sealed class FakeFetchTarget(long? reportedSize, long sentBytes, bool giveHash = true) : IDeliveryTarget
+{
+    private string? _hash;
+    public DestinationProfile Profile { get; } = new() { Name = "fake" };
+    public bool Encrypted => true;
+    public Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct) => Task.FromResult<DestinationCapabilities>(null!);
+    public Task<long?> RemoteSizeAsync(string remotePath, CancellationToken ct) => Task.FromResult(reportedSize);
+    public Task<string?> RemoteSha256Async(string remotePath, CancellationToken ct) => Task.FromResult(giveHash ? _hash : null);
+
+    public async Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct)
+    {
+        await using var fs = new FileStream(localPath, FileMode.Create, FileAccess.Write);
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var chunk = new byte[65536];
+        long done = 0;
+        while (done < sentBytes)
+        {
+            ct.ThrowIfCancellationRequested();
+            var n = (int)Math.Min(chunk.Length, sentBytes - done);
+            await fs.WriteAsync(chunk.AsMemory(0, n), ct);
+            sha.AppendData(chunk, 0, n);
+            done += n;
+            progress?.Report(done);
+        }
+        _hash = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    public Task<bool> ExistsAsync(string remotePath, CancellationToken ct) => throw new NotSupportedException();
+    public Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct) => throw new NotSupportedException();
+    public Task CopyAsync(string from, string to, CancellationToken ct) => throw new NotSupportedException();
+    public Task<bool> PublishAsync(string stagedPath, string finalPath, CancellationToken ct) => throw new NotSupportedException();
+    public Task DeleteAsync(string remotePath, CancellationToken ct) => throw new NotSupportedException();
+    public Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct) => throw new NotSupportedException();
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}

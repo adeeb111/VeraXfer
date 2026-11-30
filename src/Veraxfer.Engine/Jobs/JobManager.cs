@@ -237,12 +237,56 @@ public sealed class JobManager : IDisposable
         await target.PreflightAsync(0, ct).ConfigureAwait(false);
         var part = job.LocalPath! + ".part";
         LocalFiles.EnsureNotLink(part, Path.GetDirectoryName(job.LocalPath!));
-        job.TotalBytes = await target.RemoteSizeAsync(job.RemoteSource!, ct).ConfigureAwait(false);
-        var progress = new Progress<long>(b => { job.ProgressBytes = b; Changed(job); });
-        await target.DownloadAsync(job.RemoteSource!, part, progress, ct).ConfigureAwait(false);
+        var size = await target.RemoteSizeAsync(job.RemoteSource!, ct).ConfigureAwait(false);
+        job.TotalBytes = size;
+        var folder = Path.GetDirectoryName(job.LocalPath!)!;
+        if (size is { } known) SegmentedDownloader.EnsureDiskSpace(folder, known);
+
+        /* The copy may never grow past the size the server reported, and when the size is
+           unknown free space is re-checked as it grows: a server cannot fill the disk. */
+        const long recheckEvery = 256L * 1024 * 1024;
+        string? stopReason = null;
+        using var guard = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var progress = new SyncProgress(b =>
+        {
+            job.ProgressBytes = b;
+            Changed(job);
+            if (stopReason != null) return;
+            if (size is { } s && b > s)
+                stopReason = $"The server sent more than the {s:N0} bytes it reported.";
+            else if (size == null && b / recheckEvery != (b - 1) / recheckEvery)
+            {
+                try { SegmentedDownloader.EnsureDiskSpace(folder, recheckEvery); }
+                catch (IOException ex) { stopReason = ex.Message; }
+            }
+            if (stopReason != null) guard.Cancel();
+        });
+        try
+        {
+            await target.DownloadAsync(job.RemoteSource!, part, progress, guard.Token).ConfigureAwait(false);
+        }
+        catch (Exception) when (stopReason != null && !ct.IsCancellationRequested)
+        {
+            throw new IOException(stopReason);
+        }
+        if (stopReason != null) throw new IOException(stopReason);
+        var received = new FileInfo(part).Length;
+        if (size is { } expected && received != expected)
+            throw new IOException($"The copy is {received:N0} bytes but the server reported {expected:N0}.");
+
         var remoteHash = await target.RemoteSha256Async(job.RemoteSource!, ct).ConfigureAwait(false);
         job.Verification = await HashVerifier.VerifyAsync(part, remoteHash, ct, HashSource.Sidecar).ConfigureAwait(false);
         job.LocalSha256 = job.Verification.ActualSha256;
+        var minimum = job.RemoteSourceProfile!.MinimumCheck;
+        var reached = remoteHash != null ? RemoteCheckLevel.Verified
+                    : size != null ? RemoteCheckLevel.SizeOnly : RemoteCheckLevel.NotChecked;
+        if (job.Verification.State != VerificationState.VerificationFailed && reached < minimum)
+        {
+            /* Same rule as delivering to this server: below its minimum check, never call it done. */
+            job.State = JobState.VerificationFailed;
+            job.Error = $"{job.RemoteSourceProfile.Name} could not confirm the copy (reached {reached}, minimum {minimum}). It was kept as .part.";
+            return;
+        }
         if (job.Verification.State == VerificationState.VerificationFailed)
         {
             job.State = JobState.VerificationFailed;
@@ -319,4 +363,10 @@ public sealed class JobManager : IDisposable
     {
         foreach (var j in Jobs) j.Pause();
     }
+}
+
+/// <summary>Reports progress on the calling thread, so a limit is enforced as bytes arrive.</summary>
+internal sealed class SyncProgress(Action<long> report) : IProgress<long>
+{
+    public void Report(long value) => report(value);
 }
