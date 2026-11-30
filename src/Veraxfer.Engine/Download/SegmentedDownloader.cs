@@ -363,6 +363,12 @@ public sealed class SegmentedDownloader
     /// <summary>Per-request idle limit; tests shorten it.</summary>
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>How long a one-connection download may go without receiving a byte.</summary>
+    public TimeSpan SingleIdleTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>For a file of unknown size, free space is re-checked each time this much more arrives.</summary>
+    private const long UnknownSizeCheckEvery = 256L * 1024 * 1024;
+
     private bool IsDropped(LinkInfo? l)
     {
         lock (_droppedLinks) return _droppedLinks.Contains(l?.Id ?? "default");
@@ -477,8 +483,22 @@ public sealed class SegmentedDownloader
         var client = _clients!.For(link);
         using var msg = new HttpRequestMessage(HttpMethod.Get, _probe!.FinalUri);
         RangeProbe.ApplyHeaders(msg, _request, RangeProbe.SameOrigin(_request.Url, _probe.FinalUri));
-        using var resp = await client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        HttpResponseMessage resp;
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            timeout.CancelAfter(RequestTimeout);
+            try { resp = await client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException($"The server did not answer within {RequestTimeout.TotalSeconds:0} seconds.");
+            }
+        }
+        using var _ = resp;
         resp.EnsureSuccessStatusCode();
+
+        /* The server's own size claim, if the probe had none, still gets the disk check. */
+        if (_probe.Length == null && resp.Content.Headers.ContentLength is { } declared)
+            EnsureDiskSpace(_request.OutputFolder, declared);
 
         LocalFiles.EnsureNotLink(PartPath!);
         _file = new FileStream(PartPath!, FileMode.Create, FileAccess.ReadWrite, FileShare.Read, bufferSize: 1, FileOptions.Asynchronous);
@@ -496,8 +516,22 @@ public sealed class SegmentedDownloader
         while (true)
         {
             await _limiter.WaitAsync(buffer.Length, ct).ConfigureAwait(false);
-            read = await body.ReadAsync(buffer, ct).ConfigureAwait(false);
+            using (var idle = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                idle.CancelAfter(SingleIdleTimeout);
+                try { read = await body.ReadAsync(buffer, idle.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"The server stopped sending for {SingleIdleTimeout.TotalSeconds:0} seconds.");
+                }
+            }
             if (read <= 0) break;
+            /* Never write past what the server said the file is: a lying server cannot fill the disk. */
+            if (length > 0 && offset + read > length)
+                throw new IOException($"The server sent more than the {length:N0} bytes it said the file has.");
+            /* Size unknown: keep checking there is room as the file grows. */
+            if (length == 0 && (offset + read) / UnknownSizeCheckEvery != offset / UnknownSizeCheckEvery)
+                EnsureDiskSpace(_request.OutputFolder, UnknownSizeCheckEvery);
             await RandomAccess.WriteAsync(_file.SafeFileHandle, buffer.AsMemory(0, read), offset, ct).ConfigureAwait(false);
             offset += read;
             if (length > 0) _plan.Advance(seg, read);
@@ -587,7 +621,10 @@ public sealed class SegmentedDownloader
     {
         var root = Path.GetPathRoot(Path.GetFullPath(folder));
         if (string.IsNullOrEmpty(root)) return;
-        var free = new DriveInfo(root).AvailableFreeSpace;
+        long free;
+        /* Network shares (\\server\share) have no drive to ask: skip the check there. */
+        try { free = new DriveInfo(root).AvailableFreeSpace; }
+        catch (ArgumentException) { return; }
         if (free < needed) throw new IOException($"Not enough disk space: need {needed / 1_048_576:N0} MB, {free / 1_048_576:N0} MB free.");
     }
 
