@@ -55,6 +55,9 @@ namespace Adeebo.NetCore
         public static TcpInfoSnapshot? TryRead(Socket socket)
         {
             if (socket == null || !RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return null;
+            /* TCP_INFO_v0 is 88 bytes on 64-bit Windows: a layout that does not match gives no
+               reading rather than wrong RTT and congestion figures. */
+            if (Environment.Is64BitProcess && Marshal.SizeOf<TcpInfoV0>() != 88) return null;
             try
             {
                 var input = BitConverter.GetBytes(0); /* request version 0 */
@@ -78,6 +81,7 @@ namespace Adeebo.NetCore
                 }
                 finally { handle.Free(); }
             }
+            catch (ObjectDisposedException) { return null; }
             catch (SocketException) { return null; }
             catch (PlatformNotSupportedException) { return null; }
         }
