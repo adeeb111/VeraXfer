@@ -190,6 +190,9 @@ public sealed class DeliveryRecord
     public string Verification { get; set; } = "";
     public bool AtomicPublish { get; set; }
     public string? BackupPath { get; set; }
+    public string? Protocol { get; set; }
+    public string? HostKey { get; set; }
+    public int Attempts { get; set; }
     public DateTime At { get; set; } = DateTime.Now;
 }
 
@@ -280,9 +283,12 @@ public sealed class HistoryStore
         r.Sha256,
         r.Verification,
         r.HashSource,
+        r.Proof,
+        r.Transport,
         r.Recipe,
         started = r.Started,
         finished = r.Finished,
+        durationSeconds = Math.Max(0, (int)(r.Finished - r.Started).TotalSeconds),
         deliveries = r.Deliveries,
     }, JsonFile.Options);
 }

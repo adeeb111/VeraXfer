@@ -200,7 +200,12 @@ internal sealed partial class MainForm : Form
             if (dlg.ShowDialog(this) == DialogResult.OK) UploadFiles(dlg.FileNames);
         };
         manifest.Click += (_, _) => ImportManifest();
-        _actions.Controls.AddRange(new Control[] { add, upload, manifest });
+        var sums = Ui.Button("Checksums", width: 110, icon: Glyph.Shield);
+        var sumsMenu = new ContextMenuStrip();
+        sumsMenu.Items.Add("Make a SHA256SUMS list for a folder…", null, async (_, _) => await ChecksumDialog.MakeAsync(this));
+        sumsMenu.Items.Add("Check a SHA256SUMS list…", null, async (_, _) => await ChecksumDialog.CheckAsync(this));
+        sums.Click += (_, _) => sumsMenu.Show(sums, new Point(0, sums.Height));
+        _actions.Controls.AddRange(new Control[] { add, upload, manifest, sums });
         _units.SelectedIndex = _manager.Settings.SpeedInBits ? 1 : 0;
         Units.Bits = _manager.Settings.SpeedInBits;
         _units.SelectionChanged += (_, _) =>
@@ -301,6 +306,15 @@ internal sealed partial class MainForm : Form
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
             if (IsHandleCreated) BeginInvoke(new Action(() => MessageBox.Show(this, "That link could not be downloaded: only http and https addresses work.", "VeraXfer")));
+            return;
+        }
+        /* The same file whose link ran out: continue that download with the fresh link instead of starting another. */
+        var expired = _manager.Jobs.FirstOrDefault(j => j.LinkExpired && j.Request != null
+            && TransferRecord.Redact(j.Request.Url) == TransferRecord.Redact(uri));
+        if (expired != null)
+        {
+            if (IsHandleCreated) BeginInvoke(new Action(() => { _manager.UseNewLink(expired, uri); ShowSection("Transfers"); }));
+            else Load += (_, _) => _manager.UseNewLink(expired, uri);
             return;
         }
         void Add() => _manager.AddDownload(WithBrowserRecipe(new DownloadRequest

@@ -300,6 +300,8 @@ public sealed class DeliveryRun
     public int Attempts { get; set; }
     public long BytesSent { get; set; }
     public bool Skipped { get; set; }
+    /// <summary>The server's SSH host key fingerprint as checked at connect (empty for FTP).</summary>
+    public string HostKey { get; set; } = "";
     /// <summary>When this delivery last finished (delivered, skipped or failed).</summary>
     public DateTime? FinishedAt { get; set; }
     public bool Succeeded => Step == DeliveryStep.Done;
@@ -405,6 +407,7 @@ public sealed class DeliveryCoordinator
 
         Step(DeliveryStep.Preflight, "Checking connection, login, permissions and free space");
         var caps = await target.PreflightAsync(size, ct).ConfigureAwait(false);
+        run.HostKey = caps.HostKeyFingerprint ?? "";
         if (caps.FreeBytes is { } free && free < size)
             throw new InvalidOperationException($"Not enough space at {run.Destination.Name}: {free / 1_048_576:N0} MB free.");
         var possible = caps.HashMethod != RemoteHashMethod.None ? RemoteCheckLevel.Verified : RemoteCheckLevel.SizeOnly;

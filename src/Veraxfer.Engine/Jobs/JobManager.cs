@@ -21,7 +21,7 @@ public sealed class TransferJob
 
     public Guid Id { get; } = Guid.NewGuid();
     public required JobKind Kind { get; init; }
-    public DownloadRequest? Request { get; init; }
+    public DownloadRequest? Request { get; internal set; }
     public SegmentedDownloader? Downloader { get; internal set; }
     public string? LocalPath { get; internal set; }
     public string? RemoteSource { get; init; }
@@ -54,6 +54,9 @@ public sealed class TransferJob
         TransferDoctor.Evaluate(Downloader.Ramp.Samples, Downloader.LinkCapacityBytesPerSecond, Downloader.DiskShare, Downloader.RetransmitRatio, Downloader.DroppedLinks.Count);
 
     public void Pause() => Cts?.Cancel();
+
+    /// <summary>Stopped because its time-limited link ran out.</summary>
+    public bool LinkExpired => State == JobState.Failed && Downloader?.LinkExpired == true;
 }
 
 /// <summary>Queue, concurrency, delivery and history for every transfer. The UI only talks to this.</summary>
@@ -141,6 +144,24 @@ public sealed class JobManager : IDisposable
         foreach (var d in job.Deliveries.Where(d => !d.Succeeded)) { d.Step = DeliveryStep.Waiting; d.Attempts = 0; d.Message = ""; }
         Changed(job);
         Pump();
+    }
+
+    /// <summary>
+    /// Continues a stopped or paused download from a fresh link (an expired one replaced). The part
+    /// already saved is kept only if the server proves it is the same file (same address path, size
+    /// and version tag); otherwise the download starts again.
+    /// </summary>
+    public bool UseNewLink(TransferJob job, Uri url)
+    {
+        if (job.Kind != JobKind.Download || job.Request == null) return false;
+        if (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps) return false;
+        lock (_lock)
+        {
+            if (job.Active || job.State is not (JobState.Failed or JobState.Paused)) return false;
+            job.Request = job.Request with { Url = url };
+        }
+        Resume(job);
+        return true;
     }
 
     /// <summary>Pauses a job; one still waiting in the queue is simply held back.</summary>
@@ -410,16 +431,59 @@ public sealed class JobManager : IDisposable
                     Verification = r.Check.ToString(),
                     AtomicPublish = r.AtomicPublish,
                     BackupPath = r.BackupPath,
+                    Protocol = r.Destination.Protocol.ToString().ToUpperInvariant(),
+                    HostKey = string.IsNullOrEmpty(r.HostKey) ? null : r.HostKey,
+                    Attempts = r.Attempts,
                     At = r.FinishedAt ?? DateTime.Now,
                 }).ToList(),
                 Error = job.Error,
                 Recipe = job.Request?.Recipe,
+                Proof = Proof(job),
+                Transport = Transport(job),
             });
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         catch (System.Text.Json.JsonException) { }
         catch (NotSupportedException) { }
+    }
+
+    /// <summary>
+    /// What the hash check proves, in words. A hash calculated here proves only that the file has
+    /// not changed since; a match proves as much as its source deserves.
+    /// </summary>
+    internal static string Proof(TransferJob job)
+    {
+        if (job.Kind == JobKind.Upload)
+            return job.Deliveries.Count > 0 && job.Deliveries.All(r => r.Succeeded && r.Check == RemoteCheckLevel.Verified)
+                ? "Your file's SHA-256, checked again on every server."
+                : "Your file's SHA-256, calculated here.";
+        var v = job.Verification;
+        return v?.State switch
+        {
+            VerificationState.Verified => v!.Source switch
+            {
+                HashSource.UserPasted => "Matched a SHA-256 you supplied.",
+                HashSource.Manifest => "Matched the SHA-256 in an imported list.",
+                _ => "Matched a SHA-256 from the same server: the copy is intact, but that does not prove the server is honest.",
+            },
+            VerificationState.WeakMatch => "Matched an MD5 or SHA-1 you supplied (weaker than SHA-256).",
+            VerificationState.VerificationFailed => "Did not match the expected SHA-256.",
+            _ when job.LocalSha256 != null => "SHA-256 calculated here only: shows the file has not changed since, not who made it.",
+            _ => "Not checked.",
+        };
+    }
+
+    private static string Transport(TransferJob job)
+    {
+        var from = job.Kind switch
+        {
+            JobKind.Upload => "This PC",
+            JobKind.RemoteFetch => job.RemoteSourceProfile?.Protocol.ToString().ToUpperInvariant() ?? "Server",
+            _ => job.Request?.Url.Scheme.ToUpperInvariant() ?? "Web",
+        };
+        var to = job.Deliveries.Select(r => r.Destination.Protocol.ToString().ToUpperInvariant()).Distinct().ToList();
+        return to.Count == 0 ? from + " → This PC" : from + " → " + string.Join(", ", to);
     }
 
     /// <summary>Makes the saved proxy choice the one new connections use.</summary>

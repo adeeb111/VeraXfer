@@ -260,4 +260,15 @@ internal static class Shell
         psi.ArgumentList.Add(full);
         System.Diagnostics.Process.Start(psi)?.Dispose();
     }
+
+    /// <summary>Opens a page VeraXfer just wrote (an .html passport) in the default browser, through Explorer.</summary>
+    public static void Open(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (!File.Exists(full) || !full.EndsWith(".html", StringComparison.OrdinalIgnoreCase)) return;
+        var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        var psi = new System.Diagnostics.ProcessStartInfo(explorer) { UseShellExecute = false };
+        psi.ArgumentList.Add(full);
+        System.Diagnostics.Process.Start(psi)?.Dispose();
+    }
 }

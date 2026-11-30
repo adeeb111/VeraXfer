@@ -39,9 +39,14 @@ internal sealed class RecipesDialog : Form
             _manager.SaveSettings();
             Reload();
         };
+        var export = Ui.Button("Export…", width: 90, icon: Glyph.Upload);
+        var import = Ui.Button("Import…", width: 90, icon: Glyph.Import);
+        new ToolTip().SetToolTip(export, "Save the selected recipe (or all) with the servers they use. No passwords or keys are included.");
+        export.Click += (_, _) => Export();
+        import.Click += (_, _) => Import();
         var buttons = Ui.Row();
         buttons.Dock = DockStyle.Top;
-        buttons.Controls.AddRange(new Control[] { add, edit, remove });
+        buttons.Controls.AddRange(new Control[] { add, edit, remove, export, import });
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         top.Controls.Add(Ui.Note("A recipe is a saved way to handle a download: where it goes on this PC, whether it must match a SHA-256, and which servers get it. Pick one when adding a download, for browser downloads (Settings), or as recipe in an imported list."));
         top.Controls.Add(buttons);
@@ -62,6 +67,45 @@ internal sealed class RecipesDialog : Form
                 r.Destinations.Count == 0 ? "-" : string.Join(", ", r.Destinations),
                 r.KeepBackup switch { true => "Always", false => "Never", _ => "Server's setting" },
             }) { Tag = r });
+    }
+
+    private void Export()
+    {
+        var chosen = Selected() is { } one ? new List<Recipe> { one } : _manager.Settings.Recipes.ToList();
+        if (chosen.Count == 0) return;
+        using var save = new SaveFileDialog
+        {
+            FileName = chosen.Count == 1 ? $"{chosen[0].Name}.vxrecipes" : "VeraXfer recipes.vxrecipes",
+            Filter = "VeraXfer recipes (*.vxrecipes)|*.vxrecipes",
+        };
+        if (save.ShowDialog(this) != DialogResult.OK) return;
+        try { File.WriteAllText(save.FileName, RecipeBundle.Export(_manager.Settings, chosen)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"Could not save: {ex.Message}", "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void Import()
+    {
+        using var open = new OpenFileDialog { Filter = "VeraXfer recipes (*.vxrecipes)|*.vxrecipes", Title = "Import recipes" };
+        if (open.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            if (new FileInfo(open.FileName).Length > RecipeBundle.MaxBytes) throw new InvalidDataException("The file is too large to be a recipe file.");
+            var notes = new List<string>();
+            var (recipes, servers) = RecipeBundle.Import(_manager.Settings, File.ReadAllText(open.FileName), notes);
+            _manager.SaveSettings();
+            Reload();
+            var text = $"Added {recipes} recipe{(recipes == 1 ? "" : "s")} and {servers} server{(servers == 1 ? "" : "s")}."
+                       + (servers > 0 ? " Each server asks for its password and confirms its key the first time." : "")
+                       + (notes.Count > 0 ? "\n\n" + string.Join("\n", notes.Take(12)) : "");
+            MessageBox.Show(this, text, "Import recipes");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            MessageBox.Show(this, $"Could not import: {ex.Message}", "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private void Edit(Recipe? existing)
