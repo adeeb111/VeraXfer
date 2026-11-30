@@ -32,6 +32,7 @@ internal sealed class InspectorForm : Form
     private readonly (Label value, Label caption)[] _stats;
     private readonly TransferMap _map;
     private readonly Panel _mapHost = new() { Dock = DockStyle.Top, BackColor = Theme.Background };
+    private readonly JourneyStrip _journey;
     private readonly CardPanel _speedCard = new() { Dock = DockStyle.Top, Height = 196 };
     private readonly CardPanel _statsCard = new() { Dock = DockStyle.Top, Height = 92 };
     private readonly Panel _speedGap = Gap(), _statsGap = Gap();
@@ -48,6 +49,7 @@ internal sealed class InspectorForm : Form
         _job = job;
         _map = new TransferMap(job, () => manager.Limiter.LimitMbps, () => manager.UploadLimiter.LimitMbps) { Dock = DockStyle.Fill, LinkIndex = IndexOfLink };
         _mapHost.Controls.Add(_map);
+        _journey = new JourneyStrip(job) { Dock = DockStyle.Top };
         _mapHost.Height = _map.PreferredHeight;
         Text = "What's happening - " + job.DisplayName;
         Font = Theme.Body;
@@ -61,7 +63,7 @@ internal sealed class InspectorForm : Form
         Padding = new Padding(24, 18, 24, 20);
         AutoScroll = true;
         Theme.ApplyChrome(this, Theme.Background);                              /* short screens scroll instead of cutting the story off */
-        AutoScrollMinSize = new Size(0, 860);
+        AutoScrollMinSize = new Size(0, 960);
 
         _stats = new[] { Stat("connections"), Stat("links helping"), Stat("checkpoints"), Stat("done"), Stat("left") };
 
@@ -113,6 +115,7 @@ internal sealed class InspectorForm : Form
         Controls.Add(storyCard);
         Controls.Add(_statsGap); Controls.Add(stats);
         Controls.Add(_speedGap); Controls.Add(speed);
+        Controls.Add(Gap()); Controls.Add(_journey);
         Controls.Add(Gap()); Controls.Add(_mapHost);
         Controls.Add(head);
 
@@ -149,6 +152,7 @@ internal sealed class InspectorForm : Form
             _ => _job.State.ToString(),
         });
         _map.Sync();
+        _journey.Sync();
         if (_mapHost.Height != _map.PreferredHeight) _mapHost.Height = _map.PreferredHeight;
         /* Speed in both units and the counters belong to a web download; other transfers show the map and the story. */
         foreach (var c in new Control[] { _speedCard, _statsCard, _speedGap, _statsGap })
