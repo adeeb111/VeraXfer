@@ -1,0 +1,25 @@
+name: quick-check
+# Development branches: does it build (security analyzers are errors) and does the style rule hold.
+# A few minutes, no test servers. The full CI runs on main, pull requests, releases and on demand.
+on:
+  push:
+    branches-ignore: [main, security-status]
+    tags-ignore: ['**']
+permissions:
+  contents: read
+concurrency:
+  group: quick-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: '8.0.x'
+      - name: No comment after code on the same line
+        run: python3 tools/ci_checks.py
+      - name: Build everything
+        run: dotnet build Veraxfer.sln -c Release
