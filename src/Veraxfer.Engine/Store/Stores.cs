@@ -212,6 +212,17 @@ public sealed class Recipe
 }
 
 /// <summary>One moment in a transfer. Kind: Info, Link, Problem, Pause, Done.</summary>
+/// <summary>A file's code signature: Valid, Invalid or Unsigned, and who signed it (Windows programs and installers).</summary>
+public sealed record SignatureInfo(string Status, string? Subject, string? Issuer, string? Thumbprint)
+{
+    public override string ToString() => Status switch
+    {
+        "Valid" => $"Signed by {Subject} (issued by {Issuer})",
+        "Invalid" => $"Signature NOT valid (claims {Subject ?? "unknown"})",
+        _ => "Not signed",
+    };
+}
+
 public sealed record TimelineEvent(DateTime At, string Kind, string Text);
 
 /// <summary>Speed at a moment, in bytes per second, with the connections running then.</summary>
@@ -257,6 +268,8 @@ public sealed class TransferRecord
     public string? Proof { get; set; }
     /// <summary>How the file travelled, e.g. "HTTPS → SFTP".</summary>
     public string? Transport { get; set; }
+    /// <summary>The file's code signature when it finished, for comparing the next version's signer.</summary>
+    public SignatureInfo? Signature { get; set; }
     /// <summary>Time Machine: what happened, in order (kept for the newest records only).</summary>
     public List<TimelineEvent>? Timeline { get; set; }
     /// <summary>Time Machine: speed over time (kept for the newest records only).</summary>
@@ -339,6 +352,7 @@ public sealed class HistoryStore
         r.Proof,
         r.Transport,
         r.Recipe,
+        signature = r.Signature?.ToString(),
         started = r.Started,
         finished = r.Finished,
         durationSeconds = Math.Max(0, (int)(r.Finished - r.Started).TotalSeconds),

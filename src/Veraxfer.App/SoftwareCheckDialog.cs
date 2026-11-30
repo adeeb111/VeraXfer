@@ -29,14 +29,42 @@ internal sealed class SoftwareCheckDialog : Form
         _issues.DoubleClick += (_, _) => { if (_issues.SelectedItems.Count == 1 && _issues.SelectedItems[0].Tag is KnownIssue k) Shell.OpenUrl(k.Link); };
 
         var isGitHub = SoftwareCheck.FromGitHub(r, out var owner, out var repo, out var tag, out _);
+        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 10, 0, 0), BackColor = Theme.Surface };
+        bottom.Controls.Add(_get);
+        var signer = Ui.Note(r.Signature switch
+        {
+            { Status: "Valid" } s => $"Yours: {s}. An update is only accepted from the same publisher.",
+            { } s => $"Yours: {s}. VeraXfer can't compare the update's signer with it.",
+            _ => "Yours has no code signature to compare (not a Windows program, or not checked).",
+        });
+        signer.Dock = DockStyle.Top;
+        /* Build attestation: proof the file was built by the repository's own workflow, not uploaded by hand.
+           Checked by the GitHub CLI when it is installed (and signed in); VeraXfer doesn't half-check it itself. */
+        var gh = FindGh();
+        if (isGitHub && r.LocalPath is { } localFile && File.Exists(localFile))
+        {
+            var attest = Ui.Button(gh != null ? "Verify build attestation" : "Build attestation: needs GitHub CLI", width: 260, icon: Glyph.Shield);
+            attest.Enabled = gh != null;
+            new ToolTip().SetToolTip(attest, "Runs: gh attestation verify <file> --repo " + owner + "/" + repo);
+            attest.Click += async (_, _) =>
+            {
+                attest.Enabled = false;
+                attest.Text = "Checking…";
+                var (ok, text) = await VerifyAttestationAsync(gh!, localFile, owner, repo);
+                if (IsDisposed) return;
+                attest.Text = ok ? "Built by " + owner + "/" + repo + "'s workflow" : "No valid attestation";
+                attest.ForeColor = ok ? Theme.Success : Theme.Failure;
+                new ToolTip().SetToolTip(attest, text);
+            };
+            bottom.Controls.Add(attest);
+        }
         var note = Ui.Note(isGitHub
             ? $"Sent: the repository ({owner}/{repo}) and tag to GitHub and OSV.dev. Double-click an issue to open it."
             : "Sent: the download address (without its query) to that server.");
         note.Dock = DockStyle.Bottom;
-        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 10, 0, 0), BackColor = Theme.Surface };
-        bottom.Controls.Add(_get);
         if (isGitHub) Controls.Add(Ui.Card(_issues));
         if (isGitHub) Controls.Add(_issuesTitle);
+        Controls.Add(signer);
         Controls.Add(_update);
         Controls.Add(bottom);
         Controls.Add(note);
@@ -49,7 +77,7 @@ internal sealed class SoftwareCheckDialog : Form
                 var result = await SoftwareCheck.CheckUpdateAsync(http, r, CancellationToken.None);
                 if (IsDisposed) return;
                 _update.Text = result.Text;
-                _update.ForeColor = result.Kind is UpdateKind.Newer or UpdateKind.Changed ? Theme.Accent : Theme.Text;
+                _update.ForeColor = result.Kind == UpdateKind.Older ? Theme.Failure : result.Kind is UpdateKind.Newer or UpdateKind.Changed ? Theme.Accent : Theme.Text;
                 if (result.NewFile is { } file)
                 {
                     _get.Visible = true;
@@ -61,6 +89,8 @@ internal sealed class SoftwareCheckDialog : Form
                             Url = file.Url, FileName = file.Name, OutputFolder = folder, ExpectedSha256 = file.Sha256,
                             ExpectedSha256Source = file.Sha256 != null ? Engine.Verify.HashSource.Release : Engine.Verify.HashSource.None,
                             AutoFindHash = manager.Settings.AutoFindHashes, Recipe = r.Recipe,
+                            /* Held back unless the new version is signed by the same publisher as yours. */
+                            ExpectSigner = r.Signature is { Status: "Valid" } ? r.Signature : null,
                         });
                         _get.Enabled = false;
                         _get.Text = "Added to Transfers";
@@ -89,5 +119,31 @@ internal sealed class SoftwareCheckDialog : Form
                 if (!IsDisposed) { _issues.Items.Clear(); _issues.Items.Add(new ListViewItem(new[] { "", "Couldn't reach OSV.dev: " + ex.Message })); }
             }
         };
+    }
+
+    /// <summary>gh.exe on PATH, or null.</summary>
+    private static string? FindGh() =>
+        (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Select(d => { try { return Path.Combine(d.Trim(), "gh.exe"); } catch (ArgumentException) { return null; } })
+            .FirstOrDefault(p => p != null && Path.IsPathFullyQualified(p) && File.Exists(p));
+
+    private static async Task<(bool Ok, string Text)> VerifyAttestationAsync(string gh, string file, string owner, string repo)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(gh) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (var a in new[] { "attestation", "verify", file, "--repo", $"{owner}/{repo}" }) psi.ArgumentList.Add(a);
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            var output = p.StandardOutput.ReadToEndAsync();
+            var error = p.StandardError.ReadToEndAsync();
+            using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            await p.WaitForExitAsync(limit.Token);
+            var text = ((await output) + "\n" + (await error)).Trim();
+            return (p.ExitCode == 0, text.Length > 600 ? text[..600] + "…" : text);
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or OperationCanceledException or InvalidOperationException)
+        {
+            return (false, "The GitHub CLI could not run: " + ex.Message);
+        }
     }
 }

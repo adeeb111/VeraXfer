@@ -69,6 +69,11 @@ public static partial class GitHubReleases
         if (resp.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
             throw new InvalidOperationException("GitHub's limit for requests without signing in (60 an hour) is used up. Try again later.");
         resp.EnsureSuccessStatusCode();
+        /* A renamed or transferred repository answers through a redirect. Its new owner is not the
+           publisher you downloaded from, so the answer is refused rather than followed quietly. */
+        if (resp.RequestMessage?.RequestUri is { } answered
+            && !answered.AbsolutePath.StartsWith($"/repos/{owner}/{repo}/", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"{owner}/{repo} has moved or been renamed on GitHub. Check its new home yourself before trusting files from it.");
         if (resp.Content.Headers.ContentLength > MaxApiBytes) throw new InvalidDataException("GitHub's answer was unexpectedly large.");
         var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         var release = ParseRelease(owner, repo, json);
@@ -82,6 +87,12 @@ public static partial class GitHubReleases
         using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 32 });
         var root = doc.RootElement;
         string Str(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+        /* Only files of this repository's releases: anything pointing elsewhere is left out. */
+        var ownPrefix = $"/{owner}/{repo}/releases/download/";
+        if (Str(root, "html_url") is { Length: > 0 } page
+            && !(Uri.TryCreate(page, UriKind.Absolute, out var pageUri) && pageUri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                 && pageUri.AbsolutePath.StartsWith($"/{owner}/{repo}/releases/", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"GitHub's answer is about another repository, not {owner}/{repo}.");
         var assets = new List<ReleaseAsset>();
         if (root.TryGetProperty("assets", out var list) && list.ValueKind == JsonValueKind.Array)
         {
@@ -90,6 +101,7 @@ public static partial class GitHubReleases
                 var name = Str(a, "name");
                 if (!Uri.TryCreate(Str(a, "browser_download_url"), UriKind.Absolute, out var url)
                     || url.Scheme != Uri.UriSchemeHttps || !url.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                    || !url.AbsolutePath.StartsWith(ownPrefix, StringComparison.OrdinalIgnoreCase)
                     || name.Length == 0 || name.Any(char.IsControl)) continue;
                 var size = a.TryGetProperty("size", out var s) && s.TryGetInt64(out var n) ? n : 0;
                 var digest = Str(a, "digest");
