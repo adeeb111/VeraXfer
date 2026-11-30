@@ -67,10 +67,13 @@ public sealed partial class SegmentedDownloader
                     if (allowance <= 0) break; /* another worker took the rest of this range */
                     var want = (int)Math.Min(buffer.Length, allowance);
                     await _limiter.WaitAsync(want, ct).ConfigureAwait(false);
+                    /* A mirror lane ("link|mirrorN") counts against its link's own limit. */
+                    var linkLimit = LinkLimiter?.Invoke(key.Split('|')[0]);
+                    if (linkLimit != null) await linkLimit.WaitAsync(want, ct).ConfigureAwait(false);
 
                     idle.CancelAfter(TimeSpan.FromSeconds(30)); /* a stalled connection gives its range back */
                     var read = await body.ReadAsync(buffer.AsMemory(0, want), idle.Token).ConfigureAwait(false);
-                    if (read < want) _limiter.Refund(want - read);
+                    if (read < want) { _limiter.Refund(want - read); linkLimit?.Refund(want - read); }
                     /* The body ended before the range did: an error (retried with a pause), never a
                        silent re-request in a tight loop. */
                     if (read == 0) throw new IOException("The server ended the connection early.");
