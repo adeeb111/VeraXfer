@@ -23,7 +23,7 @@ jobs:
         image: delfer/alpine-ftp-server:latest
         env:
           USERS: 'vx|vxpass|/home/vx'
-          ADDRESS: localhost
+          ADDRESS: 127.0.0.1
         ports: ['21:21', '21000-21010:21000-21010']
     steps:
       - uses: actions/checkout@v4
@@ -41,7 +41,7 @@ jobs:
           VX_SFTP_USER: vx
           VX_SFTP_PASSWORD: vxpass
           VX_SFTP_FOLDER: /config
-        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --filter "FullyQualifiedName!~Ftp_" --logger "console;verbosity=normal"
+        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --filter "FullyQualifiedName!~DeliveryTests.Ftp_" --logger "console;verbosity=normal"
       - name: FTP delivery tests
         env:
           VX_FTP_HOST: localhost
@@ -49,7 +49,7 @@ jobs:
           VX_FTP_USER: vx
           VX_FTP_PASSWORD: vxpass
           VX_FTP_FOLDER: /
-        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --filter "FullyQualifiedName~Ftp_" --logger "console;verbosity=normal"
+        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --filter "FullyQualifiedName~DeliveryTests.Ftp_" --logger "console;verbosity=normal"
 
   windows:
     runs-on: windows-latest
