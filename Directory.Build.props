@@ -5,7 +5,7 @@
   -->
   <PropertyGroup>
     <!-- The one place the version lives. CI names the package from it and a release tag must match it. -->
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Product>VeraXfer</Product>
     <Copyright>Copyright (C) 2026 Ahasanul Adeeb Khan. GPL-3.0-or-later.</Copyright>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
