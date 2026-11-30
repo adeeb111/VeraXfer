@@ -498,3 +498,35 @@ public class LinkPinTests
         Assert.Contains("no-such-link", d.Error, StringComparison.Ordinal);
     }
 }
+
+public class StoreTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "vxstore-" + Guid.NewGuid().ToString("N"));
+    public StoreTests() => Directory.CreateDirectory(_dir);
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
+
+    [Fact]
+    public void Damaged_file_is_kept_and_the_last_good_copy_restored()
+    {
+        var path = Path.Combine(_dir, "settings.json");
+        JsonFile.Save(path, new Settings { MaxConcurrentJobs = 7 });
+        JsonFile.Save(path, new Settings { MaxConcurrentJobs = 7 });
+        File.WriteAllText(path, "{ not json");
+        StoreNotices.Take();
+        var loaded = JsonFile.LoadOr(path, () => new Settings());
+        Assert.Equal(7, loaded.MaxConcurrentJobs);
+        Assert.Single(Directory.GetFiles(_dir, "settings.json.broken-*"));
+        Assert.Contains(StoreNotices.Take(), n => n.Contains("restored", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Atomic_write_leaves_no_temp_files()
+    {
+        var path = Path.Combine(_dir, "x.bin");
+        SafeFile.WriteAllBytesAtomic(path, new byte[] { 1, 2, 3 }, keepBackup: true);
+        SafeFile.WriteAllBytesAtomic(path, new byte[] { 4 }, keepBackup: true);
+        Assert.Equal(new byte[] { 4 }, File.ReadAllBytes(path));
+        Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(path + ".bak"));
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));
+    }
+}

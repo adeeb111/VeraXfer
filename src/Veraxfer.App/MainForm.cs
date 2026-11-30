@@ -8,6 +8,7 @@ using Veraxfer.Delivery;
 using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Download;
 using Veraxfer.Engine.Jobs;
+using Veraxfer.Engine.Store;
 
 namespace Veraxfer.App;
 
@@ -101,6 +102,10 @@ internal sealed class MainForm : Form
             _ = Task.Run(() => PipeServerAsync(_pipeCts.Token));
             _clipboard = new ClipboardWatcher();
             _clipboard.Changed += (_, _) => OnClipboard();
+            /* A damaged settings or history file is reported once, never silently reset. */
+            if (StoreNotices.Take() is { Count: > 0 } notices)
+                BeginInvoke(new Action(() => MessageBox.Show(this, string.Join("\n\n", notices), "VeraXfer",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning)));
         };
 
         ShowSection("Transfers");

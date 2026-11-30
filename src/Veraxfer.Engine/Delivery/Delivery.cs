@@ -266,6 +266,8 @@ public sealed class DeliveryRun
     public int Attempts { get; set; }
     public long BytesSent { get; set; }
     public bool Skipped { get; set; }
+    /// <summary>When this delivery last finished (delivered, skipped or failed).</summary>
+    public DateTime? FinishedAt { get; set; }
     public bool Succeeded => Step == DeliveryStep.Done;
 }
 
@@ -286,6 +288,13 @@ public sealed class DeliveryCoordinator
 
     public async Task DeliverAsync(DeliveryRun run, string localPath, string localSha256, Action? changed, CancellationToken ct,
         bool dryRun = false)
+    {
+        try { await DeliverCoreAsync(run, localPath, localSha256, changed, ct, dryRun).ConfigureAwait(false); }
+        finally { run.FinishedAt = DateTime.Now; }
+    }
+
+    private async Task DeliverCoreAsync(DeliveryRun run, string localPath, string localSha256, Action? changed, CancellationToken ct,
+        bool dryRun)
     {
         var size = new FileInfo(localPath).Length;
         var name = Path.GetFileName(localPath);

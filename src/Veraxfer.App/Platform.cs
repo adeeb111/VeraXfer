@@ -42,7 +42,8 @@ internal sealed class DpapiSecretStore : ISecretStore
         {
             if (string.IsNullOrEmpty(value)) _values.Remove(key); else _values[key] = value;
             var plain = JsonSerializer.SerializeToUtf8Bytes(_values);
-            File.WriteAllBytes(AppPaths.Secrets, ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser));
+            /* Atomic, keeping the previous copy: a crash mid-write never loses every saved password. */
+            SafeFile.WriteAllBytesAtomic(AppPaths.Secrets, ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser), keepBackup: true);
         }
     }
 }
