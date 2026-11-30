@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 20
     services:
       ssh:
-        image: lscr.io/linuxserver/openssh-server:latest
+        image: linuxserver/openssh-server:latest
         env:
           PUID: '1000'
           PGID: '1000'
