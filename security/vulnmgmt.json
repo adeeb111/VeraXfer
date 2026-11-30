@@ -1,0 +1,12 @@
+{
+  "product": "VeraXfer",
+  "dev_projects": ["Veraxfer.Tests"],
+  "exceptions_file": "exceptions.json",
+  "policy": {
+    "block_critical": true,
+    "block_high": true,
+    "block_kev": true,
+    "epss_likely": 0.1,
+    "max_db_age_hours": 48
+  }
+}

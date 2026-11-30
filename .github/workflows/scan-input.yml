@@ -1,0 +1,45 @@
+name: scan-input
+# Reusable: builds exactly what VeraXfer ships, in a form scanners can see into.
+#  - NuGet inventory (direct + transitive, per project) and the structured NuGet advisory check
+#  - CycloneDX SBOMs of the source dependency graph (app + CLI)
+#  - The self-contained win-x64 publish output UNBUNDLED (same inputs as the single-file exe), so the bundled
+#    .NET runtime, WinForms runtime and native libraries are visible to the artifact scanner.
+on:
+  workflow_call:
+    outputs:
+      artifact:
+        description: Name of the uploaded scan-input artifact
+        value: scan-input
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: '8.0.x'
+      - name: Inventory and structured NuGet advisory check
+        run: |
+          mkdir -p scan
+          dotnet restore Veraxfer.sln
+          dotnet list Veraxfer.sln package --include-transitive --format json > scan/nuget.json
+          dotnet list Veraxfer.sln package --vulnerable --include-transitive --format json > scan/nuget-vulns.json
+          python3 -c "import json; json.load(open('scan/nuget.json')); json.load(open('scan/nuget-vulns.json'))"
+      - name: Unbundled self-contained publish (what the single-file exe contains)
+        run: |
+          dotnet publish src/Veraxfer.App/Veraxfer.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o scan/app
+          dotnet publish src/Veraxfer.Cli/Veraxfer.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o scan/cli
+          test -f scan/app/VeraXfer.dll && test -f scan/app/coreclr.dll && test -f scan/cli/vxcli.dll
+      - name: Source dependency SBOMs (CycloneDX)
+        run: |
+          dotnet tool install --global CycloneDX --version 6.3.2
+          dotnet-CycloneDX src/Veraxfer.App/Veraxfer.App.csproj -o scan -fn source-app.cdx.json -F Json
+          dotnet-CycloneDX src/Veraxfer.Cli/Veraxfer.Cli.csproj -o scan -fn source-cli.cdx.json -F Json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scan-input
+          path: scan
+          retention-days: 7

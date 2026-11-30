@@ -230,6 +230,7 @@ public sealed class JobManager : IDisposable
         await using var target = TargetFactory(job.RemoteSourceProfile!);
         await target.PreflightAsync(0, ct).ConfigureAwait(false);
         var part = job.LocalPath! + ".part";
+        LocalFiles.EnsureNotLink(part, Path.GetDirectoryName(job.LocalPath!));
         job.TotalBytes = await target.RemoteSizeAsync(job.RemoteSource!, ct).ConfigureAwait(false);
         var progress = new Progress<long>(b => { job.ProgressBytes = b; Changed(job); });
         await target.DownloadAsync(job.RemoteSource!, part, progress, ct).ConfigureAwait(false);

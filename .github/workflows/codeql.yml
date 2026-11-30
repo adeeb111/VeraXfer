@@ -1,9 +1,14 @@
 name: CodeQL
-# SAST with every security query enabled (security-extended), in the spirit of DFSEC's
-# "all security checkers on": C# (app, engine, delivery) and JavaScript (browser extension, website).
+# SAST with every security query (security-extended): C#, JavaScript (extension, website) and Python (CI tools).
+# Any finding fails the run. Details stay in the Security tab (write access only); the public log shows counts only,
+# so an unreviewed weakness in our own code is never disclosed by CI.
 on:
   push:
     branches: ['**']
+    tags-ignore: ['**']
+  pull_request:
+  schedule:
+    - cron: '41 3 * * 1'
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,37 +21,31 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [csharp, javascript-typescript]
+        language: [csharp, javascript-typescript, python]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         if: matrix.language == 'csharp'
         with:
           dotnet-version: '8.0.x'
-      - uses: github/codeql-action/init@v3
+      - uses: github/codeql-action/init@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.39.5
         with:
           languages: ${{ matrix.language }}
           queries: security-extended
       - name: Build
         if: matrix.language == 'csharp'
         run: dotnet build Veraxfer.sln -c Release
-      - uses: github/codeql-action/analyze@v3
+      - uses: github/codeql-action/analyze@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.39.5
         with:
           category: /language:${{ matrix.language }}
           output: sarif-results
-      - name: Fail on any finding (a gate, like bandit in topogram)
+      - name: Fail on any finding (counts only in this public log)
         shell: pwsh
         run: |
           $n = 0
           foreach ($f in Get-ChildItem sarif-results -Filter *.sarif) {
             $sarif = Get-Content $f.FullName -Raw | ConvertFrom-Json
-            foreach ($run in $sarif.runs) {
-              foreach ($r in $run.results) {
-                $n++
-                $loc = $r.locations[0].physicalLocation
-                Write-Host ("FINDING {0} {1}:{2} {3}" -f $r.ruleId, $loc.artifactLocation.uri, $loc.region.startLine, $r.message.text)
-              }
-            }
+            foreach ($run in $sarif.runs) { $n += @($run.results).Count }
           }
-          Write-Host "CodeQL findings: $n"
+          Write-Host "CodeQL findings (${{ matrix.language }}): $n - details in the repository's Security tab"
           if ($n -gt 0) { exit 1 }

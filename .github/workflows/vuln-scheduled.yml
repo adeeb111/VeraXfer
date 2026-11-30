@@ -1,0 +1,53 @@
+name: vulnerability-watch
+# Every six hours: rebuild what ships from the default branch, rescan it AND every published release's stored SBOM
+# against the newest advisories, and publish the status. A new actionable finding fails this run, and GitHub emails
+# the maintainer about the failed scheduled run. Nothing here runs inside the VeraXfer app.
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vulnerability-watch
+  cancel-in-progress: false
+jobs:
+  scan-input:
+    uses: ./.github/workflows/scan-input.yml
+  watch:
+    needs: scan-input
+    uses: ./.github/workflows/vuln-scan.yml
+    with:
+      label: ${{ github.ref_name }}
+      rescan-releases: true
+      enforce: true
+
+  publish-status:
+    needs: watch
+    # published even when the gate fails: the status is the alert
+    if: ${{ !cancelled() && needs.watch.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vuln-results
+          path: ${{ runner.temp }}/results
+      - name: Commit the status to the security-status branch
+        run: |
+          r="$RUNNER_TEMP/results"
+          test -f "$r/SECURITY-STATUS.md" && test -f "$r/findings.json"
+          if git fetch origin security-status 2>/dev/null; then git checkout -q -B security-status origin/security-status
+          else git checkout -q --orphan security-status && git rm -rq --cached . && git clean -fdxq; fi
+          mkdir -p sboms
+          cp "$r/SECURITY-STATUS.md" "$r/findings.json" .
+          cp "$r"/sbom-*.cdx.json sboms/
+          git add SECURITY-STATUS.md findings.json sboms
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "Security status $(date -u +%Y-%m-%dT%H:%MZ) (${{ github.ref_name }})" || echo "no change"
+          git push -q origin security-status

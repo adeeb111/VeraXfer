@@ -240,6 +240,7 @@ public sealed class DownloadTests : IDisposable
 }
 
 /// <summary>Names from servers are untrusted: they must never escape the chosen folder or hit a device name.</summary>
+[Trait("Category", "Security")]
 public class HostileNameTests
 {
     [Theory]
@@ -271,6 +272,7 @@ public class HostileNameTests
 }
 
 /// <summary>Passwords: asked when unknown, kept in memory only, written to disk only when Remember was chosen.</summary>
+[Trait("Category", "Security")]
 public class SecretBrokerTests
 {
     [Fact]

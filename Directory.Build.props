@@ -5,8 +5,6 @@
   -->
   <PropertyGroup>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
-    <!-- lets the Linux security job restore and inventory the Windows app (no effect on Windows builds) -->
-    <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <AnalysisModeSecurity>All</AnalysisModeSecurity>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>

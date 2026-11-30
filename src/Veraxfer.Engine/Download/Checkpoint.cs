@@ -24,8 +24,27 @@ public sealed class Checkpoint
     {
         var path = PathFor(partFile);
         if (!File.Exists(path) || !File.Exists(partFile)) return null;
-        try { return JsonSerializer.Deserialize<Checkpoint>(File.ReadAllText(path), Options); }
+        if (new FileInfo(path).Length > 4_000_000) return null;   // a real checkpoint is a few KB
+        try
+        {
+            var cp = JsonSerializer.Deserialize<Checkpoint>(File.ReadAllText(path), Options);
+            return cp != null && cp.IsConsistent() ? cp : null;   // a damaged or forged checkpoint is ignored: start clean
+        }
         catch (JsonException) { return null; }
+    }
+
+    /// <summary>Every range lies inside the file, is ordered (start ≤ next ≤ end) and no two ranges overlap.</summary>
+    public bool IsConsistent()
+    {
+        if (Length <= 0 || Segments.Count == 0 || Segments.Count > 100_000) return false;
+        long lastEnd = 0;
+        foreach (var s in Segments.OrderBy(s => s.Length == 3 ? s[0] : -1))
+        {
+            if (s.Length != 3) return false;
+            if (s[0] < 0 || s[0] > s[1] || s[1] > s[2] || s[2] > Length || s[0] < lastEnd) return false;
+            lastEnd = s[2];
+        }
+        return true;
     }
 
     public void Save(string partFile)

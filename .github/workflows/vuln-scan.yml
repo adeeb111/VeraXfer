@@ -1,0 +1,128 @@
+name: vuln-scan
+# Reusable vulnerability management (VeraXfer today; PDFBrick / AdeeboMeter can call it with their own scan-input).
+# Input: an artifact "scan-input" holding source SBOMs (*.cdx.json at its root), unbundled release output folders,
+# and optional NuGet inventory files. Output: one SBOM per scanned build, deduplicated findings across all scanned
+# builds and published releases, SECURITY-STATUS.md, and a gate verdict.
+on:
+  workflow_call:
+    inputs:
+      label:
+        description: Name of the build being scanned (a tag, or main / a branch for unreleased code)
+        type: string
+        required: true
+      config:
+        type: string
+        default: security/vulnmgmt.json
+      rescan-releases:
+        description: Also rescan the SBOM attached to every published GitHub release
+        type: boolean
+        default: false
+      enforce:
+        description: Fail the run when the gate blocks (releases, schedule). Off = report only.
+        type: boolean
+        default: true
+    outputs:
+      sbom:
+        description: File name of this build's merged SBOM inside the vuln-results artifact
+        value: ${{ jobs.scan.outputs.sbom }}
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      sbom: ${{ steps.sbom.outputs.file }}
+    env:
+      GRYPE_DB_AUTO_UPDATE: 'false'
+      GRYPE_DB_VALIDATE_AGE: 'true'
+      GRYPE_DB_MAX_ALLOWED_BUILT_AGE: 48h
+      GRYPE_CHECK_FOR_APP_UPDATE: 'false'
+      LABEL: ${{ inputs.label }}
+      CONFIG: ${{ inputs.config }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: scan-input
+          path: scan
+      - name: Install pinned scanners (SHA-256 verified)
+        run: |
+          bash security/install-scanners.sh "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Vulnerability database must be fresh
+        run: |
+          mkdir -p out
+          grype db update
+          grype db status -o json > out/grype-db-status.json || grype db status > out/grype-db-status.json
+          python3 security/vulnmgmt/vulnmgmt.py db-check out/grype-db-status.json --max-age-hours 48 -o out/db.json
+      - name: SBOM of the shipped build (source graph + scanned release output)
+        id: sbom
+        run: |
+          safe="$(echo "$LABEL" | tr -c 'A-Za-z0-9._-' '_')"
+          parts=$(ls scan/*.cdx.json)
+          for d in scan/*/; do
+            n="$(basename "$d")"
+            syft scan "dir:$d" -o "cyclonedx-json=out/artifact-$n.cdx.json" -q
+            parts="$parts out/artifact-$n.cdx.json"
+          done
+          python3 security/vulnmgmt/vulnmgmt.py merge-sbom $parts -o "out/sbom-$safe.cdx.json" --release "$LABEL"
+          echo "file=sbom-$safe.cdx.json" >> "$GITHUB_OUTPUT"
+          echo "SAFE=$safe" >> "$GITHUB_ENV"
+      - name: Scan this build (Grype + OSV-Scanner)
+        run: |
+          grype "sbom:out/sbom-$SAFE.cdx.json" -o json --file "out/grype-$SAFE.json"
+          set +e
+          osv-scanner scan source -L "out/sbom-$SAFE.cdx.json" --format json --output-file "out/osv-$SAFE.json"
+          rc=$?
+          set -e
+          # 0 = nothing found, 1 = vulnerabilities found (triaged below); anything else = the scan did not work
+          if [ $rc -gt 1 ]; then echo "::error::osv-scanner failed (exit $rc)"; exit 2; fi
+          args=(--grype "out/grype-$SAFE.json" --osv "out/osv-$SAFE.json")
+          [ -f scan/nuget-vulns.json ] && args+=(--dotnet scan/nuget-vulns.json)
+          if [ -f scan/nuget.json ]; then
+            python3 security/vulnmgmt/vulnmgmt.py nuget scan/nuget.json --config "$CONFIG" -o out/inventory.json
+            args+=(--inventory out/inventory.json)
+          fi
+          python3 security/vulnmgmt/vulnmgmt.py triage --config "$CONFIG" --release "$LABEL" "${args[@]}" -o "out/triage-$SAFE.json"
+      - name: Rescan every published release's SBOM against today's advisories
+        if: inputs.rescan-releases
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName' > out/releases.txt
+          echo "published releases: $(wc -l < out/releases.txt)"
+          while read -r tag; do
+            [ -z "$tag" ] && continue
+            t="$(echo "$tag" | tr -c 'A-Za-z0-9._-' '_')"
+            mkdir -p "rel/$t"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p 'sbom-*.cdx.json' -p 'nuget-inventory.json' -D "rel/$t"
+            sbom=$(ls rel/$t/sbom-*.cdx.json 2>/dev/null | head -1)
+            if [ -z "$sbom" ]; then echo "::error::release $tag has no SBOM attached"; exit 2; fi
+            grype "sbom:$sbom" -o json --file "out/grype-rel-$t.json"
+            set +e; osv-scanner scan source -L "$sbom" --format json --output-file "out/osv-rel-$t.json"; rc=$?; set -e
+            if [ $rc -gt 1 ]; then echo "::error::osv-scanner failed on $tag (exit $rc)"; exit 2; fi
+            inv=(); [ -f "rel/$t/nuget-inventory.json" ] && inv=(--inventory "rel/$t/nuget-inventory.json")
+            python3 security/vulnmgmt/vulnmgmt.py triage --config "$CONFIG" --release "$tag" --grype "out/grype-rel-$t.json" --osv "out/osv-rel-$t.json" "${inv[@]}" -o "out/triage-rel-$t.json"
+          done < out/releases.txt
+      - name: Deduplicate across builds and releases, report
+        run: |
+          python3 security/vulnmgmt/vulnmgmt.py aggregate out/triage-*.json -o out/findings.json
+          git fetch --depth 1 origin security-status 2>/dev/null && git show origin/security-status:findings.json > out/previous.json 2>/dev/null || true
+          python3 security/vulnmgmt/vulnmgmt.py report out/findings.json --config "$CONFIG" --db out/db.json --sbom "out/sbom-$SAFE.cdx.json" -o out/SECURITY-STATUS.md
+          cat out/SECURITY-STATUS.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: vuln-results
+          path: out
+          retention-days: 90
+      - name: Gate
+        run: |
+          set +e
+          python3 security/vulnmgmt/vulnmgmt.py gate out/findings.json --config "$CONFIG" --previous out/previous.json --require "out/sbom-$SAFE.cdx.json"
+          rc=$?
+          set -e
+          if [ $rc -eq 2 ]; then exit 2; fi                       # could not check = never a pass, even in report-only mode
+          if [ $rc -eq 1 ] && [ "${{ inputs.enforce }}" = "true" ]; then exit 1; fi
+          if [ $rc -eq 1 ]; then echo "::warning::vulnerability gate would block a release (report-only run)"; fi
+
