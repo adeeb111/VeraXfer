@@ -94,7 +94,7 @@ public sealed class S3Target : IDeliveryTarget
     }
 
     /// <summary>AWS Signature Version 4 with an unsigned payload (allowed over https).</summary>
-    internal static void Sign(HttpRequestMessage req, string host, string canonicalPath, string canonicalQuery, IDictionary<string, string> amzHeaders,
+    public static void Sign(HttpRequestMessage req, string host, string canonicalPath, string canonicalQuery, IDictionary<string, string> amzHeaders,
         DateTime now, string accessKey, string secretKey, string region)
     {
         var amzDate = now.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);

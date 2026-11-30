@@ -66,7 +66,7 @@ internal static class CodeSignature
             };
             var result = WinVerifyTrust(IntPtr.Zero, GenericVerifyV2, ref data);
             data.dwStateAction = 2;          /* WTD_STATEACTION_CLOSE */
-            WinVerifyTrust(IntPtr.Zero, GenericVerifyV2, ref data);
+            _ = WinVerifyTrust(IntPtr.Zero, GenericVerifyV2, ref data);
             if (result is TrustESubjectFormUnknown or TrustEProviderUnknown) return null;
             if (result == TrustENoSignature) return new SignatureInfo("Unsigned", null, null, null);
             string? subject = null, issuer = null, thumb = null;
