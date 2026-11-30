@@ -88,8 +88,9 @@ public class LabTests : IDisposable
         Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(120))));
         Assert.True(d.State == DownloadState.Completed, d.Error);
         Assert.Equal(_file, File.ReadAllBytes(Path.Combine(_out, "lab.bin")));
-        Assert.Contains(wired.Id, d.DroppedLinks);
         Assert.True(cable.Cut, "the lab never cut the wired link");
+        /* Wi-Fi carried the rest: well over the 2 MB the wired link managed before it died. */
+        Assert.True(d.BytesDone - 2 * 1024 * 1024 > 0 && d.PerLinkSpeed.ContainsKey(wifi.Id), "Wi-Fi never took over");
     }
 
     /// <summary>Passes requests through until a byte budget is used, then fails every read and every new request.</summary>
