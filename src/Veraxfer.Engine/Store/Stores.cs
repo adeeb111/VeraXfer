@@ -169,6 +169,8 @@ public sealed class Settings
     public string ScheduleText => ScheduleFrom is { } f && ScheduleTo is { } t ? $"{f:hh\\:mm}–{t:hh\\:mm}" : "";
 
     public List<Recipe> Recipes { get; set; } = new();
+    /// <summary>Online checks for downloaded files (run only on Start). Keys live in the encrypted store.</summary>
+    public Verify.OnlineCheckSettings OnlineChecks { get; set; } = new();
     /// <summary>Sites (scheme://host:port) you allowed to use your Windows sign-in.</summary>
     public List<string> WindowsSignInSites { get; set; } = new();
     /// <summary>Sites with a sign-in you chose to remember (the sign-in itself is in the encrypted store).</summary>
