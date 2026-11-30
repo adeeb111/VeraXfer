@@ -106,7 +106,7 @@ internal sealed class NetworkView : Panel
             {
                 var results = await LinkComparer.CompareAsync(u, _manager.Links.AllowedLinks(), TimeSpan.FromSeconds(5), CancellationToken.None);
                 _compareResult.Text = results.Count == 0 ? "No allowed links found." : string.Join("\n", results.Select(r =>
-                    $"{r.Link.Name,-28} {Units.Speed(r.BytesPerSecond),11}   first byte {r.FirstByte.TotalMilliseconds,5:0} ms   {r.Error}"));
+                    $"{r.Link.Name,-28} {Units.Speed(r.BytesPerSecond),11}   {(r.FirstByte is { } fb ? $"first byte {fb.TotalMilliseconds,5:0} ms" : "failed")}   {r.Error}"));
             }
             finally { run.Enabled = true; }
         };

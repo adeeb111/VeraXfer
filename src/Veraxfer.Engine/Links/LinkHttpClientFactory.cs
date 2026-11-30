@@ -81,8 +81,15 @@ public sealed class LinkHttpClientFactory : IDisposable
                 if (ex is OperationCanceledException) throw;
             }
         }
-        throw new HttpRequestException($"Could not connect over {link.Name}", last);
+        /* Always a reason: either the last connection error, or that this link has no address
+           in the family the server uses (an IPv6-only server over an IPv4-only link, say). */
+        throw last != null
+            ? new HttpRequestException($"Could not connect over {link.Name}: {last.Message}", last)
+            : new HttpRequestException($"Could not connect over {link.Name}: it has no address of the kind the server uses (IPv4/IPv6).");
     }
+
+    /// <summary>Raised when a connection could not be forced onto its link's interface (index, reason).</summary>
+    public static event Action<int, string>? InterfaceNotForced;
 
     private static void ForceInterface(Socket socket, bool isV4, int index)
     {
@@ -100,9 +107,10 @@ public sealed class LinkHttpClientFactory : IDisposable
                 socket.SetSocketOption(SocketOptionLevel.IPv6, (SocketOptionName)Ipv6UnicastIf, index);
             }
         }
-        catch (SocketException)
+        catch (SocketException ex)
         {
-            // Binding to the local address still applies; the spike checks the real egress interface.
+            /* Binding to the local address still applies, but Windows may route elsewhere: say so. */
+            InterfaceNotForced?.Invoke(index, ex.Message);
         }
     }
 

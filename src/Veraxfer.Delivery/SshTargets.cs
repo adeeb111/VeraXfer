@@ -119,7 +119,10 @@ internal sealed class SshSession : IDisposable
             case AuthMethod.Agent:
                 auth = new PrivateKeyAuthenticationMethod(user, AgentKeys());
                 break;
-            case AuthMethod.PrivateKey when !string.IsNullOrEmpty(p.KeyPath):
+            case AuthMethod.PrivateKey:
+                /* Key sign-in never quietly turns into password sign-in: a missing key is an error. */
+                if (string.IsNullOrEmpty(p.KeyPath) || !File.Exists(p.KeyPath))
+                    throw new UnauthorizedAccessException($"The key file for {p.Name} is missing ({p.KeyPath ?? "none set"}). Edit the server and choose the key again.");
                 PrivateKeyFile file;
                 try { file = new PrivateKeyFile(p.KeyPath); }
                 catch (SshPassPhraseNullOrEmptyException)
@@ -145,19 +148,28 @@ internal sealed class SshSession : IDisposable
     /// <summary>Identities from the Windows OpenSSH agent, else from Pageant. Signing happens inside the agent.</summary>
     private static IPrivateKeySource[] AgentKeys()
     {
-        Exception? last = null;
-        foreach (var agent in new Func<SshNet.Agent.SshAgent>[] { () => new SshNet.Agent.SshAgent(TimeSpan.FromSeconds(5)), () => new SshNet.Agent.Pageant() })
+        var problems = new List<string>();
+        foreach (var (name, agent) in new (string, Func<SshNet.Agent.SshAgent>)[]
+                 {
+                     ("OpenSSH agent", () => new SshNet.Agent.SshAgent(TimeSpan.FromSeconds(5))),
+                     ("Pageant", () => new SshNet.Agent.Pageant()),
+                 })
         {
+            object? instance = null;
             try
             {
-                var keys = agent().RequestIdentities();
+                var a = agent();
+                instance = a;
+                var keys = a.RequestIdentities();
                 if (keys.Length > 0) return keys.Cast<IPrivateKeySource>().ToArray();
+                problems.Add($"{name}: no keys");
             }
-            catch (Exception ex) { last = ex; }
+            catch (Exception ex) { problems.Add($"{name}: {ex.Message}"); }
+            finally { (instance as IDisposable)?.Dispose(); }
         }
         throw new UnauthorizedAccessException(
-            "No keys found in the SSH agent. Start the \"OpenSSH Authentication Agent\" service and run ssh-add, or open Pageant with your key." +
-            (last != null ? $" ({last.Message})" : ""));
+            "No keys found in the SSH agent. Start the \"OpenSSH Authentication Agent\" service and run ssh-add, or open Pageant with your key. (" +
+            string.Join("; ", problems) + ")");
     }
 
     private void Refused(string hostPort) => _refusedHost = hostPort;
@@ -243,8 +255,7 @@ public class SftpTarget : IDeliveryTarget
         {
             _session ??= new SshSession(Profile, _secrets, _hostKeys, TimeSpan.FromSeconds(20));
         }
-        catch (SshConnectionException ex) when (ex.Message.Contains("Key exchange", StringComparison.OrdinalIgnoreCase)
-                                               || ex.DisconnectReason == DisconnectReason.HostKeyNotVerifiable)
+        catch (SshConnectionException ex) when (ex.DisconnectReason == DisconnectReason.HostKeyNotVerifiable)
         {
             throw new HostKeyRejectedException($"{Profile.Host}:{Profile.Port}");
         }
@@ -252,7 +263,12 @@ public class SftpTarget : IDeliveryTarget
         {
             throw new UnauthorizedAccessException($"Login to {Profile.Name} was refused. Check the user name, password or key. You will be asked again next time.");
         }
-        catch (SshConnectionException ex) when (!Profile.AllowLegacySsh && ex.Message.Contains("matching", StringComparison.OrdinalIgnoreCase))
+        /* No algorithm in common (key exchange, cipher, MAC or host key type) is an algorithm
+           problem, not a host-key problem: say so, with the per-server way out. */
+        catch (SshConnectionException ex) when (!Profile.AllowLegacySsh
+            && (ex.Message.Contains("matching", StringComparison.OrdinalIgnoreCase)
+                || ex.Message.Contains("Key exchange", StringComparison.OrdinalIgnoreCase)
+                || ex.Message.Contains("negotiat", StringComparison.OrdinalIgnoreCase)))
         {
             throw new System.Security.Authentication.AuthenticationException(
                 $"{Profile.Name} only offers older, weaker SSH algorithms ({ex.Message}). Ask for the server to be updated, " +
@@ -260,19 +276,25 @@ public class SftpTarget : IDeliveryTarget
         }
 
         var folder = Profile.RemoteFolder;
-        if (!Session.Sftp.Exists(folder)) throw new InvalidOperationException($"Folder {folder} does not exist on {Profile.Name}.");
+        if (!Session.Sftp.Exists(folder) || !Session.Sftp.GetAttributes(folder).IsDirectory)
+            throw new InvalidOperationException($"Folder {folder} does not exist on {Profile.Name}.");
 
         // Permission probe: create and remove a tiny file.
         var probe = RemotePath.Combine(folder, $".vx-probe-{Guid.NewGuid():N}");
         try
         {
             using (var ms = new MemoryStream(Encoding.ASCII.GetBytes("ok"))) Session.Sftp.UploadFile(ms, probe);
-            Session.Sftp.DeleteFile(probe);
         }
         catch (SftpPermissionDeniedException)
         {
             throw new UnauthorizedAccessException($"No write permission in {folder} on {Profile.Name}.");
         }
+        catch (SshException ex)
+        {
+            throw new InvalidOperationException($"Could not write a test file in {folder} on {Profile.Name}: {ex.Message}", ex);
+        }
+        /* The test file is removed; if that fails it is only left behind, never a reason to fail. */
+        try { Session.Sftp.DeleteFile(probe); } catch (SshException) { }
 
         // One fixed command, only if this server allows it; otherwise verification reads the file back.
         _hasSha256sum = Profile.AllowRemoteHashCommand && Session.Run("command -v sha256sum") != null;
@@ -285,13 +307,18 @@ public class SftpTarget : IDeliveryTarget
             if (cols.Length >= 4 && long.TryParse(cols[3], out var kb)) free = kb * 1024;
         }
         var method = _hasSha256sum ? RemoteHashMethod.SshExecSha256 : RemoteHashMethod.ReadBackCompare;
-        return new DestinationCapabilities(Resume: true, method, AtomicReplace: _posixRename, free, Session.Fingerprint);
+        /* Resume: false, nothing resumes an upload. AtomicReplace is what this server offers
+           (posix-rename), confirmed on first publish. */
+        return new DestinationCapabilities(Resume: false, method, AtomicReplace: _posixRename, free, Session.Fingerprint);
     }, ct);
 
     public Task<bool> ExistsAsync(string remotePath, CancellationToken ct) => Io(() => Session.Sftp.Exists(remotePath), ct);
 
     public Task<long?> RemoteSizeAsync(string remotePath, CancellationToken ct) => Io<long?>(() =>
-        Session.Sftp.Exists(remotePath) ? Session.Sftp.GetAttributes(remotePath).Size : null, ct);
+    {
+        try { return Session.Sftp.GetAttributes(remotePath).Size; }
+        catch (SftpPathNotFoundException) { return null; }
+    }, ct);
 
     public Task<string?> RemoteSha256Async(string remotePath, CancellationToken ct) => Io(() =>
     {
@@ -320,11 +347,18 @@ public class SftpTarget : IDeliveryTarget
     {
         if (Session.Run($"cp -p -- {RemotePath.ShellQuote(from)} {RemotePath.ShellQuote(to)}") == null)
         {
-            // No shell copy available: copy through this PC.
-            using var buffer = new MemoryStream();
-            Session.Sftp.DownloadFile(from, buffer);
-            buffer.Position = 0;
-            Session.Sftp.UploadFile(buffer, to);
+            // No shell copy available: copy through this PC, via a temporary file (never the whole file in memory).
+            var tmp = Path.GetTempFileName();
+            try
+            {
+                using (var down = new FileStream(tmp, FileMode.Create, FileAccess.Write)) Session.Sftp.DownloadFile(from, down);
+                using var up = File.OpenRead(tmp);
+                Session.Sftp.UploadFile(up, to);
+            }
+            finally
+            {
+                try { File.Delete(tmp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
         }
     }, ct);
 
@@ -340,8 +374,21 @@ public class SftpTarget : IDeliveryTarget
             _posixRename = false;
             // Fallback: mv over SSH is atomic on the same filesystem.
             if (Session.Run($"mv -f -- {RemotePath.ShellQuote(stagedPath)} {RemotePath.ShellQuote(finalPath)}") != null) return true;
-            if (Session.Sftp.Exists(finalPath)) Session.Sftp.DeleteFile(finalPath);
-            Session.Sftp.RenameFile(stagedPath, finalPath);
+            /* Last resort, never leaving the destination with no file: the current file is moved
+               aside first and put back if the new one cannot take its place. */
+            string? aside = null;
+            if (Session.Sftp.Exists(finalPath))
+            {
+                aside = RemotePath.Combine(RemotePath.Folder(finalPath), $".vx-old-{Guid.NewGuid():N}");
+                Session.Sftp.RenameFile(finalPath, aside);
+            }
+            try { Session.Sftp.RenameFile(stagedPath, finalPath); }
+            catch
+            {
+                if (aside != null) { try { Session.Sftp.RenameFile(aside, finalPath); } catch (SshException) { } }
+                throw;
+            }
+            if (aside != null) { try { Session.Sftp.DeleteFile(aside); } catch (SshException) { } }
             return false;
         }
     }, ct);
@@ -354,9 +401,11 @@ public class SftpTarget : IDeliveryTarget
     public Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct) => Io<IReadOnlyList<RemoteEntry>>(() =>
         Session.Sftp.ListDirectory(folder)
             .Where(f => f.Name is not "." and not "..")
-            .Select(f => new RemoteEntry(f.Name, f.FullName, f.IsDirectory, f.Length, f.LastWriteTime))
-            .Take(RemoteLimits.MaxListing)   /* a hostile server cannot make the list unbounded */
+            .Select(f => new RemoteEntry(f.Name, f.FullName, f.IsDirectory, f.Length, f.LastWriteTimeUtc.ToLocalTime()))
+            /* Sorted first, then capped: a huge folder shows its first 10,000 by name, not an
+               arbitrary 10,000. (The library reads the whole listing either way.) */
             .OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(RemoteLimits.MaxListing)
             .ToList(), ct);
 
     public Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct) => Io(() =>
