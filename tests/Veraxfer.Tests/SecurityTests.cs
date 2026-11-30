@@ -578,6 +578,32 @@ public sealed class ServerSecurityTests
     }
 
     [Fact]
+    public async Task Sftp_only_server_without_shell_still_delivers_verified()
+    {
+        if (Env("VX_SFTPONLY_HOST") is not { } host) return;
+        var secrets = new MemorySecretStore();
+        var p = new DestinationProfile
+        {
+            Name = "sec-sftponly", Protocol = DeliveryProtocol.Sftp, Host = host, Port = int.Parse(Env("VX_SFTPONLY_PORT") ?? "22"),
+            Username = "vx", RemoteFolder = "/upload", MinimumCheck = RemoteCheckLevel.Verified,
+        };
+        secrets.Set(p.SecretKey, "vxpass");
+        var keys = new HostKeyStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json")) { ApproveNewHost = (_, _) => true };
+        var dir = Path.Combine(Path.GetTempPath(), "vxso-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, "only-sftp.bin");
+        var bytes = RandomNumberGenerator.GetBytes(1_000_000);
+        await File.WriteAllBytesAsync(file, bytes);
+        var sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var coordinator = new DeliveryCoordinator(DeliveryTargets.Factory(secrets, keys)) { MaxAttempts = 1 };
+        var run = new DeliveryRun { Destination = p };
+        await coordinator.DeliverAsync(run, file, sha, null, CancellationToken.None);
+        Assert.Equal(DeliveryStep.Done, run.Step);
+        Assert.Equal(RemoteCheckLevel.Verified, run.Check);   /* read-back, since the server runs no commands */
+        Directory.Delete(dir, true);
+    }
+
+    [Fact]
     public async Task Untrusted_tls_certificate_is_refused_until_approved()
     {
         if (Env("VX_FTPS_HOST") is not { } host) return;

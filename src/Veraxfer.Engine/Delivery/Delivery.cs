@@ -430,7 +430,7 @@ public static class ManifestParser
             if (line.Length == 0 || line.StartsWith('#') || line.StartsWith("url,", StringComparison.OrdinalIgnoreCase)) continue;
             var cols = line.Split(',');
             if (!Uri.TryCreate(cols[0].Trim(), UriKind.Absolute, out var uri)) continue;
-            var sha = cols.Length > 1 && cols[1].Trim().Length == 64 ? cols[1].Trim() : null;
+            var sha = cols.Length > 1 && Sha256Text.TryParse(cols[1], out var h) ? h : null;
             var dests = cols.Length > 2 ? cols[2].Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : Array.Empty<string>();
             result.Add(new Entry(uri, sha, dests));
             if (result.Count > MaxEntries) throw new InvalidDataException($"The list has more than {MaxEntries} entries.");
@@ -453,7 +453,7 @@ public static class ManifestParser
         var items = JsonSerializer.Deserialize<List<JsonEntry>>(json, JsonOptions) ?? new();
         if (items.Count > MaxEntries) throw new InvalidDataException($"The list has more than {MaxEntries} entries.");
         return items.Where(i => Uri.TryCreate(i.Url, UriKind.Absolute, out _))
-            .Select(i => new Entry(new Uri(i.Url!), i.Sha256?.Length == 64 ? i.Sha256 : null, (IReadOnlyList<string>?)i.Destinations ?? Array.Empty<string>()))
+            .Select(i => new Entry(new Uri(i.Url!), Sha256Text.TryParse(i.Sha256, out var h) ? h : null, (IReadOnlyList<string>?)i.Destinations ?? Array.Empty<string>()))
             .ToList();
     }
 }
@@ -462,4 +462,18 @@ public static class ManifestParser
 public static class RemoteLimits
 {
     public const int MaxListing = 10_000;
+}
+
+/// <summary>A SHA-256 as text from an untrusted source (a server's reply, a sidecar file).</summary>
+public static class Sha256Text
+{
+    /// <summary>True only for exactly 64 hexadecimal characters; the result is lower-case.</summary>
+    public static bool TryParse(string? text, out string hex)
+    {
+        hex = "";
+        var t = text?.Trim();
+        if (t is not { Length: 64 } || !t.All(Uri.IsHexDigit)) return false;
+        hex = t.ToLowerInvariant();
+        return true;
+    }
 }

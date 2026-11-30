@@ -230,9 +230,16 @@ def files():
 
 def pieces(path, text, js):
     if path.suffix == ".html":
+        # plain string search for the inline script blocks of our own page (no HTML-parsing regex)
         out = []
-        for m in re.finditer(r"<script>(.*?)</script>", text, re.S):
-            out += [(k, t, st + m.start(1)) for k, t, st in Lexer(m.group(1), True).run()]
+        pos = 0
+        while (open_at := text.find("<script>", pos)) >= 0:
+            body = open_at + len("<script>")
+            close_at = text.find("</script>", body)
+            if close_at < 0:
+                break
+            out += [(k, t, st + body) for k, t, st in Lexer(text[body:close_at], True).run()]
+            pos = close_at + len("</script>")
         return out
     return Lexer(text, js).run()
 

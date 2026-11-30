@@ -21,6 +21,8 @@ public sealed record VerificationResult(VerificationState State, string? ActualS
 
 public static class HashVerifier
 {
+    private const int MaxSidecarBytes = 1_000_000;
+
     /// <summary>
     /// Hashes the file once, on a low-priority background thread so a 10 GB hash
     /// never makes the PC feel slow. With no trusted expected hash the result is NotChecked
@@ -75,10 +77,16 @@ public static class HashVerifier
         {
             try
             {
-                using var resp = await client.GetAsync(candidate, ct).ConfigureAwait(false);
-                if (!resp.IsSuccessStatusCode) continue;
-                var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                if (text.Length > 1_000_000) continue;
+                using var resp = await client.GetAsync(candidate, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode || resp.Content.Headers.ContentLength > MaxSidecarBytes) continue;
+                // read at most 1 MB however much the server sends
+                await using var body = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                var buffer = new byte[MaxSidecarBytes + 1];
+                var read = 0;
+                int n;
+                while (read < buffer.Length && (n = await body.ReadAsync(buffer.AsMemory(read), ct).ConfigureAwait(false)) > 0) read += n;
+                if (read > MaxSidecarBytes) continue;
+                var text = System.Text.Encoding.UTF8.GetString(buffer, 0, read);
                 foreach (var line in text.Split('\n'))
                 {
                     var parts = line.Trim().Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);

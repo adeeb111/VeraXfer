@@ -49,6 +49,12 @@ jobs:
           TLS_ORG: veraxfer-ci
           TLS_C: CA
         ports: ['21:21', '30000-30009:30000-30009']
+      sftponly:
+        # SFTP-only account (internal-sftp, no shell, no exec): VeraXfer must still deliver and verify
+        image: atmoz/sftp:latest
+        env:
+          SFTP_USERS: 'vx:vxpass:1001:100:upload'
+        ports: ['2223:22']
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
@@ -56,7 +62,7 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Wait for servers
         run: |
-          for i in $(seq 1 60); do nc -z localhost 2222 && nc -z localhost 21 && break; sleep 2; done
+          for i in $(seq 1 60); do nc -z localhost 2222 && nc -z localhost 21 && nc -z localhost 2223 && break; sleep 2; done
           sleep 5
       - name: Engine, SFTP/SCP delivery and security tests
         env:
@@ -67,6 +73,8 @@ jobs:
           VX_SFTP_FOLDER: /config
           VX_FTPS_HOST: localhost
           VX_FTPS_PORT: '21'
+          VX_SFTPONLY_HOST: localhost
+          VX_SFTPONLY_PORT: '2223'
           VX_FTP_USER: vx
           VX_FTP_PASSWORD: vxpass
         run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --filter "FullyQualifiedName!~DeliveryTests.Ftp_" --logger "console;verbosity=normal"
