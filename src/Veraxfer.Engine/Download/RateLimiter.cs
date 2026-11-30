@@ -35,8 +35,12 @@ public sealed class RateLimiter
                 var now = DateTime.UtcNow;
                 _tokens = Math.Min(_bytesPerSecond, _tokens + (now - _last).TotalSeconds * _bytesPerSecond);
                 _last = now;
-                if (_tokens >= bytes) { _tokens -= bytes; return; }
-                delay = TimeSpan.FromSeconds(Math.Min(0.5, (bytes - _tokens) / _bytesPerSecond));
+                /* The bucket holds at most one second of tokens. A piece bigger than that
+                   (128 KB under a limit below about 1 Mbps) could never fit, so it may go once
+                   the bucket is full, borrowing the rest; the debt is repaid before the next piece. */
+                var need = Math.Min(bytes, _bytesPerSecond);
+                if (_tokens >= need) { _tokens -= bytes; return; }
+                delay = TimeSpan.FromSeconds(Math.Min(0.5, (need - _tokens) / _bytesPerSecond));
             }
             await Task.Delay(delay, ct).ConfigureAwait(false);
         }

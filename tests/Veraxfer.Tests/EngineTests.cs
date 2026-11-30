@@ -321,3 +321,19 @@ public class SecretBrokerTests
         Assert.Null(unattended.Obtain("dest:b", "Password"));
     }
 }
+
+public class RateLimiterTests
+{
+    [Fact]
+    public async Task Limit_below_one_piece_per_second_still_moves()
+    {
+        /* 0.5 Mbps = 62,500 bytes/s: smaller than one 128 KB piece. This used to wait forever. */
+        var limiter = new Veraxfer.Engine.Download.RateLimiter { LimitMbps = 0.5 };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await limiter.WaitAsync(128 * 1024, cts.Token);
+        await limiter.WaitAsync(128 * 1024, cts.Token);
+        /* Two pieces at 62,500 B/s: the second has to wait for the first's debt, so roughly 2-4 s. */
+        Assert.InRange(sw.Elapsed.TotalSeconds, 1.5, 9);
+    }
+}
