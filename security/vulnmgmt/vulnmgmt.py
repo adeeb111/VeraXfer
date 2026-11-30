@@ -168,6 +168,8 @@ def cmd_nuget(a: argparse.Namespace) -> int:
         e["runtime"] = e["runtime"] or row["project"] not in dev
     save_json(a.output, inv)
     print(f"inventory: {len(inv)} NuGet packages ({sum(1 for e in inv.values() if e['runtime'])} shipped) -> {a.output}")
+    for e in sorted(inv.values(), key=lambda e: (not e["runtime"], not e["direct"], e["name"].lower())):
+        print(f"  {'shipped' if e['runtime'] else 'dev    '} {'direct    ' if e['direct'] else 'transitive'} {e['name']} {e['version']}")
     return 0
 
 

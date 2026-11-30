@@ -1,0 +1,3 @@
+# Exact findings reviewed and accepted (commit:file:rule:line). Each is NOT a credential.
+# A fake password used as a canary by the credential-leak test, committed before it carried a gitleaks:allow note.
+2912b8b948a5dadd37f09f00071fb9bd57ec373b:tests/Veraxfer.Tests/SecurityTests.cs:generic-api-key:253
