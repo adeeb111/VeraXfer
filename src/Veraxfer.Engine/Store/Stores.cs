@@ -153,6 +153,21 @@ public sealed class Settings
     public bool PauseOnBattery { get; set; }
     /// <summary>Retry a download that stopped because the network went away, once it is back.</summary>
     public bool ResumeWhenOnline { get; set; } = true;
+    /// <summary>Scheduled hours (e.g. 01:00-07:00, may cross midnight); null = not set. Only transfers marked to wait use them.</summary>
+    public TimeSpan? ScheduleFrom { get; set; }
+    public TimeSpan? ScheduleTo { get; set; }
+
+    /// <summary>Whether a moment falls inside the scheduled hours (always true when none are set).</summary>
+    public bool InScheduledHours(DateTime now)
+    {
+        if (ScheduleFrom is not { } from || ScheduleTo is not { } to || from == to) return true;
+        var t = now.TimeOfDay;
+        return from < to ? t >= from && t < to : t >= from || t < to;
+    }
+
+    [JsonIgnore]
+    public string ScheduleText => ScheduleFrom is { } f && ScheduleTo is { } t ? $"{f:hh\\:mm}–{t:hh\\:mm}" : "";
+
     public List<Recipe> Recipes { get; set; } = new();
     /// <summary>Recipe for downloads sent from the browser; null = none.</summary>
     public string? BrowserRecipe { get; set; }

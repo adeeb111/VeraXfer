@@ -233,10 +233,11 @@ internal sealed class AddDownloadDialog : FormDialog
     private readonly TextBox _url, _folder, _sha;
     private readonly CheckedListBox _deliver;
     private readonly ComboBox _recipe;
+    private readonly CheckBox _scheduled;
 
     public DownloadRequest? Request { get; private set; }
 
-    public AddDownloadDialog(JobManager manager, string? url = null) : base("Add download", 600, 430)
+    public AddDownloadDialog(JobManager manager, string? url = null) : base("Add download", 600, 470)
     {
         Ok.Text = "Download";
         _url = Field("URL", new TextBox { Width = 400, Text = url ?? "" });
@@ -249,6 +250,11 @@ internal sealed class AddDownloadDialog : FormDialog
         foreach (var d in manager.Settings.Destinations) _deliver.Items.Add(d.Name);
         if (manager.Settings.Destinations.Count == 0) _deliver.Items.Add("(add servers under Destinations)", false);
         _deliver.Enabled = manager.Settings.Destinations.Count > 0;
+        _scheduled = Field("", new CheckBox
+        {
+            AutoSize = true, Enabled = manager.Settings.ScheduleFrom != null,
+            Text = manager.Settings.ScheduleFrom != null ? $"Download in scheduled hours only ({manager.Settings.ScheduleText})" : "Download in scheduled hours only (set them in Settings)",
+        });
         _recipe = Field("Recipe", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 400 });
         _recipe.Items.Add("None");
         foreach (var r in manager.Settings.Recipes) _recipe.Items.Add(r);
@@ -289,6 +295,7 @@ internal sealed class AddDownloadDialog : FormDialog
             OutputFolder = _folder.Text.Trim(),
             ExpectedSha256 = sha.Length > 0 ? sha : null,
             DeliverTo = _deliver.Enabled ? _deliver.CheckedItems.Cast<string>().ToList() : null,
+            WaitForSchedule = _scheduled.Checked,
         };
         if (_recipe.SelectedItem is Recipe recipe)
         {
@@ -304,7 +311,8 @@ internal sealed class SettingsDialog : FormDialog
     private readonly JobManager _manager;
     private readonly TextBox _folder;
     private readonly NumericUpDown _jobs;
-    private readonly CheckBox _clipboard, _hashes, _wired, _battery, _online;
+    private readonly CheckBox _clipboard, _hashes, _wired, _battery, _online, _scheduleOn;
+    private readonly DateTimePicker _from, _to;
     private readonly Label _browser;
 
     private readonly ComboBox _units, _proxy, _browserRecipe;
@@ -313,7 +321,7 @@ internal sealed class SettingsDialog : FormDialog
     private readonly DpapiSecretStore _store;
     private readonly Label _masterState = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) };
 
-    public SettingsDialog(JobManager manager, DpapiSecretStore store) : base("Settings", 580, 640)
+    public SettingsDialog(JobManager manager, DpapiSecretStore store) : base("Settings", 580, 680)
     {
         _manager = manager;
         _store = store;
@@ -326,6 +334,13 @@ internal sealed class SettingsDialog : FormDialog
         _battery = Field("", new CheckBox { Text = "On battery: pause transfers, continue on power", Checked = s.PauseOnBattery, AutoSize = true });
         _online = Field("", new CheckBox { Text = "The network comes back: continue stopped downloads", Checked = s.ResumeWhenOnline, AutoSize = true });
         new ToolTip().SetToolTip(_online, $"Up to {JobManager.MaxAutoRetries} times in a row, only for downloads that stopped because the network went away.");
+        var scheduleRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Surface, Margin = new Padding(0, 3, 0, 3) };
+        _scheduleOn = new CheckBox { Text = "From", AutoSize = true, Checked = s.ScheduleFrom != null, Margin = new Padding(0, 6, 4, 0) };
+        _from = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true, Width = 70, Value = DateTime.Today + (s.ScheduleFrom ?? TimeSpan.FromHours(1)) };
+        _to = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true, Width = 70, Value = DateTime.Today + (s.ScheduleTo ?? TimeSpan.FromHours(7)) };
+        scheduleRow.Controls.AddRange(new Control[] { _scheduleOn, _from, new Label { Text = "to", AutoSize = true, Margin = new Padding(6, 6, 6, 0) }, _to });
+        Field("Scheduled hours", scheduleRow);
+        new ToolTip().SetToolTip(_scheduleOn, "Downloads you mark \"scheduled hours only\" wait for these hours, pause when they end and continue the next time.");
         _units = Field("Show speeds in", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 });
         _units.Items.AddRange(new object[] { "MB/s - megabytes, how file sizes are measured", "Mbps - megabits, how internet plans are sold" });
         _units.SelectedIndex = s.SpeedInBits ? 1 : 0;
@@ -480,12 +495,19 @@ internal sealed class SettingsDialog : FormDialog
     {
         message = "";
         if (!Directory.Exists(_folder.Text)) { message = "That folder does not exist."; return false; }
+        if (_scheduleOn.Checked && _from.Value.Hour == _to.Value.Hour && _from.Value.Minute == _to.Value.Minute)
+        {
+            message = "The scheduled hours need different start and end times.";
+            return false;
+        }
         var s = _manager.Settings;
         s.DefaultFolder = _folder.Text;
         s.MaxConcurrentJobs = (int)_jobs.Value;
         s.WatchClipboard = _clipboard.Checked;
         s.AutoFindHashes = _hashes.Checked;
         s.PreferWired = _wired.Checked;
+        s.ScheduleFrom = _scheduleOn.Checked ? new TimeSpan(_from.Value.Hour, _from.Value.Minute, 0) : null;
+        s.ScheduleTo = _scheduleOn.Checked ? new TimeSpan(_to.Value.Hour, _to.Value.Minute, 0) : null;
         s.PauseOnBattery = _battery.Checked;
         s.ResumeWhenOnline = _online.Checked;
         s.SpeedInBits = _units.SelectedIndex == 1;

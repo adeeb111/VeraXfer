@@ -145,6 +145,8 @@ internal sealed class TransferRow : CardPanel
             JobState.Running when _job.Kind == JobKind.Upload => "Checking the file before sending",
             JobState.Running when d?.State == DownloadState.Downloading => $"{Format(done)} so far (size unknown)",
             JobState.Running => "Connecting",
+            JobState.Queued when _job.Request?.WaitForSchedule == true && !_manager.Settings.InScheduledHours(DateTime.Now)
+                => $"Waits for scheduled hours ({_manager.Settings.ScheduleText})",
             JobState.Queued => "Waiting in queue",
             JobState.Delivering when total > 0 => $"Sending: {Format(done)} of {Format(total)}",
             JobState.Delivering => $"Delivering to {_job.Deliveries.Count} destination{(_job.Deliveries.Count == 1 ? "" : "s")}",
