@@ -271,4 +271,14 @@ internal static class Shell
         psi.ArgumentList.Add(full);
         System.Diagnostics.Process.Start(psi)?.Dispose();
     }
+
+    /// <summary>Opens an https page (a known-issue report) in the default browser.</summary>
+    public static void OpenUrl(Uri url)
+    {
+        if (url.Scheme != Uri.UriSchemeHttps) return;
+        var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        var psi = new System.Diagnostics.ProcessStartInfo(explorer) { UseShellExecute = false };
+        psi.ArgumentList.Add(url.AbsoluteUri);
+        System.Diagnostics.Process.Start(psi)?.Dispose();
+    }
 }
