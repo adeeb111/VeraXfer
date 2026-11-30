@@ -1,7 +1,13 @@
 # Security test report
 
-All tests carry `Category=Security` and run in CI on Linux (with real SSH, FTP and FTPS servers) and Windows.
-The release workflow runs them as a gate. Results below: CI run 46355097655 (73/73 passing on Linux).
+The security test classes carry `Category=Security`. Everything runs in CI on Linux (with real SSH, SFTP-only, FTP
+and FTPS servers) and Windows; the tests that need those servers only run on Linux and do nothing on Windows. The
+release workflow runs them as a gate, and each CI run's log shows the exact count passed.
+
+Since the first report: the FTPS TLS 1.2 floor is set before connecting (not checked after login); one-connection
+downloads cannot be made to write past their declared size or hang on a silent server; a reset connection is
+retried; checkpoints must tile the file; a refused remembered password is removed; the browser pipe checks the
+program on the other end; and the optional master password is tested for wrong passwords and tampering.
 
 | Area | Test | What it proves |
 |---|---|---|

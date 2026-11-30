@@ -8,6 +8,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>VeraXfer</AssemblyName>
     <RootNamespace>Veraxfer.App</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- lets the Linux security jobs restore and inventory this Windows app (no effect on Windows builds) -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>

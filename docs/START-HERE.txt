@@ -1,4 +1,4 @@
-VeraXfer 0.1.0 (test build)
+VeraXfer @VERSION@
 
 1. Run VeraXfer.exe. No install or admin rights needed. Windows may warn that the
    publisher is unknown (the build is not signed yet): More info > Run anyway.

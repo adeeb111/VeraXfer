@@ -1,7 +1,8 @@
 # Dependency audit
 
-Snapshot of 2026-11-30 (CI run 46355097655). The scheduled scan keeps this current; each release carries its own
-SBOM (`sbom-<tag>.cdx.json`) and NuGet inventory (`nuget-inventory.json`).
+Snapshot of 2026-11-30 (CI run 46355097655). This file is not updated automatically: the live results are the
+scheduled scan's [status](https://github.com/adeeb111/VeraXfer/blob/security-status/SECURITY-STATUS.md), and each
+release carries its own SBOM (`sbom-<tag>.cdx.json`) and NuGet inventory (`nuget-inventory.json`).
 
 ## Shipped in VeraXfer.exe / vxcli.exe
 
@@ -16,12 +17,13 @@ SBOM (`sbom-<tag>.cdx.json`) and NuGet inventory (`nuget-inventory.json`).
 | Microsoft.Extensions.DependencyInjection.Abstractions | 8.0.2 | transitive | as above | none |
 | Microsoft.NETCore.Platforms | 1.1.0 | transitive | netstandard platform metadata | none |
 | .NET runtime (Microsoft.NETCore.App, win-x64) | 8.0.34 | bundled (self-contained) | runtime | none |
-| Windows Desktop runtime (WinForms) | 8.0.x | bundled (self-contained) | UI | none |
+| Windows Desktop runtime (WinForms) | 8.0.34 (same release as the .NET runtime) | bundled (self-contained) | UI | none |
 
 ## Development only (never shipped)
 
 xunit 2.9.2 (+ abstractions, analyzers, assert, core, extensibility), xunit.runner.visualstudio 2.8.2,
-Microsoft.NET.Test.Sdk / TestPlatform / CodeCoverage 17.11.1, Newtonsoft.Json 13.0.1, System.Reflection.Metadata 1.6.0.
+Microsoft.NET.Test.Sdk / TestPlatform / CodeCoverage 17.11.1, Newtonsoft.Json 13.0.1 and System.Reflection.Metadata 1.6.0 (both transitive, brought in by Microsoft.NET.Test.Sdk;
+never shipped).
 CI-only Python: bandit 1.9.4. Scanners: see VULNERABILITY-MANAGEMENT.md.
 
 ## How it is checked

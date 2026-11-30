@@ -113,7 +113,7 @@ jobs:
         run: python3 tools/ci_checks.py
       - name: bandit (Python, medium severity and up)
         run: |
-          pip install --quiet -r security/requirements-ci.txt
+          pip install --quiet --require-hashes -r security/requirements-ci.txt
           bandit -q -ll -r tests/tools security/vulnmgmt tools
       - name: vulnerability-management tool tests
         run: python3 -m unittest discover -s tests/security -v
@@ -174,15 +174,21 @@ jobs:
           Copy-Item out/app/VeraXfer.exe pkg/VeraXfer/
           Copy-Item out/cli/vxcli.exe pkg/VeraXfer/
           Copy-Item -Recurse browser-extension pkg/VeraXfer/browser-extension
-          Copy-Item docs/START-HERE.txt pkg/VeraXfer/
+          $version = (dotnet msbuild src/Veraxfer.App/Veraxfer.App.csproj -getProperty:Version).Trim()
+          (Get-Content docs/START-HERE.txt -Raw).Replace("@VERSION@", $version) | Set-Content pkg/VeraXfer/START-HERE.txt
           Copy-Item src/Veraxfer.App/assets/fonts/OFL-Barlow.txt pkg/VeraXfer/
+          Copy-Item LICENSE pkg/VeraXfer/LICENSE.txt
           dotnet tool install --global CycloneDX --version 6.3.2
           dotnet-CycloneDX src/Veraxfer.App/Veraxfer.App.csproj -o pkg/VeraXfer -fn sbom.json -F Json
-          Get-ChildItem pkg/VeraXfer -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } | Set-Content pkg/VeraXfer/SHA256SUMS.txt
-          Compress-Archive -Path pkg/VeraXfer -DestinationPath VeraXfer-0.1.0-win-x64.zip
+          # Every file, the browser extension included, with its path inside the package.
+          $root = (Resolve-Path pkg/VeraXfer).Path
+          Get-ChildItem pkg/VeraXfer -File -Recurse | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.FullName.Substring($root.Length + 1).Replace('\', '/') } |
+            Set-Content pkg/VeraXfer/SHA256SUMS.txt
+          Compress-Archive -Path pkg/VeraXfer -DestinationPath "VeraXfer-$version-win-x64.zip"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: VeraXfer-0.1.0-win-x64
-          path: VeraXfer-0.1.0-win-x64.zip
+          name: VeraXfer-win-x64
+          path: VeraXfer-*-win-x64.zip
           retention-days: 30
