@@ -316,7 +316,11 @@ public class SftpTarget : IDeliveryTarget
         var method = _hasSha256sum ? RemoteHashMethod.SshExecSha256 : RemoteHashMethod.ReadBackCompare;
         /* Resume: false, nothing resumes an upload. AtomicReplace is what this server offers
            (posix-rename), confirmed on first publish. */
-        return new DestinationCapabilities(Resume: false, method, AtomicReplace: _posixRename, free, Session.Fingerprint);
+        var info = Session.Sftp.ConnectionInfo;
+        var security = $"{info.CurrentKeyExchangeAlgorithm} · {info.CurrentHostKeyAlgorithm} · {info.CurrentServerEncryption}"
+                       + (info.CurrentServerEncryption?.Contains("gcm", StringComparison.Ordinal) == true || info.CurrentServerEncryption?.StartsWith("chacha", StringComparison.Ordinal) == true
+                           ? "" : $" · {info.CurrentServerHmacAlgorithm}");
+        return new DestinationCapabilities(Resume: false, method, AtomicReplace: _posixRename, free, Session.Fingerprint, security);
     }, ct);
 
     public Task<bool> ExistsAsync(string remotePath, CancellationToken ct) => Io(() => Session.Sftp.Exists(remotePath), ct);
