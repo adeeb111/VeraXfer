@@ -56,7 +56,7 @@ internal sealed class DestinationDialog : FormDialog
     private readonly TextBox _name, _host, _user, _password, _key, _folder, _jumpHost, _jumpUser, _jumpPassword;
     private readonly ComboBox _protocol, _auth, _check, _link;
     private readonly NumericUpDown _port, _jumpPort;
-    private readonly CheckBox _backup, _remember, _remoteHash;
+    private readonly CheckBox _backup, _remember, _remoteHash, _legacySsh;
 
     public DestinationProfile Profile { get; private set; } = new();
 
@@ -115,6 +115,10 @@ internal sealed class DestinationDialog : FormDialog
         {
             Text = "Check the file on the server with sha256sum (off: read it back instead)", Checked = p.AllowRemoteHashCommand, AutoSize = true,
         });
+        _legacySsh = Field("", new CheckBox
+        {
+            Text = "Allow older SSH algorithms (only for old equipment that offers nothing else)", Checked = p.AllowLegacySsh, AutoSize = true,
+        });
         _key.Enabled = p.Auth == AuthMethod.PrivateKey;
         _password.Enabled = _remember.Enabled = p.Auth != AuthMethod.Agent;
     }
@@ -160,6 +164,15 @@ internal sealed class DestinationDialog : FormDialog
         p.LinkId = _manager.Links.Discover().FirstOrDefault(l => l.Name == (string)_link.SelectedItem!)?.Id;
         p.KeepBackup = _backup.Checked;
         p.AllowRemoteHashCommand = _remoteHash.Checked;
+        if (_legacySsh.Checked && !p.AllowLegacySsh && proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp)
+        {
+            var ok = MessageBox.Show(this,
+                "Older SSH algorithms (SHA-1 key exchange, CBC ciphers, SHA-1 signatures) are weaker and can be attacked.\n\n" +
+                "Allow them for this server only, because it offers nothing newer?",
+                "Weaker SSH for this server", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            if (!ok) { message = "Older SSH algorithms were not allowed."; return false; }
+        }
+        p.AllowLegacySsh = _legacySsh.Checked && proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp;
         p.RememberSecret = auth != AuthMethod.Agent && _remember.Checked;
         if (_manager.Secrets is SecretBroker broker)
         {

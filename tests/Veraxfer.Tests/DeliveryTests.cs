@@ -170,3 +170,23 @@ public class PlainFtpGuardTests
         Assert.Contains("unencrypted", ex.Message);
     }
 }
+
+public class SshAlgorithmTests
+{
+    [Fact]
+    public void Weak_algorithms_are_never_offered()
+    {
+        var info = new Renci.SshNet.ConnectionInfo("example.invalid", "u", new Renci.SshNet.PasswordAuthenticationMethod("u", "p"));
+        SshAlgorithms.StrongOnly(info);
+        foreach (var weak in new[] { "diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1" })
+            Assert.DoesNotContain(weak, info.KeyExchangeAlgorithms.Keys);
+        foreach (var weak in new[] { "aes128-cbc", "aes192-cbc", "aes256-cbc", "3des-cbc" })
+            Assert.DoesNotContain(weak, info.Encryptions.Keys);
+        Assert.DoesNotContain("hmac-sha1", info.HmacAlgorithms.Keys);
+        Assert.DoesNotContain("hmac-sha1-etm@openssh.com", info.HmacAlgorithms.Keys);
+        Assert.DoesNotContain("ssh-rsa", info.HostKeyAlgorithms.Keys);
+        Assert.Contains("curve25519-sha256", info.KeyExchangeAlgorithms.Keys);
+        Assert.Contains("aes256-gcm@openssh.com", info.Encryptions.Keys);
+        Assert.Contains("ssh-ed25519", info.HostKeyAlgorithms.Keys);
+    }
+}

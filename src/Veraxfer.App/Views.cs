@@ -236,7 +236,7 @@ internal sealed class DestinationsView : Panel
         {
             var item = new ListViewItem(new[]
             {
-                p.Name, p.Protocol.ToString().ToUpperInvariant() + (p.Protocol == DeliveryProtocol.Ftp ? " (unencrypted)" : ""),
+                p.Name, p.Protocol.ToString().ToUpperInvariant() + (p.Protocol == DeliveryProtocol.Ftp ? " (unencrypted)" : p.AllowLegacySsh ? " (older algorithms)" : ""),
                 $"{p.Username}@{p.Host}:{p.Port}", p.RemoteFolder,
                 p.Auth switch
                 {
