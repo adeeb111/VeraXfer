@@ -386,7 +386,7 @@ internal sealed class TransferMap : Control
             Text(g, status, Theme.Small, run.Step == DeliveryStep.Failed ? Theme.Failure : Theme.Muted, r.X + 14, y + 1, r.Width - 28, right: true);
             for (var step = 0; step < 5; step++)
             {
-                var s = _steps.TryGetValue((row, step), out var st) ? st : (StateOf(run, step), StateOf(run, step), 1.0);
+                (StepState From, StepState To, double T) s = _steps.TryGetValue((row, step), out var st) ? st : (StateOf(run, step), StateOf(run, step), 1.0);
                 var tip = StepNames[step] + (s.To == StepState.Skipped ? " (not needed)" : "")
                           + (s.To is StepState.Now or StepState.Failed && run.Message.Length > 0 ? ": " + run.Message : "");
                 StepIcon(g, r.X + 14 + step * 28, y + 22, StepGlyphs[step], s.To, s.T, s.From, tip);

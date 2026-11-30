@@ -137,6 +137,7 @@ internal sealed class InspectorForm : Form
         {
             JobState.Running when d?.State == DownloadState.Probing => "Asking the server about the file",
             JobState.Running when d?.State == DownloadState.Verifying => "Checking the SHA-256 fingerprint",
+            JobState.Running when _job.Kind == JobKind.Upload => "Checking your file",
             JobState.Running => "Downloading",
             JobState.Paused when d?.CanResume == false => "Paused · Resume starts over",
             JobState.Paused => "Paused · safe to close, resumes from the checkpoint",
@@ -145,7 +146,6 @@ internal sealed class InspectorForm : Form
             JobState.VerificationFailed => "Verification failed",
             JobState.PartlyDelivered => "Partly delivered",
             JobState.Delivering => "Delivering",
-            JobState.Running when _job.Kind == JobKind.Upload => "Checking your file",
             _ => _job.State.ToString(),
         });
         _map.Sync();
