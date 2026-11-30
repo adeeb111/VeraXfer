@@ -33,3 +33,20 @@ jobs:
       - uses: github/codeql-action/analyze@v3
         with:
           category: /language:${{ matrix.language }}
+          output: sarif-results
+      - name: Fail on any finding (a gate, like bandit in topogram)
+        shell: pwsh
+        run: |
+          $n = 0
+          foreach ($f in Get-ChildItem sarif-results -Filter *.sarif) {
+            $sarif = Get-Content $f.FullName -Raw | ConvertFrom-Json
+            foreach ($run in $sarif.runs) {
+              foreach ($r in $run.results) {
+                $n++
+                $loc = $r.locations[0].physicalLocation
+                Write-Host ("FINDING {0} {1}:{2} {3}" -f $r.ruleId, $loc.artifactLocation.uri, $loc.region.startLine, $r.message.text)
+              }
+            }
+          }
+          Write-Host "CodeQL findings: $n"
+          if ($n -gt 0) { exit 1 }
