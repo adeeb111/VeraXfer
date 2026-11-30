@@ -101,9 +101,16 @@ internal sealed class NetworkView : Panel
         stack.Controls.Add(_compareResult);
 
         Controls.Add(stack);
+        Resize += (_, _) =>
+        {
+            foreach (Control c in _links.Controls) if (c is Panel) c.Width = RowWidth;
+            foreach (Control c in stack.Controls) if (c is Label l && l.Font == Theme.Small) l.MaximumSize = new Size(RowWidth, 0);
+        };
         _manager.Links.LinksChanged += (_, _) => { if (IsHandleCreated) BeginInvoke(new Action(RebuildLinks)); };
         RebuildLinks();
     }
+
+    private int RowWidth => Math.Clamp(ClientSize.Width - 30, 480, 900);
 
     private void RebuildLinks()
     {
@@ -114,7 +121,7 @@ internal sealed class NetworkView : Panel
         if (links.Count == 0) _links.Controls.Add(Ui.Note("No network links with a gateway were found."));
         foreach (var link in links)
         {
-            var row = new Panel { Width = 760, Height = 44, BackColor = Theme.Surface, Margin = new Padding(0, 0, 0, 6) };
+            var row = new Panel { Width = RowWidth, Height = 44, BackColor = Theme.Surface, Margin = new Padding(0, 0, 0, 6) };
             var name = new Label { Text = link.Name, Font = Theme.Title, Location = new Point(12, 4), AutoSize = true };
             var info = new Label
             {
@@ -125,12 +132,12 @@ internal sealed class NetworkView : Panel
             row.Controls.Add(info);
             if (link.LooksMetered)
             {
-                var allow = new CheckBox { Text = "Allow", Checked = _manager.Links.IsAllowed(link), Location = new Point(420, 12), AutoSize = true };
+                var allow = new CheckBox { Text = "Allow", Checked = _manager.Links.IsAllowed(link), Location = new Point(RowWidth - 360, 12), AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Right };
                 var id = link.Id;
                 allow.CheckedChanged += (_, _) => { _manager.Links.AllowMetered(id, allow.Checked); _manager.SaveSettings(); };
                 row.Controls.Add(allow);
             }
-            var lane = new SparklineControl { Location = new Point(480, 8), Size = new Size(272, 28) };
+            var lane = new SparklineControl { Location = new Point(RowWidth - 282, 8), Size = new Size(272, 28), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             _lanes[link.Id] = lane;
             row.Controls.Add(lane);
             _links.Controls.Add(row);
