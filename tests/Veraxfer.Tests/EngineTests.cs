@@ -4,6 +4,7 @@ using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Doctor;
 using Veraxfer.Engine.Download;
 using Veraxfer.Engine.Jobs;
+using Veraxfer.Engine.Links;
 using Veraxfer.Engine.Store;
 using Veraxfer.Engine.Verify;
 using Xunit;
