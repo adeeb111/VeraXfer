@@ -238,7 +238,8 @@ public static class RemotePath
     /// </summary>
     public static string ShellQuote(string value)
     {
-        if (value.IndexOf('\0') >= 0 || value.Contains('\n') || value.Contains('\r'))
+        // any control character (NUL, CR/LF, ESC, TAB ...) is refused, not quoted: no terminal escapes, no line tricks
+        if (value.Any(char.IsControl))
             throw new ArgumentException("Path contains characters that are not allowed.");
         return "'" + value.Replace("'", "'\\''") + "'";
     }

@@ -1,0 +1,27 @@
+# Security policy
+
+## Reporting a vulnerability
+
+Please report security problems **privately** through GitHub's
+[private vulnerability reporting](https://github.com/adeeb111/VeraXfer/security/advisories/new)
+(Security tab → Report a vulnerability). Do not open a public issue for a security problem.
+
+You will get an answer within 7 days. A confirmed problem is fixed in a release before it is described
+publicly, and the reporter is credited unless they ask not to be.
+
+## Supported versions
+
+Only the latest release receives security fixes. Every published release keeps its SBOM, and those SBOMs are
+rescanned every six hours against new advisories ([status](https://github.com/adeeb111/VeraXfer/blob/security-status/SECURITY-STATUS.md)).
+
+## What VeraXfer does and does not do
+
+- No telemetry, no background security monitoring, no listening network ports (the browser hand-off uses a local
+  named pipe for the current Windows user; the jump-host tunnel binds 127.0.0.1 only, for the life of the transfer).
+- Passwords are asked for when needed and kept in memory; they are stored (encrypted with Windows DPAPI for the
+  current user) only for servers the user marks *Remember*. SSH keys can stay in the SSH agent.
+- Unknown SSH host keys and untrusted TLS certificates are refused unless the user approves them; a changed key is
+  always refused. Plain FTP and older SSH algorithms need an explicit per-server confirmation.
+
+More: [docs/security/VULNERABILITY-MANAGEMENT.md](docs/security/VULNERABILITY-MANAGEMENT.md),
+[docs/security/SECURITY-TEST-REPORT.md](docs/security/SECURITY-TEST-REPORT.md).
