@@ -18,11 +18,12 @@ namespace Veraxfer.App;
 internal sealed class MainForm : Form
 {
     private readonly JobManager _manager;
-    private readonly Panel _nav = new() { Dock = DockStyle.Left, Width = 190, BackColor = Theme.Surface };
-    private readonly Panel _content = new() { Dock = DockStyle.Fill, BackColor = Theme.Background, Padding = new Padding(20, 4, 20, 20) };
-    private readonly Panel _header = new() { Dock = DockStyle.Top, Height = 60, BackColor = Theme.Background };
-    private readonly Label _title = new() { AutoSize = true, Font = new Font("Segoe UI Semibold", 14f), ForeColor = Theme.Text, Location = new Point(20, 16) };
+    private readonly Panel _nav = new() { Dock = DockStyle.Left, Width = 212, BackColor = Theme.Sidebar };
+    private readonly Panel _content = new() { Dock = DockStyle.Fill, BackColor = Theme.Background, Padding = new Padding(28, 4, 28, 24) };
+    private readonly Panel _header = new() { Dock = DockStyle.Top, Height = 76, BackColor = Theme.Background };
+    private readonly Label _title = new() { AutoSize = true, Font = Theme.PageTitle, ForeColor = Theme.Text, Location = new Point(28, 22) };
     private readonly Label _totals = new() { AutoSize = true, Font = Theme.Numbers, ForeColor = Theme.Muted };
+    private readonly SegmentedToggle _units = new("MB/s", "Mbps");
     private readonly FlowLayoutPanel _actions = new() { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
     private readonly Panel _transfersHost = new() { BackColor = Theme.Background };
     private readonly Panel _banner = new() { Dock = DockStyle.Top, Height = 40, BackColor = Theme.NavSelected, Visible = false, Padding = new Padding(12, 6, 12, 6) };
@@ -37,7 +38,7 @@ internal sealed class MainForm : Form
         ForeColor = Theme.Muted, AutoSize = true, Margin = new Padding(4, 12, 0, 0),
     };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 100 };
-    private readonly Dictionary<string, Button> _navButtons = new();
+    private readonly Dictionary<string, NavItem> _navButtons = new();
     private readonly Dictionary<string, Control> _sections = new();
     private readonly NetworkView _network;
     private readonly ExplorerView _explorer;
@@ -80,8 +81,7 @@ internal sealed class MainForm : Form
         right.Controls.Add(_content);
         right.Controls.Add(_header);
         Controls.Add(right);
-        Controls.Add(new Panel { Dock = DockStyle.Left, Width = 1, BackColor = Theme.Border });
-        Controls.Add(_nav);
+                Controls.Add(_nav);
 
         _manager.JobAdded += (_, job) => { if (IsHandleCreated) BeginInvoke(new Action(() => AddRow(job))); };
         _transfers.Resize += (_, _) => { foreach (Control c in _transfers.Controls) if (c is TransferRow) c.Width = RowWidth; };
@@ -105,47 +105,50 @@ internal sealed class MainForm : Form
 
     private int RowWidth => Math.Max(300, _transfers.ClientSize.Width - 8);
 
+    private static readonly (string Name, string Glyph)[] NavSections =
+    {
+        ("Transfers", Glyph.Download), ("Explorer", Glyph.Folder), ("Network", Glyph.Globe),
+        ("Destinations", Glyph.Cloud), ("History", Glyph.History),
+    };
+
     private void BuildNav()
     {
+        _nav.Controls.Add(new LogoMark { Location = new Point(22, 22) });
         _nav.Controls.Add(new Label
         {
-            Text = "VeraXfer", Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Text, Location = new Point(20, 18), AutoSize = true,
+            Text = "VeraXfer", Font = Theme.Brand, ForeColor = Color.White, BackColor = Theme.Sidebar, Location = new Point(58, 22), AutoSize = true,
         });
-        var y = 70;
-        foreach (var name in new[] { "Transfers", "Explorer", "Network", "Destinations", "History" })
+        var y = 84;
+        foreach (var (name, glyph) in NavSections)
         {
-            var b = NavButton(name, y);
+            var b = NavButton(name, glyph, y);
             b.Click += (_, _) => ShowSection(name);
             _navButtons[name] = b;
-            y += 40;
+            y += 44;
         }
-        var settings = NavButton("Settings", 0);
+        var settings = NavButton("Settings", Glyph.Settings, 0);
         settings.Dock = DockStyle.Bottom;
         settings.Click += (_, _) =>
         {
             using var dlg = new SettingsDialog(_manager);
             dlg.ShowDialog(this);
+            ApplyUnits();
         };
+        _nav.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 12, BackColor = Theme.Sidebar });
     }
 
-    private Button NavButton(string name, int y)
+    private NavItem NavButton(string name, string glyph, int y)
     {
-        var b = new Button
-        {
-            Text = name, TextAlign = ContentAlignment.MiddleLeft, FlatStyle = FlatStyle.Flat, Font = Theme.Nav,
-            ForeColor = Theme.Text, BackColor = Theme.Surface, Location = new Point(10, y), Size = new Size(170, 36),
-            Padding = new Padding(10, 0, 0, 0),
-        };
-        b.FlatAppearance.BorderSize = 0;
+        var b = new NavItem { Text = name, Glyph = glyph, Location = new Point(0, y), Width = _nav.Width };
         _nav.Controls.Add(b);
         return b;
     }
 
     private void BuildHeader()
     {
-        var add = Ui.Button("Add download", primary: true, width: 130);
-        var upload = Ui.Button("Upload files", width: 110);
-        var manifest = Ui.Button("Import list", width: 100);
+        var add = Ui.Button("Add download", primary: true, width: 130, icon: Glyph.Download);
+        var upload = Ui.Button("Upload files", width: 110, icon: Glyph.Upload);
+        var manifest = Ui.Button("Import list", width: 100, icon: Glyph.Import);
         add.Click += (_, _) => AddDownload(null);
         upload.Click += (_, _) =>
         {
@@ -154,14 +157,32 @@ internal sealed class MainForm : Form
         };
         manifest.Click += (_, _) => ImportManifest();
         _actions.Controls.AddRange(new Control[] { add, upload, manifest });
-        _header.Controls.AddRange(new Control[] { _title, _totals, _actions });
+        _units.SelectedIndex = _manager.Settings.SpeedInBits ? 1 : 0;
+        Units.Bits = _manager.Settings.SpeedInBits;
+        _units.SelectionChanged += (_, _) =>
+        {
+            _manager.Settings.SpeedInBits = _units.SelectedIndex == 1;
+            _manager.SaveSettings();
+            ApplyUnits();
+        };
+        _header.Controls.AddRange(new Control[] { _title, _totals, _units, _actions });
         _header.Resize += (_, _) => LayoutHeader();
     }
 
     private void LayoutHeader()
     {
-        _actions.Location = new Point(_header.Width - _actions.PreferredSize.Width - 12, 14);
-        _totals.Location = new Point(_actions.Left - _totals.PreferredWidth - 16, 22);
+        _actions.Location = new Point(_header.Width - _actions.PreferredSize.Width - 20, 22);
+        _units.Location = new Point(_actions.Left - _units.Width - 16, 23);
+        _totals.Location = new Point(_units.Left - _totals.PreferredWidth - 14, 30);
+    }
+
+    /// <summary>Switch every speed on screen between MB/s and Mbps at once.</summary>
+    private void ApplyUnits()
+    {
+        Units.Bits = _manager.Settings.SpeedInBits;
+        if (_units.SelectedIndex != (Units.Bits ? 1 : 0)) _units.SelectedIndex = Units.Bits ? 1 : 0;
+        foreach (Control c in _transfers.Controls) if (c is TransferRow row) row.UpdateFromJob();
+        _network.Tick();
     }
 
     private void BuildSections()
@@ -192,10 +213,11 @@ internal sealed class MainForm : Form
     {
         _section = section;
         _title.Text = section;
-        foreach (var (name, b) in _navButtons) b.BackColor = name == section ? Theme.NavSelected : Theme.Surface;
+        foreach (var (name, b) in _navButtons) b.Selected = name == section;
         foreach (var (name, c) in _sections) c.Visible = name == section; // instant switch, no animation
         _actions.Visible = section == "Transfers";
         _totals.Visible = section == "Transfers";
+        _units.Visible = section is "Transfers" or "Network";
         if (section == "Destinations") _destinations.Reload();
         if (section == "History") _history.Reload();
         LayoutHeader();
@@ -278,16 +300,30 @@ internal sealed class MainForm : Form
 
     private void AddRow(TransferJob job)
     {
-        var row = new TransferRow(_manager, job) { Width = RowWidth, Margin = new Padding(0, 0, 0, 8) };
+        var row = new TransferRow(_manager, job) { Width = RowWidth, Margin = new Padding(0, 0, 0, 6) };
         row.DoctorRequested += (_, _) =>
         {
             if (job.Downloader == null) return;
             using var dlg = new DoctorDialog(job);
             dlg.ShowDialog(this);
         };
+        row.InspectRequested += (_, _) => OpenInspector(job);
         _transfers.Controls.Add(row);
         _transfers.Controls.SetChildIndex(row, 0); // newest first
         UpdateEmpty();
+    }
+
+    private readonly Dictionary<Guid, InspectorForm> _inspectors = new();
+
+    /// <summary>One live "What's happening" window per transfer; asking again brings it forward.</summary>
+    private void OpenInspector(TransferJob job)
+    {
+        if (job.Downloader == null) return;
+        if (_inspectors.TryGetValue(job.Id, out var open) && !open.IsDisposed) { open.Activate(); return; }
+        var f = new InspectorForm(job);
+        f.FormClosed += (_, _) => _inspectors.Remove(job.Id);
+        _inspectors[job.Id] = f;
+        f.Show(this);
     }
 
     private void UpdateEmpty() => _empty.Visible = !_transfers.Controls.OfType<TransferRow>().Any();
@@ -418,7 +454,7 @@ internal sealed class MainForm : Form
         if (_tick % 5 == 0)
         {
             var total = jobs.Where(j => j.Downloader?.State == DownloadState.Downloading).Sum(j => j.Downloader!.Speed.Current);
-            _totals.Text = anyActive ? $"Down {total / 1_048_576,6:0.0} MB/s" : "";
+            _totals.Text = anyActive ? $"{Units.Speed(total).Trim()}  ({(Units.Bits ? Units.MBps(total) : Units.Mbps(total))})" : "";
             LayoutHeader();
             UpdateTaskbar();
         }

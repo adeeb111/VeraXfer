@@ -49,6 +49,26 @@ foreach ($s in 'Explorer', 'Network', 'Destinations', 'History', 'Transfers') {
   Shot $s.ToLower()
 }
 
+# Units: every speed switches to megabits and back.
+Click 'Show speeds in Mbps'
+Alive $p
+Shot "transfers-mbps"
+Click 'Show speeds in MB/s'
+
+# The live "What's happening" window for the running download.
+Click "What's happening"
+Start-Sleep -Seconds 3
+Alive $p
+Shot "inspector"
+$ic = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
+foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $ic)) {
+  if ($w.Current.Name -like "What's happening*") {
+    Write-Host "STEP: inspector window found"
+    $w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+  }
+}
+Start-Sleep -Seconds 1
+
 # Wait for the download to finish and check it in History.
 $deadline = (Get-Date).AddSeconds(90)
 while ((Get-Date) -lt $deadline -and -not (Test-Path "$env:USERPROFILE\Downloads\big.bin")) { Start-Sleep -Seconds 2 }

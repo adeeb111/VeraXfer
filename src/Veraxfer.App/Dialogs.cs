@@ -1,3 +1,4 @@
+using Veraxfer.App.Controls;
 using System.Drawing;
 using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Download;
@@ -8,7 +9,7 @@ namespace Veraxfer.App;
 /// <summary>Small form helper: label + control rows, OK/Cancel at the bottom, inline errors.</summary>
 internal abstract class FormDialog : Form
 {
-    protected readonly TableLayoutPanel Grid = new() { Dock = DockStyle.Fill, ColumnCount = 2, AutoScroll = true, Padding = new Padding(16) };
+    protected readonly TableLayoutPanel Grid = new() { Dock = DockStyle.Fill, ColumnCount = 2, AutoScroll = true, Padding = new Padding(22, 18, 22, 10), BackColor = Theme.Surface };
     protected readonly Label Error = new() { AutoSize = true, ForeColor = Theme.Failure, Font = Theme.Small };
     protected readonly Button Ok = Ui.Button("Save", primary: true, width: 100);
 
@@ -27,7 +28,7 @@ internal abstract class FormDialog : Form
         var cancel = Ui.Button("Cancel", width: 90);
         cancel.DialogResult = DialogResult.Cancel;
         Ok.Click += (_, _) => { Error.Text = ""; if (Validate(out var message)) DialogResult = DialogResult.OK; else Error.Text = message; };
-        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(12, 8, 12, 8) };
+        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 56, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(16, 10, 16, 10), BackColor = Theme.Background };
         bottom.Controls.AddRange(new Control[] { cancel, Ok, Error });
         AcceptButton = Ok;
         CancelButton = cancel;
@@ -182,7 +183,9 @@ internal sealed class SettingsDialog : FormDialog
     private readonly CheckBox _clipboard, _hashes;
     private readonly Label _browser;
 
-    public SettingsDialog(JobManager manager) : base("Settings", 560, 360)
+    private readonly ComboBox _units;
+
+    public SettingsDialog(JobManager manager) : base("Settings", 580, 470)
     {
         _manager = manager;
         var s = manager.Settings;
@@ -190,9 +193,17 @@ internal sealed class SettingsDialog : FormDialog
         _jobs = Field("Transfers at once", new NumericUpDown { Minimum = 1, Maximum = 10, Value = s.MaxConcurrentJobs, Width = 80 });
         _clipboard = Field("", new CheckBox { Text = "Offer to download links I copy", Checked = s.WatchClipboard, AutoSize = true });
         _hashes = Field("", new CheckBox { Text = "Look for a .sha256 file next to each download", Checked = s.AutoFindHashes, AutoSize = true });
+        _units = Field("Show speeds in", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 });
+        _units.Items.AddRange(new object[] { "MB/s - megabytes, how file sizes are measured", "Mbps - megabits, how internet plans are sold" });
+        _units.SelectedIndex = s.SpeedInBits ? 1 : 0;
         var connect = Field("Browser", Ui.Button("Connect browser", width: 150));
         _browser = Field("", new Label { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) });
         UpdateBrowserText();
+        Field("", new Label
+        {
+            AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0), Padding = new Padding(0, 10, 0, 0),
+            Text = "Barlow typeface, (c) The Barlow Project Authors, SIL Open Font License 1.1.",
+        });
         connect.Click += (_, _) =>
         {
             try
@@ -217,6 +228,7 @@ internal sealed class SettingsDialog : FormDialog
         s.MaxConcurrentJobs = (int)_jobs.Value;
         s.WatchClipboard = _clipboard.Checked;
         s.AutoFindHashes = _hashes.Checked;
+        s.SpeedInBits = _units.SelectedIndex == 1;
         _manager.SaveSettings();
         return true;
     }
@@ -256,7 +268,7 @@ internal sealed class DoctorDialog : Form
         stack.Controls.Add(Ui.Heading("Links"));
         lock (d.PerLinkSpeed)
             foreach (var (id, meter) in d.PerLinkSpeed)
-                stack.Controls.Add(Ui.Note($"{d.LinkNames.GetValueOrDefault(id, id)}: {meter.Current / 1_048_576:0.0} MB/s now" +
+                stack.Controls.Add(Ui.Note($"{d.LinkNames.GetValueOrDefault(id, id)}: {Units.Speed(meter.Current).Trim()} now" +
                                            (d.DroppedLinks.Contains(id) ? " · dropped (added nothing)" : "")));
         stack.Controls.Add(Ui.Note($"Connections used: {d.Segments.Count(s => s.active)} · disk busy {d.DiskShare:P0} of the time"));
         Controls.Add(stack);
@@ -330,6 +342,6 @@ internal sealed class SparklineControl : Control
         using var pen = new Pen(Theme.Accent, 1.5f);
         if (_count > 1) g.DrawLines(pen, pts);
         using var text = new SolidBrush(Theme.Text);
-        g.DrawString($"{_values[^1] / 1_048_576,5:0.0} MB/s", Theme.Numbers, text, Width - 92, Height / 2f - 8);
+        g.DrawString(Units.Speed(_values[^1]), Theme.Numbers, text, Width - 92, Height / 2f - 8);
     }
 }

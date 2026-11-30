@@ -9,15 +9,10 @@ namespace Veraxfer.App;
 
 internal static class Ui
 {
-    public static Button Button(string text, bool primary = false, int width = 110)
+    public static Button Button(string text, bool primary = false, int width = 110, string? icon = null)
     {
-        var b = new Button
-        {
-            Text = text, FlatStyle = FlatStyle.Flat, Height = 30, Width = width, Font = Theme.Body,
-            BackColor = primary ? Theme.Accent : Theme.Surface, ForeColor = primary ? Color.White : Theme.Text,
-            Margin = new Padding(0, 0, 8, 0),
-        };
-        b.FlatAppearance.BorderColor = primary ? Theme.Accent : Theme.Border;
+        var b = new PillButton { Text = text, Kind = primary ? PillKind.Primary : PillKind.Secondary, IconGlyph = icon, Margin = new Padding(0, 0, 8, 0) };
+        b.Width = Math.Max(width, b.PreferredWidthFor());
         return b;
     }
 
@@ -35,10 +30,20 @@ internal static class Ui
     {
         var lv = new ListView
         {
-            View = View.Details, FullRowSelect = true, HideSelection = false, BorderStyle = BorderStyle.FixedSingle,
-            Font = Theme.Body, BackColor = Theme.Surface, ForeColor = Theme.Text,
+            View = View.Details, FullRowSelect = true, HideSelection = false, BorderStyle = BorderStyle.None,
+            Font = Theme.Body, BackColor = Theme.Surface, ForeColor = Theme.Text, OwnerDraw = true,
         };
         foreach (var (title, width) in columns) lv.Columns.Add(title, width);
+        // Flat headers in the theme; rows keep the native drawing (selection, focus, accessibility).
+        lv.DrawColumnHeader += (_, e) =>
+        {
+            using (var bg = new SolidBrush(Theme.Surface)) e.Graphics.FillRectangle(bg, e.Bounds);
+            using (var line = new Pen(Theme.Border)) e.Graphics.DrawLine(line, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+            TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? "", Theme.BodyStrong, new Rectangle(e.Bounds.X + 8, e.Bounds.Y, e.Bounds.Width - 10, e.Bounds.Height),
+                Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        };
+        lv.DrawItem += (_, e) => e.DrawDefault = true;
+        lv.DrawSubItem += (_, e) => e.DrawDefault = true;
         return lv;
     }
 
@@ -92,7 +97,7 @@ internal sealed class NetworkView : Panel
             {
                 var results = await LinkComparer.CompareAsync(u, _manager.Links.AllowedLinks(), TimeSpan.FromSeconds(5), CancellationToken.None);
                 _compareResult.Text = results.Count == 0 ? "No allowed links found." : string.Join("\n", results.Select(r =>
-                    $"{r.Link.Name,-28} {r.BytesPerSecond / 1_048_576,7:0.0} MB/s   first byte {r.FirstByte.TotalMilliseconds,5:0} ms   {r.Error}"));
+                    $"{r.Link.Name,-28} {Units.Speed(r.BytesPerSecond),11}   first byte {r.FirstByte.TotalMilliseconds,5:0} ms   {r.Error}"));
             }
             finally { run.Enabled = true; }
         };
