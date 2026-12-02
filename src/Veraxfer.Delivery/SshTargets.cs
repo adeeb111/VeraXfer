@@ -368,7 +368,7 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
         catch (SftpPathNotFoundException) { return null; }
     }, ct);
 
-    public Task<string?> RemoteSha256Async(string remotePath, CancellationToken ct) => Io(() =>
+    public Task<string?> RemoteSha256Async(string remotePath, CancellationToken ct) => Io<string?>(() =>
     {
         if (_hasSha256sum)
         {

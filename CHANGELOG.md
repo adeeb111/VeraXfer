@@ -20,7 +20,14 @@
 - Verify on the device with its own command (Junos, IOS, sha256sum).
 - Changed blocks only: an updated file sends only the 4 MB blocks that differ, then checks the whole file.
 - After-delivery command (install, reload), only once the file is verified; asked each time unless you choose otherwise.
-- Lab server: devices fetch chosen files over TFTP or HTTP; one adapter, read-only, stops by itself.
+- Lab server: devices fetch chosen files over TFTP or HTTP; one adapter, read-only, stops by itself. Shows DHCP 66/67 for ZTP.
+
+**Devices**
+- Import lab devices from containerlab or CSV, as a group.
+- Check devices: which ones have your file (same SHA-256, different, missing), read-only.
+- Config backups on a schedule, kept only when changed; compare any two copies.
+- Run script: send a script and run it on each device, or run a program on this PC per device (gNMIc, Python);
+  preview, first device alone, time limits, output per device.
 
 **Explorer**
 - File manager: rename, new folder, delete (moved aside), permissions, bookmarks, hidden files, sorting, keys.
@@ -30,6 +37,8 @@
 **Also**
 - New logo. Privacy page; delete History rows; remove a download together with its unfinished file.
 - Clean up sync backups and unfinished uploads on a server.
+- Upload rows show their pieces; folder uploads show one cell per file. New link preview image.
+- After a restart, uploads keep "at once", "try first", their folder grouping and after-delivery approvals.
 
 ## [0.2.0] - 2026-11-30
 

@@ -415,8 +415,8 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
         {
             if (c.LocalName == "Contents" && Text(c, "Key") is { Length: > 0 } key && !key.EndsWith('/'))
             {
-                long.TryParse(Text(c, "Size"), out var size);
-                DateTime.TryParse(Text(c, "LastModified"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var modified);
+                _ = long.TryParse(Text(c, "Size"), out var size);
+                _ = DateTime.TryParse(Text(c, "LastModified"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var modified);
                 entries.Add(new RemoteEntry(key[(key.LastIndexOf('/') + 1)..], $"/{bucket}/{key}", false, size, modified));
             }
             else if (c.LocalName == "CommonPrefixes" && Text(c, "Prefix") is { Length: > 0 } p)

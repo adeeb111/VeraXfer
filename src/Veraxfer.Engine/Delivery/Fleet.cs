@@ -149,21 +149,36 @@ public static class AfterDelivery
     }
 
     /// <summary>Runs it and returns what to record: the output (cut to 4 KB) or why it didn't work.</summary>
-    public static async Task<string> RunAsync(IDeviceCheck? shell, string template, string path, CancellationToken ct)
+    public static async Task<string> RunAsync(object? target, string template, string path, CancellationToken ct)
     {
-        if (shell == null) return "Not run: this server type can't run commands.";
+        if (target is not (IRemoteCommand or IDeviceCheck)) return "Not run: this server type can't run commands.";
         string command;
         try { command = Fill(template, path); }
         catch (ArgumentException ex) { return "Not run: " + ex.Message; }
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(Timeout);
+        limit.CancelAfter(Timeout + TimeSpan.FromSeconds(15));
         try
         {
-            var output = await shell.RunCheckAsync(command, limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
+            if (target is IRemoteCommand full)
+            {
+                /* The SSH channel closes at the time limit; most servers then stop the command. */
+                var r = await full.RunCommandAsync(command, Timeout, limit.Token).ConfigureAwait(false);
+                if (r == null) return "Not run: this server allows no commands.";
+                var text = Short((r.Output + (r.Errors.Length > 0 ? "\n" + r.Errors : "")).Trim());
+                return r.ExitCode switch
+                {
+                    0 => text.Length == 0 ? "Done (no output)." : text,
+                    null => $"Stopped after {Timeout.TotalSeconds:0} seconds; the server may still finish it. {text}".TrimEnd(),
+                    var code => $"Failed (exit code {code}). {text}".TrimEnd(),
+                };
+            }
+            var output = await ((IDeviceCheck)target).RunCheckAsync(command, limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
             if (output == null) return "The command failed (it ended with an error).";
-            output = output.Trim();
-            return output.Length == 0 ? "Done (no output)." : output.Length > MaxOutput ? output[..MaxOutput] + "…" : output;
+            output = Short(output.Trim());
+            return output.Length == 0 ? "Done (no output)." : output;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return "Stopped waiting after 60 seconds; it may still be running on the server."; }
     }
+
+    private static string Short(string s) => s.Length > MaxOutput ? s[..MaxOutput] + "…" : s;
 }

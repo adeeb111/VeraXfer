@@ -134,7 +134,7 @@ internal sealed class DestinationDialog : FormDialog
         {
             var agent = _auth.SelectedIndex == (int)AuthMethod.Agent;
             _password.Enabled = _remember.Enabled = !agent;
-            _key.Enabled = _auth.SelectedIndex == (int)AuthMethod.PrivateKey;
+            if (_key != null) _key.Enabled = _auth.SelectedIndex == (int)AuthMethod.PrivateKey;
         };
         _key = Field("Private key file", new TextBox { Text = p.KeyPath ?? "", PlaceholderText = "Only for key sign-in" });
         _folder = Field("Remote folder", new TextBox { Text = p.RemoteFolder });

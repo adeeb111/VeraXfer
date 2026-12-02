@@ -443,7 +443,12 @@ public sealed class JobManager : IDisposable
         _ = Task.Run(async () =>
         {
             /* Wait for the job to let go of the file, at most a short while. */
-            if (job.Running is { } running) await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(15))).ConfigureAwait(false);
+            if (job.Running is { } running)
+            {
+                /* However it ended (or not yet, after 15 seconds), the leftovers are tried next. */
+                try { await running.WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false); }
+                catch (Exception) { }
+            }
             foreach (var path in leftovers)
             {
                 for (var attempt = 0; attempt < 5; attempt++)
@@ -535,6 +540,8 @@ public sealed class JobManager : IDisposable
             Delivered = j.Deliveries.Where(d => d.Succeeded).Select(d => d.Destination.Name).ToList(),
             RemoteName = j.Deliveries.Select(d => d.RemoteName).FirstOrDefault(n => n != null),
             RemoteFolder = j.Deliveries.Select(d => d.Destination.RemoteFolder).FirstOrDefault(),
+            RunAfter = j.Deliveries.Where(d => d.RunAfterCommand).Select(d => d.Destination.Name).ToList() is { Count: > 0 } ra ? ra : null,
+            MaxAtOnce = j.MaxAtOnce, TryFirst = j.TryFirst, Batch = j.Batch, BatchName = j.BatchName,
         };
         /* Downloaded but not yet delivered everywhere: comes back as delivering the finished file, never as a second download. */
         if (j.Kind == JobKind.Download && j.Downloader?.State == DownloadState.Completed && j.LocalPath is { } done && File.Exists(done))
@@ -610,7 +617,7 @@ public sealed class JobManager : IDisposable
                     || string.IsNullOrWhiteSpace(s.OutputFolder)) return null;
                 job = new TransferJob
                 {
-                    Kind = kind,
+                    Kind = kind, Batch = s.Batch, BatchName = s.BatchName,
                     Request = new DownloadRequest
                     {
                         Url = url, OutputFolder = s.OutputFolder, FileName = s.FileName, ExpectedSha256 = s.ExpectedSha256,
@@ -624,7 +631,7 @@ public sealed class JobManager : IDisposable
                 break;
             case JobKind.Upload:
                 if (s.LocalPath == null || !File.Exists(s.LocalPath)) return null;
-                job = new TransferJob { Kind = kind, LocalPath = s.LocalPath };
+                job = new TransferJob { Kind = kind, LocalPath = s.LocalPath, Batch = s.Batch, BatchName = s.BatchName };
                 break;
             case JobKind.RemoteFetch:
                 if (Destination(s.RemoteServer ?? "") is not { } from || s.RemoteSource == null || s.LocalPath == null) return null;
@@ -636,6 +643,8 @@ public sealed class JobManager : IDisposable
         /* The saved file is yours, but checked like anything that reaches a server's command line. */
         if (s.RemoteFolder != null) RemotePath.CheckText(s.RemoteFolder, "folder");
         if (s.RemoteName != null) RemotePath.CheckText(s.RemoteName, "file name");
+        job.MaxAtOnce = Math.Max(0, s.MaxAtOnce);
+        job.TryFirst = Math.Max(0, s.TryFirst);
         foreach (var name in s.DeliverTo.Distinct(StringComparer.OrdinalIgnoreCase))
             if (Destination(name) is { } saved)
                 job.Deliveries.Add(new DeliveryRun
@@ -643,7 +652,9 @@ public sealed class JobManager : IDisposable
                     /* Explorer uploads go to the folder that was open, not the server's default folder. */
                     Destination = s.RemoteFolder != null && s.RemoteFolder != saved.RemoteFolder ? WithFolder(saved, s.RemoteFolder) : saved,
                     KeepBackup = job.Request?.KeepBackup, RemoteName = s.RemoteName,
-                    RunAfterCommand = saved.AfterCommand != null && saved.AfterCommandNoAsk,
+                    /* Approved for this job before the restart, or set to run without asking. */
+                    RunAfterCommand = saved.AfterCommand != null
+                                      && (saved.AfterCommandNoAsk || s.RunAfter?.Contains(name, StringComparer.OrdinalIgnoreCase) == true),
                     Step = s.Delivered.Contains(name, StringComparer.OrdinalIgnoreCase) ? DeliveryStep.Done : DeliveryStep.Waiting,
                 });
         if (kind == JobKind.Upload && job.Deliveries.Count == 0) return null;

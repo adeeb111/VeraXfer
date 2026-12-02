@@ -236,10 +236,10 @@ internal sealed class TransferMap : Control
         using var path = Theme.Rounded(r, 12);
         using (var fill = new SolidBrush(Theme.Surface)) g.FillPath(fill, path);
         using (var pen = new Pen(Theme.Border)) g.DrawPath(pen, path);
-        Text(g, label, Theme.Small, Theme.Muted, r.X + 14, r.Y + 12, r.Width - 28);
+        Write(g, label, Theme.Small, Theme.Muted, r.X + 14, r.Y + 12, r.Width - 28);
     }
 
-    private static void Text(Graphics g, string s, Font f, Color c, float x, float y, float w, bool right = false)
+    private static void Write(Graphics g, string s, Font f, Color c, float x, float y, float w, bool right = false)
     {
         var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | (right ? TextFormatFlags.Right : TextFormatFlags.Left);
         TextRenderer.DrawText(g, s, f, new Rectangle((int)x, (int)y, (int)Math.Max(1, w), f.Height + 2), c, flags);
@@ -257,8 +257,8 @@ internal sealed class TransferMap : Control
             JobKind.RemoteFetch => (Glyph.Cloud, _job.RemoteSourceProfile?.Name ?? "Server"),
             _ => (Glyph.Globe, _job.Request?.Url.Host ?? "Web"),
         };
-        Text(g, glyph, Theme.Icon, Theme.Text, r.X + 14, r.Y + 38, 22);
-        Text(g, name, Theme.BodyStrong, Theme.Text, r.X + 38, r.Y + 38, r.Width - 52);
+        Write(g, glyph, Theme.Icon, Theme.Text, r.X + 14, r.Y + 38, 22);
+        Write(g, name, Theme.BodyStrong, Theme.Text, r.X + 38, r.Y + 38, r.Width - 52);
         if (d?.CanResume is { } canSplit)
         {
             Flag(g, r, 66, canSplit, canSplit ? "Sends pieces" : "One piece only",
@@ -270,8 +270,8 @@ internal sealed class TransferMap : Control
 
     private void Flag(Graphics g, RectangleF r, int y, bool ok, string text, string tip)
     {
-        Text(g, ok ? Glyph.Check : Glyph.Info, Theme.IconSmall, ok ? Theme.Success : Theme.Muted, r.X + 14, r.Y + y + 2, 18);
-        Text(g, text, Theme.Small, Theme.Muted, r.X + 34, r.Y + y, r.Width - 48);
+        Write(g, ok ? Glyph.Check : Glyph.Info, Theme.IconSmall, ok ? Theme.Success : Theme.Muted, r.X + 14, r.Y + y + 2, 18);
+        Write(g, text, Theme.Small, Theme.Muted, r.X + 34, r.Y + y, r.Width - 48);
         Hit(new RectangleF(r.X + 10, r.Y + y - 2, r.Width - 20, 22), tip);
     }
 
@@ -290,11 +290,11 @@ internal sealed class TransferMap : Control
         {
             var shown = _bars.TryGetValue(id, out var b) ? b.Shown : 0;
             var icon = upload ? Glyph.Upload : name.Contains("wi", StringComparison.OrdinalIgnoreCase) ? "" : Glyph.Globe;
-            Text(g, icon, Theme.IconSmall, dropped ? Theme.Muted : Theme.Text, r.X + 14, y + 2, 18);
-            Text(g, name, Theme.BodyStrong, dropped ? Theme.Muted : Theme.Text, r.X + 34, y, r.Width * 0.5f);
+            Write(g, icon, Theme.IconSmall, dropped ? Theme.Muted : Theme.Text, r.X + 14, y + 2, 18);
+            Write(g, name, Theme.BodyStrong, dropped ? Theme.Muted : Theme.Text, r.X + 34, y, r.Width * 0.5f);
             var rtt = d != null && d.LinkLatencyMs.TryGetValue(id, out var ms) ? ms : (double?)null;
             var detail = dropped ? "dropped" : $"{Units.Speed(shown).Trim()}{(connections.TryGetValue(id, out var n) ? $" · {n}" : "")}{(rtt is { } lat ? $" · {lat:0} ms" : "")}";
-            Text(g, detail, Theme.Small, Theme.Muted, r.X + 14, y + 1, r.Width - 28, right: true);
+            Write(g, detail, Theme.Small, Theme.Muted, r.X + 14, y + 1, r.Width - 28, right: true);
             var bar = new RectangleF(r.X + 14, y + 24, r.Width - 28, 6);
             using (var path = Theme.Rounded(bar, 3)) using (var empty = new SolidBrush(Theme.CellEmpty)) g.FillPath(empty, path);
             if (shown > 0 && !dropped)
@@ -312,8 +312,8 @@ internal sealed class TransferMap : Control
         var limit = upload ? _uploadLimit() : _downloadLimit();
         if (limit is { } mbps)
         {
-            Text(g, "", Theme.IconSmall, Theme.Muted, r.X + 14, r.Bottom - 26, 18);
-            Text(g, $"Limit {mbps:0.#} Mbps", Theme.Small, Theme.Muted, r.X + 34, r.Bottom - 28, r.Width - 48);
+            Write(g, "", Theme.IconSmall, Theme.Muted, r.X + 14, r.Bottom - 26, 18);
+            Write(g, $"Limit {mbps:0.#} Mbps", Theme.Small, Theme.Muted, r.X + 34, r.Bottom - 28, r.Width - 48);
         }
     }
 
@@ -343,17 +343,17 @@ internal sealed class TransferMap : Control
                 }
             }
             var done = d.BytesDone * 100.0 / d.Length.Value;
-            Text(g, $"{done:0}%  ·  {Units.Size(d.BytesDone)} of {Units.Size(d.Length.Value)}", Theme.Small, Theme.Muted,
+            Write(g, $"{done:0}%  ·  {Units.Size(d.BytesDone)} of {Units.Size(d.Length.Value)}", Theme.Small, Theme.Muted,
                 r.X + 14, gridTop + rows * (cell + 3) + 4, inner);
         }
         else if (d != null)
         {
-            Text(g, $"{Units.Size(d.BytesDone)} so far", Theme.Small, Theme.Muted, r.X + 14, gridTop, inner);
+            Write(g, $"{Units.Size(d.BytesDone)} so far", Theme.Small, Theme.Muted, r.X + 14, gridTop, inner);
         }
         else
         {
-            Text(g, _job.DisplayName, Theme.BodyStrong, Theme.Text, r.X + 14, gridTop, inner);
-            if (_job.TotalBytes is { } size) Text(g, Units.Size(size), Theme.Small, Theme.Muted, r.X + 14, gridTop + 22, inner);
+            Write(g, _job.DisplayName, Theme.BodyStrong, Theme.Text, r.X + 14, gridTop, inner);
+            if (_job.TotalBytes is { } size) Write(g, Units.Size(size), Theme.Small, Theme.Muted, r.X + 14, gridTop + 22, inner);
         }
 
         /* Two steps on this PC: get the file, then prove it. */
@@ -375,8 +375,8 @@ internal sealed class TransferMap : Control
         for (var row = 0; row < _job.Deliveries.Count && y < r.Bottom - 30; row++)
         {
             var run = _job.Deliveries[row];
-            Text(g, "", Theme.IconSmall, Theme.Text, r.X + 14, y + 2, 18);
-            Text(g, run.Destination.Name, Theme.BodyStrong, Theme.Text, r.X + 34, y, r.Width * 0.45f);
+            Write(g, "", Theme.IconSmall, Theme.Text, r.X + 14, y + 2, 18);
+            Write(g, run.Destination.Name, Theme.BodyStrong, Theme.Text, r.X + 34, y, r.Width * 0.45f);
             var status = run.Step switch
             {
                 DeliveryStep.Done => run.Skipped ? "already there" : run.Check == RemoteCheckLevel.Verified ? "verified" : "sent",
@@ -385,7 +385,7 @@ internal sealed class TransferMap : Control
                 DeliveryStep.Stage when _job.TotalBytes is > 0 => $"{100.0 * run.BytesSent / _job.TotalBytes.Value:0}%",
                 _ => "working",
             };
-            Text(g, status, Theme.Small, run.Step == DeliveryStep.Failed ? Theme.Failure : Theme.Muted, r.X + 14, y + 1, r.Width - 28, right: true);
+            Write(g, status, Theme.Small, run.Step == DeliveryStep.Failed ? Theme.Failure : Theme.Muted, r.X + 14, y + 1, r.Width - 28, right: true);
             for (var step = 0; step < 5; step++)
             {
                 (StepState From, StepState To, double T) s = _steps.TryGetValue((row, step), out var st) ? st : (StateOf(run, step), StateOf(run, step), 1.0);

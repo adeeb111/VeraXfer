@@ -201,8 +201,8 @@ public sealed class WebDavTarget : IDeliveryTarget
             var name = path[(path.LastIndexOf('/') + 1)..];
             if (name.Length == 0 || name.Any(char.IsControl)) continue;
             var isDir = response.GetElementsByTagName("collection", "DAV:").Count > 0;
-            long.TryParse(response.GetElementsByTagName("getcontentlength", "DAV:").OfType<XmlElement>().FirstOrDefault()?.InnerText, out var size);
-            DateTime.TryParse(response.GetElementsByTagName("getlastmodified", "DAV:").OfType<XmlElement>().FirstOrDefault()?.InnerText,
+            _ = long.TryParse(response.GetElementsByTagName("getcontentlength", "DAV:").OfType<XmlElement>().FirstOrDefault()?.InnerText, out var size);
+            _ = DateTime.TryParse(response.GetElementsByTagName("getlastmodified", "DAV:").OfType<XmlElement>().FirstOrDefault()?.InnerText,
                 System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal, out var modified);
             result.Add(new RemoteEntry(name, path, isDir, size, modified));
             if (result.Count >= RemoteLimits.MaxListing) break;
