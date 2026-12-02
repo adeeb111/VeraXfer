@@ -17,7 +17,7 @@ namespace Veraxfer.Delivery;
 /// which the store checks on arrival and keeps, so delivered files are verified without reading them back.
 /// Single uploads go up to 5 GB.
 /// </summary>
-public sealed class S3Target : IDeliveryTarget
+public sealed class S3Target : IDeliveryTarget, IParallelUpload
 {
     private readonly ISecretStore _secrets;
     private HttpClient? _http;
@@ -158,6 +158,139 @@ public sealed class S3Target : IDeliveryTarget
     }
 
     /// <summary>The SHA-256 the store checked and kept, or (for objects uploaded without one) the file read back.</summary>
+    // ---- multipart: big files in parts over several connections --------------------------
+
+    private readonly Dictionary<string, string> _uploadIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Composite, string FileSha256)> _composite = new(StringComparer.Ordinal);
+
+    /// <summary>From 64 MB, and always over 5 GB (the most one request can carry).</summary>
+    public bool WantsParallel(long size) => size >= 64L * 1024 * 1024;
+
+    /// <summary>16 MB parts, larger for huge files: the store takes at most 10,000 parts.</summary>
+    public long PieceSize(long size)
+    {
+        var need = (size + 9_999) / 10_000;
+        var mb = 1L << 20;
+        return Math.Max(16 * mb, (need + mb - 1) / mb * mb);
+    }
+
+    public int MaxConnections => 6;
+
+    public async Task BeginAsync(string remotePath, long size, UploadRecord record, bool resume, CancellationToken ct)
+    {
+        var (b, k) = Split(remotePath);
+        if (resume && record.Token != null)
+        {
+            /* The store forgets unfinished uploads after a while: check it still has this one. */
+            using var check = await Send(Request(HttpMethod.Get, b, k, query: new Dictionary<string, string> { ["uploadId"] = record.Token, ["max-parts"] = "1" }), ct, allow404: true).ConfigureAwait(false);
+            if (check.StatusCode != HttpStatusCode.NotFound) { lock (_uploadIds) _uploadIds[remotePath] = record.Token; return; }
+        }
+        using var resp = await Send(Request(HttpMethod.Post, b, k, query: new Dictionary<string, string> { ["uploads"] = "" },
+            amzHeaders: new Dictionary<string, string> { ["x-amz-checksum-algorithm"] = "SHA256" }), ct).ConfigureAwait(false);
+        var id = Tag(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "UploadId") ?? throw new IOException($"{Profile.Name} didn't start the upload.");
+        record.Token = id;
+        record.Done.Clear();
+        record.PieceSha256.Clear();
+        lock (_uploadIds) _uploadIds[remotePath] = id;
+    }
+
+    /// <summary>Parts share this target's HTTPS connection pool, so "another connection" is another request at the same time.</summary>
+    public Task<IPieceWriter> OpenWriterAsync(CancellationToken ct) => Task.FromResult<IPieceWriter>(new PartWriter(this));
+
+    private sealed class PartWriter(S3Target s3) : IPieceWriter
+    {
+        public async Task<string?> WriteAsync(string remotePath, int index, long offset, ReadOnlyMemory<byte> data, string sha256Base64, CancellationToken ct)
+        {
+            string id;
+            lock (s3._uploadIds) id = s3._uploadIds[remotePath];
+            var (b, k) = Split(remotePath);
+            var req = s3.Request(HttpMethod.Put, b, k,
+                query: new Dictionary<string, string> { ["partNumber"] = (index + 1).ToString(CultureInfo.InvariantCulture), ["uploadId"] = id },
+                amzHeaders: new Dictionary<string, string> { ["x-amz-checksum-sha256"] = sha256Base64 });
+            req.Content = new ReadOnlyMemoryContent(data);
+            req.Content.Headers.ContentLength = data.Length;
+            using var resp = await s3.Send(req, ct).ConfigureAwait(false);
+            return resp.Headers.ETag?.Tag ?? throw new IOException($"{s3.Profile.Name} didn't confirm part {index + 1}.");
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    public async Task FinishAsync(string remotePath, UploadRecord record, CancellationToken ct)
+    {
+        var (b, k) = Split(remotePath);
+        var body = new StringBuilder("<CompleteMultipartUpload>");
+        foreach (var (i, etag) in record.Done)
+            body.Append(CultureInfo.InvariantCulture, $"<Part><PartNumber>{i + 1}</PartNumber><ETag>{System.Security.SecurityElement.Escape(etag)}</ETag><ChecksumSHA256>{record.PieceSha256[i]}</ChecksumSHA256></Part>");
+        body.Append("</CompleteMultipartUpload>");
+        var req = Request(HttpMethod.Post, b, k, query: new Dictionary<string, string> { ["uploadId"] = record.Token! });
+        req.Content = new StringContent(body.ToString(), Encoding.UTF8, "application/xml");
+        using var resp = await Send(req, ct).ConfigureAwait(false);
+        /* The store can answer 200 and still put an error in the body. */
+        var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (text.Contains("<Error>", StringComparison.Ordinal)) throw new IOException($"{Profile.Name} didn't join the parts ({Tag(text, "Code")}).");
+        var joined = SHA256.HashData(record.Done.Keys.SelectMany(i => Convert.FromBase64String(record.PieceSha256[i])).ToArray());
+        lock (_composite) _composite[remotePath] = ($"{Convert.ToBase64String(joined)}-{record.Done.Count}", record.FileSha256);
+    }
+
+    public async Task AbortAsync(string remotePath, UploadRecord record, CancellationToken ct)
+    {
+        if (record.Token == null) return;
+        var (b, k) = Split(remotePath);
+        using (await Send(Request(HttpMethod.Delete, b, k, query: new Dictionary<string, string> { ["uploadId"] = record.Token }), ct, allow404: true).ConfigureAwait(false)) { }
+    }
+
+    /// <summary>Server-side copy of an object over 5 GB, 1 GB at a time.</summary>
+    private async Task CopyInPartsAsync(string from, string to, long size, CancellationToken ct)
+    {
+        var (fb, fk) = Split(from);
+        var (tb, tk) = Split(to);
+        string id;
+        using (var start = await Send(Request(HttpMethod.Post, tb, tk, query: new Dictionary<string, string> { ["uploads"] = "" }), ct).ConfigureAwait(false))
+            id = Tag(await start.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "UploadId") ?? throw new IOException($"{Profile.Name} didn't start the copy.");
+        try
+        {
+            const long part = 1L << 30;
+            var body = new StringBuilder("<CompleteMultipartUpload>");
+            for (long at = 0, n = 1; at < size; at += part, n++)
+            {
+                var end = Math.Min(size, at + part) - 1;
+                var headers = new Dictionary<string, string>
+                {
+                    ["x-amz-copy-source"] = "/" + Encode(fb, false) + "/" + Encode(fk, true),
+                    ["x-amz-copy-source-range"] = $"bytes={at}-{end}",
+                };
+                using var resp = await Send(Request(HttpMethod.Put, tb, tk,
+                    query: new Dictionary<string, string> { ["partNumber"] = n.ToString(CultureInfo.InvariantCulture), ["uploadId"] = id }, amzHeaders: headers), ct).ConfigureAwait(false);
+                var etag = Tag(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "ETag") ?? throw new IOException($"{Profile.Name} didn't confirm copy part {n}.");
+                body.Append(CultureInfo.InvariantCulture, $"<Part><PartNumber>{n}</PartNumber><ETag>{System.Security.SecurityElement.Escape(System.Net.WebUtility.HtmlDecode(etag))}</ETag></Part>");
+            }
+            body.Append("</CompleteMultipartUpload>");
+            var done = Request(HttpMethod.Post, tb, tk, query: new Dictionary<string, string> { ["uploadId"] = id });
+            done.Content = new StringContent(body.ToString(), Encoding.UTF8, "application/xml");
+            using var finish = await Send(done, ct).ConfigureAwait(false);
+            var text = await finish.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (text.Contains("<Error>", StringComparison.Ordinal)) throw new IOException($"{Profile.Name} didn't finish the copy ({Tag(text, "Code")}).");
+            id = "";
+        }
+        finally
+        {
+            if (id.Length > 0)
+                try { using (await Send(Request(HttpMethod.Delete, tb, tk, query: new Dictionary<string, string> { ["uploadId"] = id }), CancellationToken.None, allow404: true).ConfigureAwait(false)) { } }
+                catch (Exception) { }
+        }
+    }
+
+    /// <summary>The text of the first element with this name in a small XML reply (no DTDs are ever read).</summary>
+    internal static string? Tag(string xml, string name)
+    {
+        var open = xml.IndexOf("<" + name + ">", StringComparison.Ordinal);
+        if (open < 0) return null;
+        open += name.Length + 2;
+        var close = xml.IndexOf("</" + name + ">", open, StringComparison.Ordinal);
+        return close < 0 ? null : xml[open..close].Trim();
+    }
+
     public async Task<string?> RemoteSha256Async(string remotePath, CancellationToken ct)
     {
         var (b, k) = Split(remotePath);
@@ -166,6 +299,14 @@ public sealed class S3Target : IDeliveryTarget
             if (head.StatusCode == HttpStatusCode.NotFound) return null;
             if (head.Headers.TryGetValues("x-amz-checksum-sha256", out var v) && v.FirstOrDefault() is { } b64)
             {
+                /* A multipart object's checksum is the SHA-256 of its parts' SHA-256s, plus "-count". When it equals
+                   the one worked out from the parts VeraXfer sent (each checked by the store as it arrived), the
+                   object is exactly that file. */
+                if (b64.Contains('-'))
+                {
+                    lock (_composite)
+                        if (_composite.TryGetValue(remotePath, out var mine)) return b64 == mine.Composite ? mine.FileSha256 : "composite-mismatch:" + b64;
+                }
                 try { return Hex(Convert.FromBase64String(b64)); }
                 catch (FormatException) { }
             }
@@ -192,7 +333,7 @@ public sealed class S3Target : IDeliveryTarget
     public async Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct)
     {
         var size = new FileInfo(localPath).Length;
-        if (size > MaxSingleUpload) throw new InvalidOperationException("Files over 5 GB need a multipart upload, which VeraXfer doesn't do yet for S3.");
+        if (size > MaxSingleUpload) throw new InvalidOperationException("Files over 5 GB go up in parts; this one was sent the single-request way by mistake.");
         /* The store recomputes this SHA-256 as the bytes arrive and refuses the upload if it differs. */
         byte[] sha;
         await using (var hashing = File.OpenRead(localPath)) sha = await SHA256.HashDataAsync(hashing, ct).ConfigureAwait(false);
@@ -206,6 +347,12 @@ public sealed class S3Target : IDeliveryTarget
 
     public async Task CopyAsync(string from, string to, CancellationToken ct)
     {
+        /* The store copies up to 5 GB in one request; beyond that, part by part on the server. */
+        if (await RemoteSizeAsync(from, ct).ConfigureAwait(false) is { } size && size > MaxSingleUpload)
+        {
+            await CopyInPartsAsync(from, to, size, ct).ConfigureAwait(false);
+            return;
+        }
         var (fb, fk) = Split(from);
         var (tb, tk) = Split(to);
         var headers = new Dictionary<string, string>
