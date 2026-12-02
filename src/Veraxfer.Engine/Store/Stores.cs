@@ -151,6 +151,8 @@ public sealed class Settings
     public List<DestinationProfile> Destinations { get; set; } = new();
     /// <summary>When a cable is plugged in, don't use Wi-Fi or mobile links.</summary>
     public bool PreferWired { get; set; }
+    /// <summary>Slow down while other programs use the network, speed back up when they stop.</summary>
+    public bool PoliteNetwork { get; set; }
     /// <summary>Pause transfers while the PC runs on battery; continue them on power.</summary>
     public bool PauseOnBattery { get; set; }
     /// <summary>Retry a download that stopped because the network went away, once it is back.</summary>
@@ -258,6 +260,11 @@ public sealed class DeliveryRecord
     public string? HostKey { get; set; }
     public int Attempts { get; set; }
     public DateTime At { get; set; } = DateTime.Now;
+    /// <summary>The after-delivery command and what it printed (first 4 KB), when one ran.</summary>
+    public string? AfterCommand { get; set; }
+    public string? AfterOutput { get; set; }
+    /// <summary>Changed blocks only: blocks already on the server that weren't sent.</summary>
+    public int ReusedBlocks { get; set; }
 }
 
 /// <summary>One finished job. Receipts are generated from this; tokens are never stored.</summary>

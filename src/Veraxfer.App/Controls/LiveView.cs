@@ -41,6 +41,9 @@ internal sealed class LiveView : Control
     private bool _flowing, _upload;
     private int _connections;
 
+    /// <summary>Polite mode, when on, so the limit line can say it is the reason.</summary>
+    public Veraxfer.Engine.Download.PoliteMode? Polite { get; init; }
+
     public LiveView(TransferJob job, Func<string?, int> linkIndex)
     {
         _job = job;
@@ -111,6 +114,9 @@ internal sealed class LiveView : Control
             _drive ??= Drive(_job.LocalPath);
             _limit = LiveLimit.Classify(_bps, null, 0, _res.AppCpuOneCore, 0, null, null, null);
         }
+        /* Polite mode holding VeraXfer back is the real limit while it lasts; say so plainly. */
+        if (_bps > 0 && Polite?.Yielding == true)
+            _limit = new LiveLimitResult(Stage.Link, $"Polite mode: making room for other apps ({Polite.Others * 8 / 1_000_000:0.#} Mbps).", Confidence.Tested);
         _loads = LiveLimit.Loads(_limit, _bps, _capacity, _diskShare, _res.AppCpuOneCore);
         _history.Enqueue(_bps);
         while (_history.Count > HistorySeconds) _history.Dequeue();

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Renci.SshNet;
 using Renci.SshNet.Common;
@@ -230,7 +231,7 @@ internal sealed class SshSession : IDisposable
 }
 
 /// <summary>SFTP (and the SCP variant): stage, sha256sum over SSH exec, posix-rename publish.</summary>
-public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, IDeviceCheck
+public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, IDeviceCheck, IBlockReuse
 {
     private readonly ISecretStore _secrets;
     private readonly HostKeyStore _hostKeys;
@@ -363,6 +364,23 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
 
     /// <summary>A device's own check command over SSH exec; null when the device refuses or the command fails.</summary>
     public Task<string?> RunCheckAsync(string command, CancellationToken ct) => Io(() => Session.Run(command), ct);
+
+    /// <summary>
+    /// Changed blocks only: the server copies its current file to the staged name, cuts it to the new size and
+    /// hashes it in blocks. Needs the shell and sha256sum; otherwise null and the whole file is sent.
+    /// </summary>
+    public Task<IReadOnlyList<string>?> SeedFromAsync(string from, string to, long size, long blockSize, int blocks, CancellationToken ct) => Io(() =>
+    {
+        if (!Profile.AllowRemoteHashCommand || blocks <= 0 || blockSize <= 0) return (IReadOnlyList<string>?)null;
+        var f = RemotePath.ShellQuote(from);
+        var t = RemotePath.ShellQuote(to);
+        var copied = Session.Run($"cp -- {f} {t} && truncate -s {size.ToString(CultureInfo.InvariantCulture)} -- {t}");
+        if (copied == null) return null;
+        var output = Session.Run(
+            $"i=0; while [ $i -lt {blocks.ToString(CultureInfo.InvariantCulture)} ]; do " +
+            $"dd if={t} bs={blockSize.ToString(CultureInfo.InvariantCulture)} skip=$i count=1 2>/dev/null | sha256sum; i=$((i+1)); done");
+        return (IReadOnlyList<string>?)ChangedBlocks.ParseHashes(output, blocks);
+    }, ct);
 
     // ---- several connections into one file ------------------------------------------------
 

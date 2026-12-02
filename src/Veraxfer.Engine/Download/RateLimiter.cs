@@ -11,18 +11,51 @@ public sealed class RateLimiter
     private double _tokens;
     private DateTime _last = DateTime.UtcNow;
 
+    private double _userBytesPerSecond;
+    private double _ceilingBytesPerSecond;
+
+    /// <summary>The limit you set (null = none). Polite mode never changes it.</summary>
     public double? LimitMbps
     {
-        get => _bytesPerSecond <= 0 ? null : _bytesPerSecond * 8 / 1_000_000;
+        get => _userBytesPerSecond <= 0 ? null : _userBytesPerSecond * 8 / 1_000_000;
         set
         {
             lock (_lock)
             {
-                _bytesPerSecond = value is > 0 ? value.Value * 1_000_000 / 8 : 0;
-                /* Starts full: a new limit allows the first second's worth straight away. */
-                _tokens = _bytesPerSecond;
+                _userBytesPerSecond = value is > 0 ? value.Value * 1_000_000 / 8 : 0;
+                Recompute(refill: true);
             }
         }
+    }
+
+    /// <summary>
+    /// A temporary ceiling from polite mode, in bytes per second (null = none). The lower of this and your
+    /// limit applies. Changing it doesn't refill the bucket, so lowering it takes effect at once.
+    /// </summary>
+    public double? CeilingBytesPerSecond
+    {
+        get => _ceilingBytesPerSecond <= 0 ? null : _ceilingBytesPerSecond;
+        set
+        {
+            lock (_lock)
+            {
+                _ceilingBytesPerSecond = value is > 0 ? value.Value : 0;
+                Recompute(refill: false);
+            }
+        }
+    }
+
+    /// <summary>The rate in force now, in bytes per second (0 = unlimited).</summary>
+    public double EffectiveBytesPerSecond { get { lock (_lock) return _bytesPerSecond; } }
+
+    private void Recompute(bool refill)
+    {
+        var rates = new[] { _userBytesPerSecond, _ceilingBytesPerSecond }.Where(r => r > 0).ToList();
+        _bytesPerSecond = rates.Count == 0 ? 0 : rates.Min();
+        /* A new limit you set starts full: it allows the first second's worth straight away. */
+        if (refill) _tokens = _bytesPerSecond;
+        else _tokens = Math.Min(_tokens, _bytesPerSecond);
+        _last = DateTime.UtcNow;
     }
 
     /// <summary>Gives back tokens taken for bytes that never arrived (a short read).</summary>

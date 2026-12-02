@@ -103,6 +103,26 @@ public sealed class JobManager : IDisposable
     public RateLimiter Limiter { get; } = new();
     /// <summary>Upload speed limit for all deliveries together.</summary>
     public RateLimiter UploadLimiter { get; } = new();
+
+    /// <summary>Polite network mode: fed once a second by the app with the adapters' total traffic.</summary>
+    public PoliteMode Polite { get; } = new();
+    private long _lastOwnBytes = -1;
+
+    /// <summary>
+    /// One polite-mode step. totalBytes is all traffic on this PC's adapters since the last step;
+    /// VeraXfer's own share is worked out here from its transfers. Off: any ceiling is removed.
+    /// </summary>
+    public void PoliteTick(long totalBytes, double seconds)
+    {
+        var own = Jobs.Where(j => j.State is JobState.Running or JobState.Delivering).Sum(j => j.ProgressBytes);
+        var delta = _lastOwnBytes < 0 ? 0 : Math.Max(0, own - _lastOwnBytes);
+        _lastOwnBytes = own;
+        double? ceiling = null;
+        if (Settings.PoliteNetwork && seconds > 0) ceiling = Polite.Update(totalBytes / seconds, delta / seconds);
+        else if (Polite.Yielding) Polite.Reset();
+        if (Limiter.CeilingBytesPerSecond != ceiling) Limiter.CeilingBytesPerSecond = ceiling;
+        if (UploadLimiter.CeilingBytesPerSecond != ceiling) UploadLimiter.CeilingBytesPerSecond = ceiling;
+    }
     public HistoryStore History { get; } = new();
     public ISecretStore Secrets { get; set; } = new MemorySecretStore();
     public HostKeyStore HostKeys { get; } = new();
@@ -927,6 +947,9 @@ public sealed class JobManager : IDisposable
                     HostKey = string.IsNullOrEmpty(r.HostKey) ? null : r.HostKey,
                     Attempts = r.Attempts,
                     At = r.FinishedAt ?? DateTime.Now,
+                    AfterCommand = r.AfterOutput != null ? r.Destination.AfterCommand : null,
+                    AfterOutput = r.AfterOutput,
+                    ReusedBlocks = r.ReusedBlocks,
                 }).ToList(),
                 Error = job.Error,
                 Recipe = job.Request?.Recipe,

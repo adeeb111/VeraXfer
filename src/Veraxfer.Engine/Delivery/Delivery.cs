@@ -347,6 +347,8 @@ public sealed class DeliveryRun
     public bool RunAfterCommand { get; init; }
     /// <summary>What the after-delivery command answered (first 4 KB) and its exit code.</summary>
     public string? AfterOutput { get; set; }
+    /// <summary>Changed blocks only: how many blocks were already the same on the server and not sent.</summary>
+    public int ReusedBlocks { get; set; }
     public bool Skipped { get; set; }
     /// <summary>The server's SSH host key fingerprint as checked at connect (empty for FTP).</summary>
     public string HostKey { get; set; } = "";
@@ -492,8 +494,22 @@ public sealed class DeliveryCoordinator
         {
             var key = UploadRecord.KeyFor(localSha256, run.Destination.Name, final);
             staged = RemotePath.Combine(RemotePath.Folder(final), $".vx-{key}.part");
-            record = UploadRecord.LoadOrNew(key, size, parallel.PieceSize(size));
+            /* Changed blocks only: fixed 4 MB blocks so the server's hashes line up with the pieces. */
+            var reuse = run.Destination.SendChangedBlocks ? target as IBlockReuse : null;
+            record = UploadRecord.LoadOrNew(key, size, reuse != null ? ChangedBlocks.BlockSize : parallel.PieceSize(size));
             record.FileSha256 = localSha256;
+            if (reuse != null && record.Done.Count == 0 && await target.ExistsAsync(final, ct).ConfigureAwait(false))
+            {
+                Step(DeliveryStep.Stage, "Comparing blocks with the file already there");
+                var local = await ChangedBlocks.LocalHashesAsync(localPath, record.PieceSize, ct).ConfigureAwait(false);
+                var remote = await reuse.SeedFromAsync(final, staged, size, record.PieceSize, record.PieceCount, ct).ConfigureAwait(false);
+                if (remote != null)
+                {
+                    var same = ChangedBlocks.MarkSame(record, local, remote);
+                    run.ReusedBlocks = same;
+                    record.Save();
+                }
+            }
         }
         else staged = RemotePath.Combine(RemotePath.Folder(final), $".vx-{Guid.NewGuid():N}.part");
         var keepStaged = false;
@@ -572,6 +588,12 @@ public sealed class DeliveryCoordinator
             run.AtomicPublish = await target.PublishAsync(staged, final, ct).ConfigureAwait(false);
             staged = null!;
             record?.Delete();
+            if (run.RunAfterCommand && !string.IsNullOrWhiteSpace(run.Destination.AfterCommand))
+            {
+                /* Only now: the file is verified and in place. A failing command doesn't undo the delivery; it's reported. */
+                Step(DeliveryStep.Publish, "Running the after-delivery command");
+                run.AfterOutput = await AfterDelivery.RunAsync(target as IDeviceCheck, run.Destination.AfterCommand!, final, ct).ConfigureAwait(false);
+            }
             Step(DeliveryStep.Done, run.AtomicPublish ? "Delivered and verified" : "Delivered (non-atomic publish)");
         }
         catch (Exception ex) when (Keep(ex))

@@ -86,6 +86,7 @@ internal sealed partial class ExplorerView
                 return existing[dir] = list.Where(e => !e.IsDirectory).Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
             }
 
+            if (AfterCommands.Ask(this, new[] { p }) is not { } runAfter) return;
             Conflict? forAll = null;
             var added = 0;
             var skipped = 0;
@@ -101,7 +102,7 @@ internal sealed partial class ExplorerView
                     if (choice == Conflict.KeepBoth) remoteName = FreeName(file.Name, names);
                 }
                 names.Add(remoteName ?? file.Name);
-                _manager.AddUpload(file.FullName, new[] { JobManager.WithFolder(p, dir) }, remoteName: remoteName);
+                _manager.AddUpload(file.FullName, new[] { JobManager.WithFolder(p, dir) }, remoteName: remoteName, runAfterCommands: runAfter);
                 added++;
             }
             _status.Text = $"{added} upload{(added == 1 ? "" : "s")} added to Transfers{(skipped > 0 ? $", {skipped} skipped" : "")}.";
@@ -143,6 +144,7 @@ internal sealed partial class ExplorerView
             }
             if (plan.Count >= MaxFiles) _status.Text = $"Only the first {MaxFiles:N0} files are fetched in one go.";
 
+            if (AfterCommands.Ask(this, new[] { p }) is not { } runAfter) return;
             Conflict? forAll = null;
             var added = 0;
             var skipped = 0;

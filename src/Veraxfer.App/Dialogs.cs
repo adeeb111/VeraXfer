@@ -412,7 +412,7 @@ internal sealed class SettingsDialog : FormDialog
     private readonly JobManager _manager;
     private readonly TextBox _folder;
     private readonly NumericUpDown _jobs;
-    private readonly CheckBox _clipboard, _hashes, _wired, _battery, _online, _scheduleOn, _releases;
+    private readonly CheckBox _clipboard, _hashes, _wired, _polite, _battery, _online, _scheduleOn, _releases;
     private readonly NumericUpDown _releaseDays;
     private readonly DateTimePicker _from, _to;
     private readonly Label _browser;
@@ -437,6 +437,8 @@ internal sealed class SettingsDialog : FormDialog
         new ToolTip().SetToolTip(_clipboard, "While VeraXfer runs, copied text is checked here for a download link. It is not stored or sent anywhere.");
         _hashes = Field("", new CheckBox { Text = "Look for a .sha256 file next to each download", Checked = s.AutoFindHashes, AutoSize = true });
         _wired = Field("When", new CheckBox { Text = "A cable is plugged in: don't use Wi-Fi or mobile", Checked = s.PreferWired, AutoSize = true });
+        _polite = Field("", new CheckBox { Text = "Polite: make room when other apps use the network", Checked = s.PoliteNetwork, AutoSize = true });
+        new ToolTip().SetToolTip(_polite, "VeraXfer slows down during your calls and browsing, then speeds back up. Your own limit still applies.");
         _battery = Field("", new CheckBox { Text = "On battery: pause transfers, continue on power", Checked = s.PauseOnBattery, AutoSize = true });
         _online = Field("", new CheckBox { Text = "The network comes back: continue stopped downloads", Checked = s.ResumeWhenOnline, AutoSize = true });
         new ToolTip().SetToolTip(_online, $"Up to {JobManager.MaxAutoRetries} times in a row, only for downloads that stopped because the network went away.");
@@ -647,6 +649,7 @@ internal sealed class SettingsDialog : FormDialog
         s.WatchClipboard = _clipboard.Checked;
         s.AutoFindHashes = _hashes.Checked;
         s.PreferWired = _wired.Checked;
+        s.PoliteNetwork = _polite.Checked;
         s.ClearFinishedAfterHours = ClearChoices[Math.Max(0, _clearAfter.SelectedIndex)].Hours;
         s.ScheduleFrom = _scheduleOn.Checked ? new TimeSpan(_from.Value.Hour, _from.Value.Minute, 0) : null;
         s.ScheduleTo = _scheduleOn.Checked ? new TimeSpan(_to.Value.Hour, _to.Value.Minute, 0) : null;

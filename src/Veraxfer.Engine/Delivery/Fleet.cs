@@ -69,6 +69,9 @@ public static partial class DeviceCheck
         return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
+    /// <summary>Letters, digits and . _ / : + @ - only: nothing a shell or device CLI reads as syntax.</summary>
+    public static bool IsSafePath(string path) => SafePath().IsMatch(path);
+
     [GeneratedRegex(@"^[A-Za-z0-9._/:+@\-]+$")]
     private static partial Regex SafePath();
 
@@ -88,9 +91,9 @@ public static class DeliveryReport
 {
     public static string Csv(TransferRecord r)
     {
-        var sb = new StringBuilder("file,sha256,destination,outcome,check,path,attempts,host_key,finished\n");
+        var sb = new StringBuilder("file,sha256,destination,outcome,check,path,attempts,host_key,finished,after_output\n");
         foreach (var d in r.Deliveries)
-            sb.AppendLine(string.Join(",", new[] { r.FileName, r.Sha256 ?? "", d.Destination, d.Outcome, d.Verification, d.RemotePath, d.Attempts.ToString(CultureInfo.InvariantCulture), d.HostKey ?? "", d.At.ToString("s", CultureInfo.InvariantCulture) }.Select(Cell)));
+            sb.AppendLine(string.Join(",", new[] { r.FileName, r.Sha256 ?? "", d.Destination, d.Outcome, d.Verification, d.RemotePath, d.Attempts.ToString(CultureInfo.InvariantCulture), d.HostKey ?? "", d.At.ToString("s", CultureInfo.InvariantCulture), d.AfterOutput ?? "" }.Select(Cell)));
         return sb.ToString();
     }
 
@@ -109,7 +112,7 @@ public static class DeliveryReport
         var rows = string.Concat(r.Deliveries.Select(d =>
         {
             var good = d.Outcome.StartsWith("Delivered", StringComparison.Ordinal) || d.Outcome.StartsWith("Skipped", StringComparison.Ordinal);
-            return $"<tr><td><span class=\"dot {(good ? "ok" : "bad")}\"></span>{E(d.Destination)}</td><td>{E(d.Outcome)}</td><td>{E(d.Verification)}</td><td class=\"m\">{E(d.RemotePath)}</td><td>{d.At:yyyy-MM-dd HH:mm}</td></tr>";
+            return $"<tr><td><span class=\"dot {(good ? "ok" : "bad")}\"></span>{E(d.Destination)}</td><td>{E(d.Outcome)}</td><td>{E(d.Verification)}</td><td class=\"m\">{E(d.RemotePath)}{(d.AfterOutput != null ? $"<div class=\"mut\">After: {E(d.AfterOutput.Length > 300 ? d.AfterOutput[..300] + "…" : d.AfterOutput)}</div>" : "")}</td><td>{d.At:yyyy-MM-dd HH:mm}</td></tr>";
         }));
         return $$"""
             <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -124,5 +127,43 @@ public static class DeliveryReport
             <div class="m mut">SHA-256 {{E(r.Sha256)}}</div><div class="bar"><i style="width:{{100 * ok / total}}%"></i></div>
             <table><tr><th>Destination</th><th>Result</th><th>Check</th><th>Path</th><th>When</th></tr>{{rows}}</table></main></body></html>
             """;
+    }
+}
+
+/// <summary>
+/// The command a server runs after a delivery is verified and in place (install, reload, restart).
+/// {path} and {name} are filled with the delivered file; only plain paths are passed, so the command you wrote
+/// is the only command that runs. Output is kept short; it stops waiting after a minute.
+/// </summary>
+public static class AfterDelivery
+{
+    public const int MaxOutput = 4096;
+    public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
+
+    public static string Fill(string template, string path)
+    {
+        var name = path[(path.LastIndexOf('/') + 1)..];
+        if (path.Length == 0 || !DeviceCheck.IsSafePath(path)) throw new ArgumentException($"The path {path} can't be passed to a command safely.");
+        if (template.Any(char.IsControl)) throw new ArgumentException("The command must be one line.");
+        return template.Replace("{path}", path, StringComparison.Ordinal).Replace("{name}", name, StringComparison.Ordinal);
+    }
+
+    /// <summary>Runs it and returns what to record: the output (cut to 4 KB) or why it didn't work.</summary>
+    public static async Task<string> RunAsync(IDeviceCheck? shell, string template, string path, CancellationToken ct)
+    {
+        if (shell == null) return "Not run: this server type can't run commands.";
+        string command;
+        try { command = Fill(template, path); }
+        catch (ArgumentException ex) { return "Not run: " + ex.Message; }
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(Timeout);
+        try
+        {
+            var output = await shell.RunCheckAsync(command, limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
+            if (output == null) return "The command failed (it ended with an error).";
+            output = output.Trim();
+            return output.Length == 0 ? "Done (no output)." : output.Length > MaxOutput ? output[..MaxOutput] + "…" : output;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return "Stopped waiting after 60 seconds; it may still be running on the server."; }
     }
 }

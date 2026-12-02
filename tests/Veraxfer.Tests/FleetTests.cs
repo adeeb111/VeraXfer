@@ -79,3 +79,38 @@ public class ProfileCloneTests
         Assert.Equal("/other", c.RemoteFolder);
     }
 }
+
+public class AfterDeliveryTests
+{
+    private sealed class FakeShell(string? answer, TimeSpan delay = default) : IDeviceCheck
+    {
+        public string? Last;
+        public async Task<string?> RunCheckAsync(string command, CancellationToken ct)
+        {
+            Last = command;
+            if (delay > TimeSpan.Zero) await Task.Delay(delay, ct);
+            return answer;
+        }
+    }
+
+    [Fact]
+    public void Path_and_name_go_in_only_when_plain()
+    {
+        Assert.Equal("request system software add /var/tmp/junos-24.4.tgz reboot",
+            AfterDelivery.Fill("request system software add {path} reboot", "/var/tmp/junos-24.4.tgz"));
+        Assert.Equal("systemctl reload app # app.conf", AfterDelivery.Fill("systemctl reload app # {name}", "/etc/app/app.conf"));
+        Assert.Throws<ArgumentException>(() => AfterDelivery.Fill("install {path}", "/tmp/a b;reboot"));
+        Assert.Throws<ArgumentException>(() => AfterDelivery.Fill("install {path}\nreboot", "/tmp/a"));
+    }
+
+    [Fact]
+    public async Task Output_is_kept_short_and_failures_are_reported()
+    {
+        var shell = new FakeShell(new string('x', 10_000));
+        var output = await AfterDelivery.RunAsync(shell, "cat {path}", "/tmp/f", CancellationToken.None);
+        Assert.Equal("cat /tmp/f", shell.Last);
+        Assert.True(output.Length <= AfterDelivery.MaxOutput + 1);
+        Assert.StartsWith("The command failed", await AfterDelivery.RunAsync(new FakeShell(null), "x {path}", "/tmp/f", CancellationToken.None));
+        Assert.StartsWith("Not run", await AfterDelivery.RunAsync(null, "x {path}", "/tmp/f", CancellationToken.None));
+    }
+}
