@@ -379,7 +379,7 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload
     {
         private Renci.SshNet.Sftp.SftpFileStream? _file;
 
-        public Task<string?> WriteAsync(string remotePath, int index, long offset, ReadOnlyMemory<byte> data, string sha256Base64, CancellationToken ct) => Task.Run<string?>(() =>
+        public Task<string?> WriteAsync(string remotePath, int index, long offset, ReadOnlyMemory<byte> data, string sha256Base64, CancellationToken ct) => Task.Run(() =>
         {
             using var stop = ct.Register(() => { try { session.Dispose(); } catch (Exception) { } });
             _file ??= session.Sftp.Open(remotePath, FileMode.Open, FileAccess.Write);
@@ -388,7 +388,7 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload
             /* Only a piece the server has confirmed counts as sent. */
             _file.Flush();
             ct.ThrowIfCancellationRequested();
-            return null;
+            return (string?)null;
         }, CancellationToken.None);
 
         public ValueTask DisposeAsync()
