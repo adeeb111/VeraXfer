@@ -161,8 +161,8 @@ internal sealed class DestinationDialog : FormDialog
         foreach (var preset in DeviceCheck.Presets) _deviceCheck.Items.Add(preset.Command);
         _deviceCheck.Text = p.DeviceCheckCommand ?? "";
         _deviceHash = Field("Device check gives", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 });
-        _deviceHash.Items.AddRange(new object[] { "SHA-256", "SHA-512", "MD5" });
-        _deviceHash.SelectedIndex = (int)p.DeviceCheckHash;
+        _deviceHash.Items.AddRange(new object[] { "SHA-256", "SHA-512" });
+        _deviceHash.SelectedIndex = Math.Clamp((int)p.DeviceCheckHash, 0, 1);
         _deviceCheck.SelectedIndexChanged += (_, _) =>
         {
             if (DeviceCheck.Presets.FirstOrDefault(x => x.Command == _deviceCheck.Text) is { } chosen) _deviceHash.SelectedIndex = (int)chosen.Hash;
