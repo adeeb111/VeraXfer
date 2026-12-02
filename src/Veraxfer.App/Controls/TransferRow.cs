@@ -123,7 +123,8 @@ internal sealed class TransferRow : CardPanel
             menu.Items.Add(_job.LinkExpired ? "Continue with copied link" : "Continue with a new link (copied)", null, (_, _) => ContinueWithCopiedLink());
         if (_job.Downloader != null)
             menu.Items.Add("Transfer Doctor…", null, (_, _) => DoctorRequested?.Invoke(this, EventArgs.Empty));
-        menu.Items.Add("Remove from list", null, (_, _) => { _manager.Remove(_job); Removed?.Invoke(this, EventArgs.Empty); Parent?.Controls.Remove(this); Dispose(); });
+        var removeText = JobManager.Leftovers(_job).Count > 0 ? "Remove and delete the unfinished file" : "Remove from list";
+        menu.Items.Add(removeText, null, (_, _) => { _manager.Remove(_job); Removed?.Invoke(this, EventArgs.Empty); Parent?.Controls.Remove(this); Dispose(); });
         menu.Show(_menu, new Point(0, _menu.Height));
     }
 

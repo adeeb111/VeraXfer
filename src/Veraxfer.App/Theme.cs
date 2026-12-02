@@ -166,8 +166,18 @@ internal static class Theme
     }
 
     /// <summary>Windows 11 window chrome: rounded corners and a caption that matches the page, so the window reads as one surface.</summary>
+    /// <summary>The VeraXfer icon (every size from 16 to 256), for windows, the tray and notifications.</summary>
+    public static readonly Icon AppIcon = LoadIcon();
+
+    private static Icon LoadIcon()
+    {
+        using var s = typeof(Theme).Assembly.GetManifestResourceStream("VeraXfer.icon");
+        return s != null ? new Icon(s) : SystemIcons.Application;
+    }
+
     public static void ApplyChrome(Form form, Color caption)
     {
+        form.Icon = AppIcon;
         form.HandleCreated += (_, _) =>
         {
             try
@@ -210,4 +220,10 @@ internal static class Glyph
     public const string Terminal = "\uE756";
     public const string Edit = "\uE70F";
     public const string Eye = "\uE890";
+    public const string Delete = "\uE74D";
+    public const string Star = "\uE734";
+    public const string NewFolder = "\uE8F4";
+    public const string Rename = "\uE8AC";
+    public const string Copy = "\uE8C8";
+    public const string Refresh = "\uE72C";
 }

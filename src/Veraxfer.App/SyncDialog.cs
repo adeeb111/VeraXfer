@@ -93,7 +93,10 @@ internal sealed class SyncDialog : Form
         var options = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 84, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Surface };
         options.Controls.AddRange(new Control[] { _remove, _contents, _showSame });
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 10, 0, 0), BackColor = Theme.Surface };
-        bottom.Controls.AddRange(new Control[] { _run, _preview });
+        var cleanup = Ui.Button("Clean up backups…", width: 160, icon: Glyph.Delete);
+        new ToolTip().SetToolTip(cleanup, "Delete old backup folders that sync left in .veraxfer-removed on the server.");
+        cleanup.Click += (_, _) => { using var dlg = new CleanupDialog(target, remoteFolder); dlg.ShowDialog(this); };
+        bottom.Controls.AddRange(new Control[] { _run, _preview, cleanup });
         Controls.Add(Ui.Card(_list));
         Controls.Add(_bar);
         Controls.Add(_status);

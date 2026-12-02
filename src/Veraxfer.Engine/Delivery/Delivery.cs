@@ -37,6 +37,8 @@ public sealed class DestinationProfile
     public bool AllowRemoteHashCommand { get; set; } = true;
     /// <summary>Off by default: SSH uses strong algorithms only. On (after a warning) for old equipment that offers nothing else.</summary>
     public bool AllowLegacySsh { get; set; }
+    /// <summary>Favourite folders on this server, for the Explorer's star menu.</summary>
+    public List<string> Bookmarks { get; set; } = new();
 
     public string SecretKey => $"dest:{Name}";
     public string JumpSecretKey => $"jump:{Name}";
@@ -52,7 +54,14 @@ public sealed record DestinationCapabilities(
     string HostKeyFingerprint,
     string? Security = null);
 
-public sealed record RemoteEntry(string Name, string FullPath, bool IsDirectory, long Size, DateTime Modified);
+/// <summary>One item in a server folder. Mode is the Unix permission bits (e.g. 0644) when the server tells them.</summary>
+public sealed record RemoteEntry(string Name, string FullPath, bool IsDirectory, long Size, DateTime Modified, int? Mode = null, bool IsLink = false);
+
+/// <summary>Servers whose files have Unix permissions that can be changed (SFTP, SCP, FTP with SITE CHMOD).</summary>
+public interface IRemotePermissions
+{
+    Task SetModeAsync(string remotePath, int mode, CancellationToken ct);
+}
 
 public interface ISecretStore
 {
@@ -241,6 +250,10 @@ public interface IDeliveryTarget : IAsyncDisposable
 
     /// <summary>Creates one folder (its parent must exist); does nothing if it is already there.</summary>
     Task CreateFolderAsync(string remotePath, CancellationToken ct);
+
+    /// <summary>Removes one folder only if it is empty; a folder with anything in it is refused by the server.</summary>
+    Task DeleteEmptyFolderAsync(string remotePath, CancellationToken ct) =>
+        throw new NotSupportedException("This server type can't remove folders.");
 
     /// <summary>
     /// Copies a remote file to localPath. With resumeFrom &gt; 0 the local file is kept and the rest is

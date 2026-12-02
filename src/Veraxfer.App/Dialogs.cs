@@ -369,7 +369,8 @@ internal sealed class SettingsDialog : FormDialog
         var s = manager.Settings;
         _folder = FolderField("Default folder", s.DefaultFolder);
         _jobs = Field("Transfers at once", new NumericUpDown { Minimum = 1, Maximum = 10, Value = s.MaxConcurrentJobs, Width = 80 });
-        _clipboard = Field("", new CheckBox { Text = "Offer to download links I copy", Checked = s.WatchClipboard, AutoSize = true });
+        _clipboard = Field("", new CheckBox { Text = "Offer to download links I copy (read on this PC only, never sent)", Checked = s.WatchClipboard, AutoSize = true });
+        new ToolTip().SetToolTip(_clipboard, "While VeraXfer runs, copied text is checked here for a download link. It is not stored or sent anywhere.");
         _hashes = Field("", new CheckBox { Text = "Look for a .sha256 file next to each download", Checked = s.AutoFindHashes, AutoSize = true });
         _wired = Field("When", new CheckBox { Text = "A cable is plugged in: don't use Wi-Fi or mobile", Checked = s.PreferWired, AutoSize = true });
         _battery = Field("", new CheckBox { Text = "On battery: pause transfers, continue on power", Checked = s.PauseOnBattery, AutoSize = true });
@@ -456,6 +457,9 @@ internal sealed class SettingsDialog : FormDialog
             using var dlg = new WatchFoldersDialog(_manager);
             if (dlg.ShowDialog(this) == DialogResult.OK) WatchFoldersChanged = true;
         };
+        var privacy = new LinkLabel { Text = "What VeraXfer keeps and sends", AutoSize = true, LinkColor = Theme.Accent, Margin = new Padding(0, 6, 0, 3) };
+        privacy.LinkClicked += (_, _) => Shell.OpenUrl(new Uri("https://veraxfer.com/privacy.html"));
+        Field("Privacy", privacy);
         var connect = Field("Browser", Ui.Button("Connect browser", width: 150));
         _browser = Field("", new Label { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) });
         UpdateBrowserText();

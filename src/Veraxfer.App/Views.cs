@@ -273,7 +273,14 @@ internal sealed class DestinationsView : Panel
         var recipes = Ui.Button("Recipes", width: 110, icon: Glyph.List);
         new ToolTip().SetToolTip(recipes, "Saved ways to handle a download: folder, SHA-256 rule, servers, backup.");
         recipes.Click += (_, _) => { using (var dlg = new RecipesDialog(_manager)) dlg.ShowDialog(this); Reload(); };
-        buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget, recipes });
+        var import = Ui.Button("Import", width: 100, icon: Glyph.Import);
+        new ToolTip().SetToolTip(import, "Add the servers saved in FileZilla, WinSCP or PuTTY. Passwords aren't imported.");
+        import.Click += (_, _) =>
+        {
+            using var dlg = new ImportSitesDialog(_manager);
+            if (dlg.ShowDialog(this) == DialogResult.OK) { _status.Text = $"Added {dlg.Added} server{(dlg.Added == 1 ? "" : "s")}."; Reload(); }
+        };
+        buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget, recipes, import });
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         top.Controls.Add(Ui.Note("Servers VeraXfer can deliver to and browse. Passwords are asked for when needed and kept only for the session, unless you tick Remember (then encrypted for your Windows account). Host keys are checked strictly: a changed key stops the connection."));
@@ -332,7 +339,7 @@ internal sealed partial class ExplorerView : Panel
     private readonly ListView _local = Ui.List(("Name", 240), ("Size", 90), ("Modified", 130));
     private readonly ComboBox _server = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
     private readonly TextBox _remotePath = new() { Width = 240 };
-    private readonly ListView _remote = Ui.List(("Name", 240), ("Size", 90), ("Modified", 130));
+    private readonly ListView _remote = Ui.List(("Name", 240), ("Size", 90), ("Modified", 130), ("Permissions", 100));
     private readonly Label _status = Ui.Note("");
     private IDeliveryTarget? _target;
 
@@ -399,6 +406,7 @@ internal sealed partial class ExplorerView : Panel
         termBtn.Click += (_, _) => OpenTerminal();
         actions.Controls.AddRange(new Control[] { uploadBtn, downloadBtn, compareBtn, syncBtn, editBtn, termBtn, _status });
 
+        SetUpFileManager(remoteTop);
         Controls.Add(split);
         Controls.Add(actions);
         VisibleChanged += (_, _) => { if (Visible) ReloadServers(); };
@@ -419,13 +427,8 @@ internal sealed partial class ExplorerView : Panel
         try
         {
             var dir = new DirectoryInfo(path);
-            _local.BeginUpdate();
-            _local.Items.Clear();
-            foreach (var d in dir.GetDirectories().OrderBy(d => d.Name))
-                _local.Items.Add(new ListViewItem(new[] { d.Name + "\\", "", d.LastWriteTime.ToString("yyyy-MM-dd HH:mm") }) { Tag = d });
-            foreach (var f in dir.GetFiles().OrderBy(f => f.Name))
-                _local.Items.Add(new ListViewItem(new[] { f.Name, TransferRow.Format(f.Length), f.LastWriteTime.ToString("yyyy-MM-dd HH:mm") }) { Tag = f });
-            _local.EndUpdate();
+            _localItems = dir.GetFileSystemInfos().ToList();
+            RenderLocal();
             _localPath.Text = dir.FullName;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
@@ -459,11 +462,8 @@ internal sealed partial class ExplorerView : Panel
         try
         {
             var entries = await _target.ListAsync(folder, CancellationToken.None);
-            _remote.BeginUpdate();
-            _remote.Items.Clear();
-            foreach (var e in entries)
-                _remote.Items.Add(new ListViewItem(new[] { e.IsDirectory ? e.Name + "/" : e.Name, e.IsDirectory ? "" : TransferRow.Format(e.Size), e.Modified.ToString("yyyy-MM-dd HH:mm") }) { Tag = e });
-            _remote.EndUpdate();
+            _remoteItems = entries;
+            RenderRemote();
             _remotePath.Text = folder;
             if (entries.Count >= RemoteLimits.MaxListing) _status.Text = $"Showing the first {RemoteLimits.MaxListing:N0} items in this folder.";
         }
@@ -573,7 +573,15 @@ internal sealed class HistoryView : Panel
         {
             if (Selected()?.LocalPath is { } p && File.Exists(p)) Shell.Reveal(p);
         };
-        buttons.Controls.AddRange(new Control[] { receipt, timeline, check, online, copy, open, _count });
+        var delete = Ui.Button("Delete", width: 96, icon: Glyph.Delete);
+        new ToolTip().SetToolTip(delete, "Delete the selected records from History. Downloaded files are not touched.");
+        delete.Click += (_, _) => DeleteSelected();
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Delete from History", null, (_, _) => DeleteSelected());
+        menu.Items.Add("Clear History…", null, (_, _) => ClearAll());
+        _list.ContextMenuStrip = menu;
+        _list.KeyDown += (_, e) => { if (e.KeyCode == Keys.Delete) { DeleteSelected(); e.Handled = true; } };
+        buttons.Controls.AddRange(new Control[] { receipt, timeline, check, online, copy, open, delete, _count });
         /* Buttons work on the selected row: off until one is chosen. */
         void Enable()
         {
@@ -584,6 +592,7 @@ internal sealed class HistoryView : Panel
             check.Enabled = r != null && r.Source.StartsWith("http", StringComparison.OrdinalIgnoreCase);
             copy.Enabled = r?.Sha256 != null;
             open.Enabled = r?.LocalPath is { } lp && File.Exists(lp);
+            delete.Enabled = r != null;
         }
         _list.SelectedIndexChanged += (_, _) => Enable();
         Enable();
@@ -594,6 +603,32 @@ internal sealed class HistoryView : Panel
     }
 
     private TransferRecord? Selected() => _list.SelectedItems.Count == 0 ? null : _list.SelectedItems[0].Tag as TransferRecord;
+
+    private void DeleteSelected()
+    {
+        var chosen = _list.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<TransferRecord>().ToList();
+        if (chosen.Count == 0) return;
+        var what = chosen.Count == 1 ? chosen[0].FileName : $"{chosen.Count} records";
+        if (MessageBox.Show(this, $"Delete {what} from History?\n\nThe downloaded files stay where they are. A File Passport already saved stays valid.",
+                "History", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+        Try(() => _manager.History.Remove(chosen.Select(r => r.Id)));
+    }
+
+    private void ClearAll()
+    {
+        var count = _manager.History.All.Count;
+        if (count == 0) return;
+        if (MessageBox.Show(this, $"Delete all {count} records from History?\n\nThe downloaded files stay where they are. This can't be undone.",
+                "History", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+        Try(() => _manager.History.Clear());
+    }
+
+    private void Try(Func<int> action)
+    {
+        try { action(); }
+        /* History could not be saved (disk full, file locked): nothing was deleted, and saying so is enough. */
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { MessageBox.Show(this, "History couldn't be saved: " + ex.Message, "History"); }
+    }
 
     public void Reload()
     {

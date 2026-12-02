@@ -243,7 +243,18 @@ public class InputBoundsTests
         {
             if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")) continue;
             var text = File.ReadAllText(file);
+            /* Reviewed exceptions, approved by the owner on 2026-12-01 for 0.2.1, each one exact call site:
+               - SFTP RMDIR of one folder: SSH.NET's DeleteDirectory is not recursive and the server refuses a folder
+                 with anything in it (SftpTarget.DeleteEmptyFolderAsync, used by Clean up backups).
+               - Explorer's Delete on this PC sends a folder to the Recycle Bin: recoverable, and confirmed first. */
+            string[] allowed =
+            {
+                "Session.Sftp.DeleteDirectory(remotePath)",
+                "Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(i.FullName, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin)",
+            };
+            foreach (var a in allowed) text = text.Replace(a, "");
             Assert.DoesNotContain("DeleteDirectory(", text);
+            Assert.DoesNotContain("RecycleOption.DeletePermanently", text);
             Assert.False(System.Text.RegularExpressions.Regex.IsMatch(text, @"Directory\.Delete\([^)]*true"), $"recursive delete in {file}");
         }
     }

@@ -153,6 +153,14 @@ public sealed class WebDavTarget : IDeliveryTarget
         using (await Send(HttpMethod.Delete, UriOf(remotePath), ct, allow404: true).ConfigureAwait(false)) { }
     }
 
+    /// <summary>WebDAV DELETE removes a folder with everything in it, so the folder is listed first and refused unless empty.</summary>
+    public async Task DeleteEmptyFolderAsync(string remotePath, CancellationToken ct)
+    {
+        if ((await ListAsync(remotePath, ct).ConfigureAwait(false)).Count > 0)
+            throw new IOException($"{remotePath} isn't empty.");
+        using (await Send(HttpMethod.Delete, UriOf(remotePath, folder: true), ct, allow404: true).ConfigureAwait(false)) { }
+    }
+
     public async Task CreateFolderAsync(string remotePath, CancellationToken ct)
     {
         if (await ExistsAsync(remotePath.TrimEnd('/') + "/", ct).ConfigureAwait(false)) return;

@@ -21,4 +21,4 @@ Needs the .NET 8 SDK. Before committing: `python3 tools/ci_checks.py`.
 
 ## More
 
-[Security policy](SECURITY.md) · [Security docs](docs/security/) · [Changelog](CHANGELOG.md) · [Licence](LICENSE)
+[Security policy](SECURITY.md) · [Privacy](PRIVACY.md) · [Security docs](docs/security/) · [Changelog](CHANGELOG.md) · [Licence](LICENSE)

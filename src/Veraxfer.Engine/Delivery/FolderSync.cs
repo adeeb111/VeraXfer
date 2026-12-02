@@ -163,6 +163,75 @@ public static class FolderSync
         return (backup, moved);
     }
 
+    public sealed record RemovedBatch(string Path, DateTime TakenUtc, int Files, long Bytes);
+
+    /// <summary>The backup folders sync made under <c>.veraxfer-removed</c>, oldest first, with what is in each.</summary>
+    public static async Task<List<RemovedBatch>> ListRemovedAsync(IDeliveryTarget target, string remoteRoot, CancellationToken ct)
+    {
+        var top = RemotePath.Combine(remoteRoot, RemovedFolder);
+        if (!await target.ExistsAsync(top, ct).ConfigureAwait(false)) return new();
+        var batches = new List<RemovedBatch>();
+        foreach (var e in await target.ListAsync(top, ct).ConfigureAwait(false))
+        {
+            /* Only folders this code named; anything else someone put there is left alone. */
+            if (!e.IsDirectory || e.IsLink || !DateTime.TryParseExact(e.Name, "yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var when)) continue;
+            var (files, bytes) = await CountAsync(target, RemotePath.Combine(top, e.Name), 1, ct).ConfigureAwait(false);
+            batches.Add(new RemovedBatch(RemotePath.Combine(top, e.Name), when, files, bytes));
+        }
+        return batches.OrderBy(b => b.TakenUtc).ToList();
+    }
+
+    /// <summary>Backup batches older than the given age.</summary>
+    public static List<RemovedBatch> OlderThan(IEnumerable<RemovedBatch> batches, DateTime nowUtc, TimeSpan age) =>
+        batches.Where(b => nowUtc - b.TakenUtc >= age).ToList();
+
+    /// <summary>
+    /// Permanently deletes one backup batch: its files, then its folders from the deepest up. Links are
+    /// removed as links and never followed. Only paths inside <c>.veraxfer-removed</c> are accepted.
+    /// </summary>
+    public static async Task<int> DeleteBatchAsync(IDeliveryTarget target, string remoteRoot, RemovedBatch batch, CancellationToken ct)
+    {
+        var top = RemotePath.Combine(remoteRoot, RemovedFolder);
+        if (!batch.Path.StartsWith(top + "/", StringComparison.Ordinal) || batch.Path.IndexOf('/', top.Length + 1) >= 0)
+            throw new ArgumentException("Only a backup folder made by sync can be cleaned up.");
+        var deleted = 0;
+        async Task Walk(string folder, int depth)
+        {
+            if (depth > MaxDepth) throw new IOException($"{folder} is nested too deeply to clean up safely.");
+            foreach (var e in await target.ListAsync(folder, ct).ConfigureAwait(false))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (e.Name is "." or "..") continue;
+                var path = RemotePath.Combine(folder, e.Name);
+                if (e.IsDirectory && !e.IsLink) await Walk(path, depth + 1).ConfigureAwait(false);
+                else { await target.DeleteAsync(path, ct).ConfigureAwait(false); deleted++; }
+            }
+            await target.DeleteEmptyFolderAsync(folder, ct).ConfigureAwait(false);
+        }
+        await Walk(batch.Path, 1).ConfigureAwait(false);
+        return deleted;
+    }
+
+    private static async Task<(int Files, long Bytes)> CountAsync(IDeliveryTarget target, string folder, int depth, CancellationToken ct)
+    {
+        if (depth > MaxDepth) return (0, 0);
+        int files = 0;
+        long bytes = 0;
+        foreach (var e in await target.ListAsync(folder, ct).ConfigureAwait(false))
+        {
+            if (e.Name is "." or "..") continue;
+            if (e.IsDirectory && !e.IsLink)
+            {
+                var (f, b) = await CountAsync(target, RemotePath.Combine(folder, e.Name), depth + 1, ct).ConfigureAwait(false);
+                files += f;
+                bytes += b;
+            }
+            else { files++; bytes += e.Size; }
+        }
+        return (files, bytes);
+    }
+
     /// <summary>The server path of a relative path; every segment goes through <see cref="RemotePath.Combine"/>.</summary>
     public static string RemoteOf(string root, string relative) =>
         relative.Split('/', StringSplitOptions.RemoveEmptyEntries).Aggregate(root, RemotePath.Combine);

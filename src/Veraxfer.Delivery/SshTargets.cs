@@ -216,7 +216,7 @@ internal sealed class SshSession : IDisposable
 }
 
 /// <summary>SFTP (and the SCP variant): stage, sha256sum over SSH exec, posix-rename publish.</summary>
-public class SftpTarget : IDeliveryTarget
+public class SftpTarget : IDeliveryTarget, IRemotePermissions
 {
     private readonly ISecretStore _secrets;
     private readonly HostKeyStore _hostKeys;
@@ -414,10 +414,25 @@ public class SftpTarget : IDeliveryTarget
         if (!Session.Sftp.Exists(remotePath)) Session.Sftp.CreateDirectory(remotePath);
     }, ct);
 
+    /// <summary>The server refuses a folder that still has anything in it, so this never removes content.</summary>
+    public Task DeleteEmptyFolderAsync(string remotePath, CancellationToken ct) => Io(() => Session.Sftp.DeleteDirectory(remotePath), ct);
+
+    public Task SetModeAsync(string remotePath, int mode, CancellationToken ct) => Io(() =>
+    {
+        var a = Session.Sftp.GetAttributes(remotePath);
+        a.SetPermissions((short)(mode & 0x1FF));
+        Session.Sftp.SetAttributes(remotePath, a);
+    }, ct);
+
+    private static int ModeOf(Renci.SshNet.Sftp.ISftpFile f) =>
+        (f.OwnerCanRead ? 0x100 : 0) | (f.OwnerCanWrite ? 0x80 : 0) | (f.OwnerCanExecute ? 0x40 : 0) |
+        (f.GroupCanRead ? 0x20 : 0) | (f.GroupCanWrite ? 0x10 : 0) | (f.GroupCanExecute ? 0x8 : 0) |
+        (f.OthersCanRead ? 0x4 : 0) | (f.OthersCanWrite ? 0x2 : 0) | (f.OthersCanExecute ? 0x1 : 0);
+
     public Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct) => Io<IReadOnlyList<RemoteEntry>>(() =>
         Session.Sftp.ListDirectory(folder)
             .Where(f => f.Name is not "." and not "..")
-            .Select(f => new RemoteEntry(f.Name, f.FullName, f.IsDirectory, f.Length, f.LastWriteTimeUtc.ToLocalTime()))
+            .Select(f => new RemoteEntry(f.Name, f.FullName, f.IsDirectory, f.Length, f.LastWriteTimeUtc.ToLocalTime(), ModeOf(f), f.IsSymbolicLink))
             /* Sorted first, then capped: a huge folder shows its first 10,000 by name, not an
                arbitrary 10,000. (The library reads the whole listing either way.) */
             .OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
