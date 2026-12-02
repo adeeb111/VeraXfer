@@ -283,7 +283,10 @@ internal sealed class DestinationsView : Panel
         var many = Ui.Button("Send to many", width: 140, icon: Glyph.Upload);
         new ToolTip().SetToolTip(many, "One file to a group of servers or devices, each verified, with one report.");
         many.Click += (_, _) => { using var dlg = new SendManyDialog(_manager); if (dlg.ShowDialog(this) == DialogResult.OK) _status.Text = "Added to Transfers."; };
-        buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget, recipes, import, many });
+        var lab = Ui.Button("Lab server", width: 120, icon: Glyph.Globe);
+        new ToolTip().SetToolTip(lab, "Let routers and switches fetch files you choose over TFTP or HTTP. Off until you start it; stops by itself.");
+        lab.Click += (_, _) => { using var dlg = new LabServerDialog(); dlg.ShowDialog(this); };
+        buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget, recipes, import, many, lab });
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         top.Controls.Add(Ui.Note("Servers VeraXfer can deliver to and browse. Passwords are asked for when needed and kept only for the session, unless you tick Remember (then encrypted for your Windows account). Host keys are checked strictly: a changed key stops the connection."));
