@@ -49,6 +49,9 @@ public sealed class TransferJob
     public int TryFirst { get; set; }
     public long ProgressBytes { get; internal set; }
     public long? TotalBytes { get; internal set; }
+    /// <summary>Files sent together (a folder upload) share this, so the live view can show them as one grid.</summary>
+    public Guid? Batch { get; init; }
+    public string? BatchName { get; init; }
 
     public string DisplayName => Path.GetFileName(
         Downloader?.FinalPath ?? LocalPath ?? Request?.FileName
@@ -274,10 +277,14 @@ public sealed class JobManager : IDisposable
     }
 
     public TransferJob AddUpload(string localPath, IEnumerable<DestinationProfile> destinations, bool dryRun = false, string? remoteName = null,
-        int maxAtOnce = 0, int tryFirst = 0, bool runAfterCommands = false)
+        int maxAtOnce = 0, int tryFirst = 0, bool runAfterCommands = false, Guid? batch = null, string? batchName = null)
     {
         if (remoteName != null) RemotePath.CheckText(remoteName, "file name");
-        var job = new TransferJob { Kind = JobKind.Upload, DryRun = dryRun, MaxAtOnce = Math.Max(0, maxAtOnce), TryFirst = Math.Max(0, tryFirst) };
+        var job = new TransferJob
+        {
+            Kind = JobKind.Upload, DryRun = dryRun, MaxAtOnce = Math.Max(0, maxAtOnce), TryFirst = Math.Max(0, tryFirst),
+            Batch = batch, BatchName = batchName,
+        };
         job.LocalPath = localPath;
         /* The same server twice would mean two uploads racing over one remote file. */
         /* A server's after-delivery command runs only when it was approved for this job, or set to run without asking. */
@@ -286,6 +293,10 @@ public sealed class JobManager : IDisposable
         Track(job);
         return job;
     }
+
+    /// <summary>The jobs sent together with this one (itself included), in the order they were added.</summary>
+    public IReadOnlyList<TransferJob> BatchOf(TransferJob job) =>
+        job.Batch is { } id ? Jobs.Where(j => j.Batch == id).ToList() : new[] { job };
 
     public TransferJob AddRemoteFetch(DestinationProfile from, string remotePath, string localFolder)
     {

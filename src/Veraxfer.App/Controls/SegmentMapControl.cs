@@ -63,6 +63,25 @@ internal sealed class SegmentMapControl : Control
         }
     }
 
+    /// <summary>Uploads: cells straight from pieces (0..1 each, folded onto the strip), the ones being sent marked.</summary>
+    public void SetFill(IReadOnlyList<float> pieces, Func<int, bool> sending)
+    {
+        if (pieces.Count == 0) return;
+        var cellWidth = Width / (float)CellCount;
+        for (var c = 0; c < CellCount; c++)
+        {
+            var a = c * pieces.Count / CellCount;
+            var b = Math.Max(a + 1, (c + 1) * pieces.Count / CellCount);
+            var f = 0f;
+            var live = false;
+            for (var k = a; k < b && k < pieces.Count; k++) { f += pieces[k]; live |= sending(k); }
+            f = Math.Clamp(f / (b - a), 0f, 1f);
+            if (Math.Abs(f - _fill[c]) < 0.01f && _link[c] == 0 && live == _live[c]) continue;
+            _fill[c] = f; _link[c] = 0; _live[c] = live;
+            Invalidate(new Rectangle((int)(c * cellWidth), 0, (int)Math.Ceiling(cellWidth) + 1, Height));
+        }
+    }
+
     private static void AddDone(float[] fill, double cellBytes, long from, long to)
     {
         var c = (int)(from / cellBytes);
