@@ -448,3 +448,191 @@ internal sealed class DeviceImportDialog : Form
         DialogResult = DialogResult.OK;
     }
 }
+
+/// <summary>
+/// Run a script on every device of a group: send it and run it there, or run a program on this PC once per
+/// device (gNMIc, Python …). The exact command for each device is shown before anything runs.
+/// </summary>
+internal sealed class ScriptRunDialog : Form
+{
+    private static readonly (string Name, string Command)[] DevicePresets =
+    {
+        ("Shell script", "sh {path}"),
+        ("Python", "python3 {path}"),
+        ("Nokia SR OS Python", "pyexec {path}"),
+        ("Own command", "{path}"),
+    };
+
+    private static readonly (string Name, string Program, string Args, string? Variable)[] LocalPresets =
+    {
+        ("gNMIc", "gnmic.exe", "-a {host}:57400 -u {user} capabilities", "GNMIC_PASSWORD"),
+        ("Python script", "python.exe", "my_script.py --host {host} --user {user}", null),
+        ("Own program", "", "{host}", null),
+    };
+
+    private readonly JobManager _manager;
+    private readonly ComboBox _group;
+    private readonly RadioButton _onDevice = new() { Text = "Send it and run it on the devices", AutoSize = true, Checked = true };
+    private readonly RadioButton _onPc = new() { Text = "Run a program on this PC for each device", AutoSize = true, Margin = new Padding(16, 3, 0, 0) };
+    private readonly ComboBox _preset = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
+    private readonly TextBox _file = new() { Width = 380 };
+    private readonly TextBox _command = new() { Width = 520 };
+    private readonly TextBox _variable = new() { Width = 180, PlaceholderText = "e.g. GNMIC_PASSWORD" };
+    private readonly NumericUpDown _atOnce = new() { Minimum = 1, Maximum = 32, Value = 4, Width = 60 };
+    private readonly NumericUpDown _first = new() { Minimum = 0, Maximum = 32, Value = 1, Width = 60 };
+    private readonly NumericUpDown _timeout = new() { Minimum = 5, Maximum = 3600, Value = 120, Width = 80 };
+    private readonly ListView _list = Ui.List(("Device", 170), ("Result", 90), ("Exit", 50), ("Time", 60), ("Command / note", 480));
+    private readonly Label _fileLabel = DevicePicker.Caption("Script");
+    private readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Top, Height = 26, ForeColor = Theme.Muted, BackColor = Theme.Surface };
+    private readonly Button _run = Ui.Button("Run", primary: true, width: 90, icon: Glyph.Play);
+    private readonly FlowLayoutPanel _variableRow;
+    private string? _lastFolder;
+
+    public ScriptRunDialog(JobManager manager)
+    {
+        _manager = manager;
+        DevicePicker.Window(this, "Run script", 900, 640);
+        MinimizeBox = true;
+        _group = DevicePicker.Groups(manager);
+        var browse = Ui.Button("Choose…", width: 100, icon: Glyph.Folder);
+        browse.Click += (_, _) =>
+        {
+            using var pick = new OpenFileDialog { Title = _onDevice.Checked ? "Script to send" : "Program to run", Filter = _onDevice.Checked ? "All files|*.*" : "Programs (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|All files|*.*" };
+            if (pick.ShowDialog(this) != DialogResult.OK) return;
+            _file.Text = pick.FileName;
+            if (_onDevice.Checked) PickByExtension(pick.FileName);
+        };
+        _onDevice.CheckedChanged += (_, _) => ModeChanged();
+        _preset.SelectedIndexChanged += (_, _) => ApplyPreset();
+        var preview = Ui.Button("Preview", width: 100, icon: Glyph.Eye);
+        preview.Click += (_, _) => ShowPreview();
+        _run.Click += async (_, _) => await RunAsync();
+        var open = Ui.Button("Open results", width: 130, icon: Glyph.Folder);
+        open.Click += (_, _) => { if (_lastFolder != null) Shell.Reveal(Path.Combine(_lastFolder, "summary.csv")); };
+        _list.DoubleClick += (_, _) => ShowOutput();
+        _variableRow = DevicePicker.Row(DevicePicker.Caption("Password in variable"), _variable,
+            DevicePicker.Caption("  only for this program, never saved"));
+
+        Controls.Add(Ui.Card(_list));
+        Controls.Add(_status);
+        Controls.Add(DevicePicker.Row(DevicePicker.Caption("At once"), _atOnce, DevicePicker.Caption("  First, alone"), _first,
+            DevicePicker.Caption("  Time limit (s)"), _timeout, preview, _run, open));
+        Controls.Add(_variableRow);
+        Controls.Add(DevicePicker.Row(DevicePicker.Caption("Command"), _command));
+        Controls.Add(DevicePicker.Row(_fileLabel, _file, browse));
+        Controls.Add(DevicePicker.Row(DevicePicker.Caption("Type"), _preset));
+        Controls.Add(DevicePicker.Row(_onDevice, _onPc));
+        Controls.Add(DevicePicker.Row(DevicePicker.Caption("Group"), _group));
+        ModeChanged();
+    }
+
+    private void ModeChanged()
+    {
+        _preset.Items.Clear();
+        if (_onDevice.Checked) foreach (var p in DevicePresets) _preset.Items.Add(p.Name);
+        else foreach (var p in LocalPresets) _preset.Items.Add(p.Name);
+        _fileLabel.Text = _onDevice.Checked ? "Script" : "Program";
+        _variableRow.Visible = !_onDevice.Checked;
+        _file.Text = "";
+        _preset.SelectedIndex = 0;
+        _status.Text = _onDevice.Checked
+            ? "{path} is the script on the device; {name} and {folder} work too."
+            : "{host} {port} {user} {name} are filled in for each device, one argument each. No shell is used.";
+    }
+
+    private void ApplyPreset()
+    {
+        if (_preset.SelectedIndex < 0) return;
+        if (_onDevice.Checked) _command.Text = DevicePresets[_preset.SelectedIndex].Command;
+        else
+        {
+            var p = LocalPresets[_preset.SelectedIndex];
+            _command.Text = p.Args;
+            _variable.Text = p.Variable ?? "";
+            if (_file.Text.Length == 0 && p.Program.Length > 0) _file.PlaceholderText = p.Program;
+        }
+    }
+
+    private void PickByExtension(string file)
+    {
+        var i = Path.GetExtension(file).ToLowerInvariant() switch { ".sh" => 0, ".py" => 1, _ => -1 };
+        if (i >= 0 && _preset.SelectedIndex != 2) _preset.SelectedIndex = i;
+    }
+
+    private ScriptPlan Plan() => new()
+    {
+        Where = _onDevice.Checked ? ScriptWhere.OnDevice : ScriptWhere.OnThisPc,
+        ScriptFile = _onDevice.Checked ? _file.Text : null,
+        Program = _onDevice.Checked ? null : _file.Text,
+        Command = _command.Text.Trim(),
+        PasswordVariable = _onDevice.Checked || _variable.Text.Trim().Length == 0 ? null : _variable.Text.Trim(),
+        AtOnce = (int)_atOnce.Value,
+        TryFirst = (int)_first.Value,
+        TimeoutSeconds = (int)_timeout.Value,
+    };
+
+    private List<DestinationProfile> Devices() => DevicePicker.Members(_manager, _group.SelectedItem as DeviceGroup);
+
+    private void ShowPreview()
+    {
+        _list.Items.Clear();
+        var plan = Plan();
+        foreach (var d in Devices())
+            _list.Items.Add(new ListViewItem(new[] { d.Name, "Will run", "", "", ScriptRun.Preview(d, plan) }) { ForeColor = Theme.Muted });
+        _status.Text = _list.Items.Count == 0 ? "That group has no servers." : "Nothing has run yet. Check each line, then Run.";
+    }
+
+    private async Task RunAsync()
+    {
+        var plan = Plan();
+        var devices = Devices();
+        try { ScriptRun.CheckPlan(plan); }
+        catch (ArgumentException ex) { _status.Text = ex.Message; return; }
+        if (devices.Count == 0) { _status.Text = "That group has no servers."; return; }
+        if (_manager.TargetFactory is not { } connect) return;
+        var where = plan.Where == ScriptWhere.OnDevice ? "on" : "for";
+        if (MessageBox.Show(this, $"Run {where} {devices.Count} device{(devices.Count == 1 ? "" : "s")}" +
+                (plan.TryFirst > 0 ? $", {plan.TryFirst} first and the rest only if they all succeed" : "") + "?\n\n" + ScriptRun.Preview(devices[0], plan),
+                Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+        _run.Enabled = false;
+        _list.Items.Clear();
+        var rows = devices.ToDictionary(d => d.Name, d =>
+        {
+            var item = new ListViewItem(new[] { d.Name, "Waiting", "", "", ScriptRun.Preview(d, plan) }) { ForeColor = Theme.Muted };
+            _list.Items.Add(item);
+            return item;
+        });
+        var progress = new Progress<ScriptResult>(r =>
+        {
+            if (!rows.TryGetValue(r.Device, out var item)) return;
+            item.Tag = r;
+            item.SubItems[1].Text = r.Outcome switch { ScriptOutcome.Ok => "✓ Done", ScriptOutcome.Held => "Held", ScriptOutcome.Failed => "Failed", _ => "Error" };
+            item.SubItems[2].Text = r.ExitCode?.ToString() ?? "";
+            item.SubItems[3].Text = $"{r.Took.TotalSeconds:0.0}s";
+            item.SubItems[4].Text = r.Outcome == ScriptOutcome.Ok ? r.Command : r.Note;
+            item.ForeColor = r.Outcome switch { ScriptOutcome.Ok => Theme.Text, ScriptOutcome.Held => Theme.Muted, _ => Theme.Failure };
+        });
+        _status.Text = $"Running on {devices.Count} devices…";
+        try
+        {
+            var results = await ScriptRun.RunAsync(devices, plan, connect, _manager.Secrets, progress, CancellationToken.None);
+            _lastFolder = ScriptRun.Save(results, DateTime.Now);
+            _status.Text = $"{results.Count(r => r.Outcome == ScriptOutcome.Ok)} done · {results.Count(r => r.Outcome is ScriptOutcome.Failed or ScriptOutcome.Error)} failed · " +
+                           $"{results.Count(r => r.Outcome == ScriptOutcome.Held)} held. Double-click a device for its output.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { _status.Text = ex.Message; }
+        finally { _run.Enabled = true; }
+    }
+
+    private void ShowOutput()
+    {
+        if (_list.SelectedItems.Count == 0 || _list.SelectedItems[0].Tag is not ScriptResult r) return;
+        using var view = new Form();
+        DevicePicker.Window(view, $"{r.Device} · {r.Note}", 820, 560);
+        view.MinimizeBox = true;
+        var box = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, Font = new Font("Consolas", 10f), BorderStyle = BorderStyle.None, BackColor = Theme.Surface, WordWrap = false };
+        box.Text = $"$ {r.Command}\n\n{(r.Output.Length > 0 ? r.Output : "(no output)")}";
+        view.Controls.Add(Ui.Card(box));
+        view.ShowDialog(this);
+    }
+}
