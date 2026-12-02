@@ -221,6 +221,28 @@ internal sealed class SshSession : IDisposable
         }
     }
 
+    /// <summary>A command with its exit code, output and errors; null when the server allows no commands.</summary>
+    public CommandResult? RunFull(string command, TimeSpan timeout)
+    {
+        if (Shell() is not { } shell) return null;
+        try
+        {
+            using var cmd = shell.CreateCommand(command);
+            cmd.CommandTimeout = timeout;
+            var output = cmd.Execute();
+            return new CommandResult((int?)cmd.ExitStatus, output, cmd.Error ?? "");
+        }
+        catch (SshOperationTimeoutException)
+        {
+            return new CommandResult(null, "", $"Stopped waiting after {timeout.TotalSeconds:0} seconds.");
+        }
+        catch (SshException)
+        {
+            _shellUnavailable = true;
+            return null;
+        }
+    }
+
     public void Dispose()
     {
         try { Sftp?.Dispose(); } catch (Exception) { }
@@ -231,7 +253,7 @@ internal sealed class SshSession : IDisposable
 }
 
 /// <summary>SFTP (and the SCP variant): stage, sha256sum over SSH exec, posix-rename publish.</summary>
-public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, IDeviceCheck, IBlockReuse
+public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, IDeviceCheck, IBlockReuse, IRemoteCommand
 {
     private readonly ISecretStore _secrets;
     private readonly HostKeyStore _hostKeys;
@@ -364,6 +386,8 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
 
     /// <summary>A device's own check command over SSH exec; null when the device refuses or the command fails.</summary>
     public Task<string?> RunCheckAsync(string command, CancellationToken ct) => Io(() => Session.Run(command), ct);
+
+    public Task<CommandResult?> RunCommandAsync(string command, TimeSpan timeout, CancellationToken ct) => Io(() => Session.RunFull(command, timeout), ct);
 
     /// <summary>
     /// Changed blocks only: the server copies its current file to the staged name, cuts it to the new size and

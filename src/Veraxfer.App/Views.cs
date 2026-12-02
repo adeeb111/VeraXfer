@@ -287,6 +287,7 @@ internal sealed class DestinationsView : Panel
             var menu = new ContextMenuStrip();
             menu.Items.Add("Send to many…", null, (_, _) => { using var dlg = new SendManyDialog(_manager); if (dlg.ShowDialog(this) == DialogResult.OK) _status.Text = "Added to Transfers."; });
             menu.Items.Add("Check devices…", null, (_, _) => { using var dlg = new FleetCheckDialog(_manager); dlg.ShowDialog(this); });
+            menu.Items.Add("Run script…", null, (_, _) => { using var dlg = new ScriptRunDialog(_manager); dlg.ShowDialog(this); });
             menu.Items.Add("Config backups…", null, (_, _) => { using var dlg = new BackupsDialog(_manager); dlg.ShowDialog(this); });
             menu.Items.Add("Import lab devices…", null, (_, _) =>
             {
