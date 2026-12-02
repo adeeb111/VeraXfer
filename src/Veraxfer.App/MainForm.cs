@@ -102,8 +102,14 @@ internal sealed partial class MainForm : Form
         _timer.Tick += (_, _) => OnTick();
         _timer.Start();
 
-        DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
-        DragDrop += (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] files) UploadFiles(files); };
+        /* Files to upload, or links from a browser to download. While dragging, an outline says which. */
+        DragEnter += (_, e) => OnDragIn(e);
+        _drop.DragEnter += (_, e) => OnDragIn(e);
+        _drop.DragOver += (_, e) => e.Effect = DropKind(e.Data) != null ? DragDropEffects.Copy : DragDropEffects.None;
+        _drop.DragLeave += (_, _) => _drop.Visible = false;
+        _drop.DragDrop += (_, e) => { _drop.Visible = false; OnDrop(e.Data); };
+        DragDrop += (_, e) => { _drop.Visible = false; OnDrop(e.Data); };
+        Controls.Add(_drop);
 
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         Load += (_, _) =>
@@ -321,6 +327,15 @@ internal sealed partial class MainForm : Form
     {
         using var dlg = new AddDownloadDialog(_manager, url);
         if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Request == null) return;
+        if (dlg.Expanded is { } range)
+        {
+            /* A number range: tick which of the links to get. A typed SHA-256 can't belong to all of them. */
+            using var pick = new LinksDialog(range, $"{range.Count} links from the range");
+            if (pick.ShowDialog(this) != DialogResult.OK) return;
+            foreach (var u in pick.Chosen) _manager.AddDownload(WithDefaults(dlg.Request with { Url = u, ExpectedSha256 = null }));
+            ShowSection("Transfers");
+            return;
+        }
         /* A GitHub repository or release page: pick the files from the release instead of downloading the page. */
         if (GitHubReleases.TryParse(dlg.Request.Url.ToString(), out var owner, out var repo, out var tag, out var asset) && asset == null)
         {
@@ -347,11 +362,91 @@ internal sealed partial class MainForm : Form
     };
 
     /// <summary>A URL from the browser extension or the command line: start right away.</summary>
+    private readonly DropOverlay _drop = new() { Dock = DockStyle.Fill, Visible = false, AllowDrop = true };
+
+    /// <summary>"upload" for files, "download" for links, null for anything else.</summary>
+    private static string? DropKind(IDataObject? data)
+    {
+        if (data == null) return null;
+        if (data.GetDataPresent(DataFormats.FileDrop)) return "upload";
+        return DroppedLinks(data).Count > 0 ? "download" : null;
+    }
+
+    /// <summary>http(s) links in what was dropped: a browser gives the link as text and as a URL; text can hold several.</summary>
+    private static List<string> DroppedLinks(IDataObject data)
+    {
+        var text = data.GetData(DataFormats.UnicodeText) as string ?? data.GetData("UniformResourceLocatorW") as string ?? data.GetData(DataFormats.Text) as string ?? "";
+        return text.Split(new[] { '\r', '\n', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)
+            .Where(t => Uri.TryCreate(t, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps))
+            .Distinct().Take(LinkList.MaxLinks).ToList();
+    }
+
+    private void OnDragIn(DragEventArgs e)
+    {
+        var kind = DropKind(e.Data);
+        e.Effect = kind != null ? DragDropEffects.Copy : DragDropEffects.None;
+        if (kind == null) return;
+        _drop.Text = kind == "upload" ? "Drop to upload" : "Drop to download";
+        _drop.Visible = true;
+        _drop.BringToFront();
+    }
+
+    private void OnDrop(IDataObject? data)
+    {
+        if (data == null) return;
+        if (data.GetData(DataFormats.FileDrop) is string[] files) { UploadFiles(files); return; }
+        var links = DroppedLinks(data);
+        if (links.Count == 1) { QueueUrl(links[0], null, null, null); return; }
+        if (links.Count == 0) return;
+        using var pick = new LinksDialog(links.Select(l => new Uri(l)), $"{links.Count} links");
+        if (pick.ShowDialog(this) == DialogResult.OK) foreach (var u in pick.Chosen) QueueUrl(u.ToString(), null, null, null);
+    }
+
+    /// <summary>The "Download all links" bookmark copied a list: show it to tick from. Nothing starts on its own.</summary>
+    public void ShowLinksFromClipboard()
+    {
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+        var links = LinkList.Parse(Ui.TryClipboardText());
+        if (links == null)
+        {
+            MessageBox.Show(this, "No link list was found. Click the VeraXfer bookmark on the page again.", "VeraXfer");
+            return;
+        }
+        using var pick = new LinksDialog(links, $"{links.Count} links on the page");
+        if (pick.ShowDialog(this) != DialogResult.OK) return;
+        foreach (var u in pick.Chosen) QueueUrl(u.ToString(), null, null, null);
+    }
+
+    /// <summary>Set by "Refresh address": the next link from the browser or the clipboard continues this download.</summary>
+    private TransferJob? _awaitingRefresh;
+
+    internal void AwaitRefresh(TransferJob job)
+    {
+        _awaitingRefresh = job;
+        MessageBox.Show(this, "Click the download link again in your browser (or copy it).\n\nVeraXfer gives the fresh address to this download and carries on from where it stopped.",
+            "Refresh address", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
     public void QueueUrl(string url, string? referrer, string? cookie, string? userAgent, string? fileName = null)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
             if (IsHandleCreated) BeginInvoke(new Action(() => MessageBox.Show(this, "That link could not be downloaded: only http and https addresses work.", "VeraXfer")));
+            return;
+        }
+        /* "Refresh address" is waiting: this link carries that download on (the downloader checks it's the same file). */
+        if (_awaitingRefresh is { } waiting && !waiting.Removed)
+        {
+            _awaitingRefresh = null;
+            var fresh = uri;
+            if (IsHandleCreated) BeginInvoke(new Action(async () =>
+            {
+                /* Pausing takes a moment: wait for it rather than drop the fresh link. */
+                for (var i = 0; i < 20 && !_manager.UseNewLink(waiting, fresh); i++) await Task.Delay(500);
+                if (waiting.Request?.Url != fresh) MessageBox.Show(this, "That download couldn't take the new address. Try Refresh address again.", "VeraXfer");
+                ShowSection("Transfers");
+            }));
             return;
         }
         /* The same file whose link ran out: continue that download with the fresh link instead of starting another. */
@@ -469,6 +564,7 @@ internal sealed partial class MainForm : Form
     private void AddRow(TransferJob job)
     {
         var row = new TransferRow(_manager, job) { Width = RowWidth, Margin = new Padding(0, 0, 0, 6) };
+        row.RefreshRequested += (_, _) => AwaitRefresh(row.Job);
         row.DoctorRequested += (_, _) =>
         {
             if (job.Downloader == null) return;

@@ -18,9 +18,10 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        // Chrome/Edge start the native host with the caller origin as the first argument.
-        if (args.Length > 0 && args[0].StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase))
-            return NativeHost.Run(args[0]);
+        // Chrome/Edge start the native host with the caller origin; Firefox with the manifest path and the extension ID.
+        if (args.Length > 0 && (args[0].StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)
+                                || (args.Length > 1 && args[1] == NativeHost.FirefoxId)))
+            return NativeHost.Run(args);
 
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => Crash(e.Exception, fatal: false);
@@ -29,12 +30,14 @@ internal static class Program
 
         using var mutex = new Mutex(true, MutexName, out var first);
         var url = args.FirstOrDefault(a => a.StartsWith("http", StringComparison.OrdinalIgnoreCase));
+        /* veraxfer://links (the "Download all links" bookmark): only ever opens the list to tick from. */
+        var links = args.Any(a => a.StartsWith("veraxfer:", StringComparison.OrdinalIgnoreCase));
         if (!first)
         {
             // Already running: hand over the URL (or just bring it forward) and exit.
             /* The first copy may still be starting: keep trying for about 10 seconds, and say so
                if the link could not be handed over, instead of losing it silently. */
-            var message = url != null ? $"url\n{url}" : "show";
+            var message = links ? "links" : url != null ? $"url\n{url}" : "show";
             for (var attempt = 0; attempt < 6 && !TrySend(message, 1500); attempt++) Thread.Sleep(250);
             return 0;
         }
@@ -42,6 +45,7 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         var form = new MainForm();
         if (url != null) form.QueueUrl(url, null, null, null);
+        if (links) form.Shown += (_, _) => form.ShowLinksFromClipboard();
         Application.Run(form);
         return 0;
     }

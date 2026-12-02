@@ -87,6 +87,9 @@ internal sealed partial class MainForm
             case "url":
                 QueueUrl(body.Trim(), null, null, null);
                 break;
+            case "links":
+                BeginInvoke(new Action(ShowLinksFromClipboard));
+                break;
             case "json":
                 using (var doc = JsonDocument.Parse(body))
                 {
