@@ -37,7 +37,7 @@ internal sealed class InspectorForm : Form
         _map = new TransferMap(job, () => manager.Limiter.LimitMbps, () => manager.UploadLimiter.LimitMbps) { Dock = DockStyle.Fill, LinkIndex = IndexOfLink };
         _mapHost.Controls.Add(_map);
         _journey = new JourneyStrip(job) { Dock = DockStyle.Top };
-        _live = new LiveView(job, IndexOfLink) { Dock = DockStyle.Fill };
+        _live = new LiveView(job, IndexOfLink) { Dock = DockStyle.Fill, Polite = manager.Polite };
         _liveCard.Height = _live.PreferredHeight + 8;
         _liveCard.Controls.Add(_live);
         _mapHost.Height = _map.PreferredHeight;

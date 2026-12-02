@@ -214,3 +214,79 @@ public static class ParallelUploader
 
     private static long Length(UploadRecord r, int index) => Math.Min(r.PieceSize, r.Size - (long)index * r.PieceSize);
 }
+
+/// <summary>
+/// A server that can copy its current file to the staged name and hash it in blocks on its side, so only
+/// the blocks that changed need sending (SFTP with a shell: cp, truncate, dd and sha256sum).
+/// </summary>
+public interface IBlockReuse
+{
+    /// <summary>
+    /// Copies <paramref name="from"/> to <paramref name="to"/>, cuts it to <paramref name="size"/>, and returns the
+    /// SHA-256 (hex) of each block. Null when the server can't, in which case everything is sent.
+    /// </summary>
+    Task<IReadOnlyList<string>?> SeedFromAsync(string from, string to, long size, long blockSize, int blocks, CancellationToken ct);
+}
+
+/// <summary>
+/// Changed blocks only: fixed 4 MB blocks, compared by SHA-256 on both sides. Blocks that match are marked
+/// done in the upload record and not sent. The whole file's SHA-256 is checked afterwards as always, so a
+/// wrong match can never publish a bad file.
+/// </summary>
+public static class ChangedBlocks
+{
+    public const long BlockSize = 4 * 1024 * 1024;
+
+    /// <summary>The SHA-256 (hex, lower case) of each block of the local file.</summary>
+    public static async Task<List<string>> LocalHashesAsync(string path, long blockSize, CancellationToken ct)
+    {
+        var hashes = new List<string>();
+        var buffer = new byte[blockSize];
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.Asynchronous);
+        while (true)
+        {
+            var read = 0;
+            while (read < buffer.Length)
+            {
+                var n = await file.ReadAsync(buffer.AsMemory(read), ct).ConfigureAwait(false);
+                if (n == 0) break;
+                read += n;
+            }
+            if (read == 0 && hashes.Count > 0) break;
+            hashes.Add(Convert.ToHexString(SHA256.HashData(buffer.AsSpan(0, read))).ToLowerInvariant());
+            if (read < buffer.Length) break;
+        }
+        return hashes;
+    }
+
+    /// <summary>
+    /// Marks the blocks that are the same on both sides as done. Returns how many. A block counts only when the
+    /// server gave a hash for it; the piece hash kept is the local one, in the record's base64 form.
+    /// </summary>
+    public static int MarkSame(UploadRecord record, IReadOnlyList<string> local, IReadOnlyList<string> remote)
+    {
+        var same = 0;
+        for (var i = 0; i < Math.Min(record.PieceCount, Math.Min(local.Count, remote.Count)); i++)
+        {
+            if (!string.Equals(local[i], remote[i], StringComparison.OrdinalIgnoreCase)) continue;
+            record.Done[i] = null;
+            record.PieceSha256[i] = Convert.ToBase64String(Convert.FromHexString(local[i]));
+            same++;
+        }
+        return same;
+    }
+
+    /// <summary>The server's answer: one hex SHA-256 per line (sha256sum's "hash  -"), exactly the expected count.</summary>
+    public static List<string>? ParseHashes(string? output, int expected)
+    {
+        if (output == null) return null;
+        var hashes = new List<string>();
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var first = line.Split(' ', 2)[0];
+            if (first.Length != 64 || !first.All(Uri.IsHexDigit)) return null;
+            hashes.Add(first.ToLowerInvariant());
+        }
+        return hashes.Count == expected ? hashes : null;
+    }
+}

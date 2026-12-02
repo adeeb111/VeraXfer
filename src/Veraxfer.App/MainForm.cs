@@ -48,6 +48,9 @@ internal sealed partial class MainForm : Form
     private readonly DestinationsView _destinations;
     private readonly HistoryView _history;
     private readonly CertificatesView _certificates;
+    private readonly System.Windows.Forms.Timer _politeTimer = new() { Interval = 1000 };
+    private long _lastAdapterBytes = -1;
+    private DateTime _lastAdapterRead;
     private readonly System.Windows.Forms.Timer _certTimer = new() { Interval = 6 * 60 * 60 * 1000 };
     private readonly CancellationTokenSource _pipeCts = new();
     private readonly List<TransferJob> _pausedBySleep = new();
@@ -100,6 +103,9 @@ internal sealed partial class MainForm : Form
         _manager.JobChanged += (_, job) => { if (IsHandleCreated && _passportFor.ContainsKey(job.Id)) BeginInvoke(new Action(() => WritePassportIfDone(job))); };
         _transfers.Resize += (_, _) => { foreach (Control c in _transfers.Controls) if (c is TransferRow) c.Width = RowWidth; };
         _timer.Tick += (_, _) => OnTick();
+        /* Runs while minimised too: polite mode matters most when the window is out of sight. */
+        _politeTimer.Tick += (_, _) => PoliteTick();
+        _politeTimer.Start();
         _timer.Start();
 
         /* Files to upload, or links from a browser to download. While dragging, an outline says which. */
@@ -493,7 +499,8 @@ internal sealed partial class MainForm : Form
         }
         using var pick = new PickDestinationsDialog(_manager);
         if (pick.ShowDialog(this) != DialogResult.OK || pick.Selected.Count == 0) return;
-        foreach (var f in list) _manager.AddUpload(f, pick.Selected);
+        if (AfterCommands.Ask(this, pick.Selected) is not { } runAfter) return;
+        foreach (var f in list) _manager.AddUpload(f, pick.Selected, runAfterCommands: runAfter);
         ShowSection("Transfers");
     }
 
@@ -773,6 +780,36 @@ internal sealed partial class MainForm : Form
     }
 
     // ---- refresh -----------------------------------------------------------------------
+
+    private void PoliteTick()
+    {
+        if (!_manager.Settings.PoliteNetwork && !_manager.Polite.Yielding) { _lastAdapterBytes = -1; return; }
+        var now = DateTime.UtcNow;
+        var total = AdapterBytes();
+        if (_lastAdapterBytes >= 0 && total >= _lastAdapterBytes)
+            _manager.PoliteTick(total - _lastAdapterBytes, (now - _lastAdapterRead).TotalSeconds);
+        _lastAdapterBytes = total;
+        _lastAdapterRead = now;
+    }
+
+    /// <summary>Bytes in and out on every connected adapter (loopback and tunnels left out), since Windows started.</summary>
+    private static long AdapterBytes()
+    {
+        long total = 0;
+        try
+        {
+            foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up
+                    || nic.NetworkInterfaceType is System.Net.NetworkInformation.NetworkInterfaceType.Loopback
+                        or System.Net.NetworkInformation.NetworkInterfaceType.Tunnel) continue;
+                var stats = nic.GetIPStatistics();
+                total += stats.BytesReceived + stats.BytesSent;
+            }
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException) { }
+        return total;
+    }
 
     private void OnTick()
     {
