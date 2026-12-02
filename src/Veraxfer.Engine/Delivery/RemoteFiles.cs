@@ -160,3 +160,90 @@ public sealed class NaturalComparer : IComparer<string>
         return (a.Length - i).CompareTo(b.Length - j);
     }
 }
+
+/// <summary>
+/// The filter box over a file list: words separated by spaces; a file shows when its name contains any word,
+/// or matches a pattern like *.iso or log?.txt. Empty shows everything. Folders always show, so you can still move around.
+/// </summary>
+public static class NameFilter
+{
+    public static bool Shows(string name, bool isFolder, string? filter)
+    {
+        if (isFolder || string.IsNullOrWhiteSpace(filter)) return true;
+        foreach (var word in filter.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (word.IndexOfAny(new[] { '*', '?' }) >= 0)
+            {
+                if (Wildcard(name, word)) return true;
+            }
+            else if (name.Contains(word, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    private static bool Wildcard(string name, string pattern)
+    {
+        /* Simple * and ? matching, no regex, so a typed pattern can't be slow. */
+        int n = 0, p = 0, star = -1, mark = 0;
+        while (n < name.Length)
+        {
+            if (p < pattern.Length && (pattern[p] == '?' || char.ToLowerInvariant(pattern[p]) == char.ToLowerInvariant(name[n]))) { n++; p++; }
+            else if (p < pattern.Length && pattern[p] == '*') { star = p++; mark = n; }
+            else if (star >= 0) { p = star + 1; n = ++mark; }
+            else return false;
+        }
+        while (p < pattern.Length && pattern[p] == '*') p++;
+        return p == pattern.Length;
+    }
+}
+
+/// <summary>The size of a folder, counted only when asked. Links are not followed; counting stops at a limit.</summary>
+public sealed record FolderTotal(long Bytes, int Files, int Folders, bool Partial);
+
+public static class FolderSize
+{
+    public const int MaxItems = 200_000;
+
+    public static async Task<FolderTotal> RemoteAsync(IDeliveryTarget target, string folder, CancellationToken ct)
+    {
+        long bytes = 0;
+        int files = 0, folders = 0, seen = 0;
+        var queue = new Queue<string>();
+        queue.Enqueue(folder);
+        while (queue.Count > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            var entries = await target.ListAsync(queue.Dequeue(), ct).ConfigureAwait(false);
+            foreach (var e in entries)
+            {
+                if (++seen > MaxItems) return new FolderTotal(bytes, files, folders, true);
+                if (e.IsLink) continue;
+                if (e.IsDirectory) { folders++; queue.Enqueue(e.FullPath); }
+                else { files++; bytes += Math.Max(0, e.Size); }
+            }
+            /* A listing cut at the server limit means the total is a lower bound. */
+            if (entries.Count >= RemoteLimits.MaxListing) return new FolderTotal(bytes, files, folders, true);
+        }
+        return new FolderTotal(bytes, files, folders, false);
+    }
+
+    public static FolderTotal Local(string folder, CancellationToken ct)
+    {
+        long bytes = 0;
+        int files = 0, folders = 0, seen = 0;
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+        };
+        foreach (var i in new DirectoryInfo(folder).EnumerateFileSystemInfos("*", options))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (++seen > MaxItems) return new FolderTotal(bytes, files, folders, true);
+            if (i is FileInfo f) { files++; bytes += f.Length; }
+            else folders++;
+        }
+        return new FolderTotal(bytes, files, folders, false);
+    }
+}

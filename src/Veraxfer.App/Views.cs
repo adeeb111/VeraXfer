@@ -457,6 +457,7 @@ internal sealed partial class ExplorerView : Panel
             _status.Text = ex.Message;
             _target = null;
         }
+        RenderTabs();
     }
 
     private async Task LoadRemoteAsync(string folder)

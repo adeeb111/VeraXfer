@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using FluentFTP;
 using FluentFTP.Exceptions;
+using FluentFTP.Proxy;
 using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Download;
 
@@ -36,6 +37,25 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
 
     private string _certFingerprint = "";
 
+    private AsyncFtpClient NewClient(string password)
+    {
+        if (Profile.Proxy == ProxyKind.None || string.IsNullOrWhiteSpace(Profile.ProxyHost))
+            return new AsyncFtpClient(Profile.Host, Profile.Username, password, Profile.Port);
+        if (Profile.FtpActive)
+            throw new InvalidOperationException($"{Profile.Name}: FTP active mode can't work through a proxy. Turn one of them off.");
+        var proxy = new FtpProxyProfile
+        {
+            ProxyHost = Profile.ProxyHost,
+            ProxyPort = Profile.ProxyPort,
+            FtpHost = Profile.Host,
+            FtpPort = Profile.Port,
+            FtpCredentials = new System.Net.NetworkCredential(Profile.Username, password),
+        };
+        return Profile.Proxy == ProxyKind.Socks5
+            ? new FluentFTP.Proxy.AsyncProxy.AsyncFtpClientSocks5Proxy(proxy)
+            : new FluentFTP.Proxy.AsyncProxy.AsyncFtpClientHttp11Proxy(proxy);
+    }
+
     public async Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct)
     {
         if (_client == null)
@@ -45,7 +65,7 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
                 throw new InvalidOperationException($"{Profile.Name} uses plain FTP, which is unencrypted. Edit the server and confirm, or switch it to FTPS or SFTP.");
             var password = _secrets.Obtain(Profile.SecretKey, $"Password for {Profile.Username}@{Profile.Host} ({Profile.Name})")
                            ?? throw new UnauthorizedAccessException($"No password for {Profile.Name}. VeraXfer asks for it only when someone is there to type it.");
-            var client = new AsyncFtpClient(Profile.Host, Profile.Username, password, Profile.Port);
+            var client = NewClient(password);
             client.Config.ConnectTimeout = 20000;
             client.Config.ReadTimeout = 20000;              /* a server that stops answering cannot hold VeraXfer forever */
             client.Config.DataConnectionConnectTimeout = 20000;
@@ -56,6 +76,10 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
             /* Passive data connections always go to the server VeraXfer is talking to, never to an
                address the server names in its reply (which could point anywhere on your network). */
             client.Config.DataConnectionType = FtpDataConnectionType.PASVUSE;
+            /* Active mode: the server connects back to this PC. Only for old servers that refuse passive;
+               chosen per server, never automatic, and never through a proxy (it can't carry the call back). */
+            if (Profile.FtpActive && Profile.Proxy == ProxyKind.None)
+                client.Config.DataConnectionType = FtpDataConnectionType.AutoActive;
             if (Encrypted)
             {
                 /* Only TLS 1.2 and 1.3 are offered, so the password never crosses an older version: the

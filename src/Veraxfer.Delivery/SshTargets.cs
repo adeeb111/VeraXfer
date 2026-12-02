@@ -33,7 +33,7 @@ internal sealed class SshSession : IDisposable
         {
             var jumpUser = p.JumpUser ?? p.Username;
             var jumpInfo = Connection(p.JumpHost!, p.JumpPort, jumpUser, p, secrets, p.JumpSecretKey,
-                $"Password for {jumpUser}@{p.JumpHost} (jump host for {p.Name})", timeout);
+                $"Password for {jumpUser}@{p.JumpHost} (jump host for {p.Name})", timeout, viaProxy: true);
             _jump = new SshClient(jumpInfo);
             AttachHostKeyCheck(_jump, p.JumpHost!, p.JumpPort, hostKeys, _ => { }, Refused);
             Authenticate(_jump, secrets, p.JumpSecretKey);
@@ -45,7 +45,9 @@ internal sealed class SshSession : IDisposable
             port = (int)_tunnel.BoundPort;
         }
 
-        Info = Connection(host, port, p.Username, p, secrets, p.SecretKey, $"Password for {p.Username}@{p.Host} ({p.Name})", timeout);
+        /* Through a jump host only the first hop uses the proxy; the second runs inside the tunnel. */
+        Info = Connection(host, port, p.Username, p, secrets, p.SecretKey, $"Password for {p.Username}@{p.Host} ({p.Name})", timeout,
+            viaProxy: _jump == null);
         // SFTP is the one connection a transfer needs; the command channel is opened later, only if used, so
         // SFTP-only servers (ForceCommand internal-sftp) work. The host key is checked against the real
         // destination name, even through a tunnel.
@@ -112,7 +114,7 @@ internal sealed class SshSession : IDisposable
     /// key is encrypted. Password: asked for when not known. Nothing is asked for a method that does not need it.
     /// </summary>
     private static ConnectionInfo Connection(string host, int port, string user, DestinationProfile p, ISecretStore secrets,
-        string key, string prompt, TimeSpan timeout)
+        string key, string prompt, TimeSpan timeout, bool viaProxy)
     {
         AuthenticationMethod auth;
         switch (p.Auth)
@@ -141,10 +143,22 @@ internal sealed class SshSession : IDisposable
                 auth = new PasswordAuthenticationMethod(user, password);
                 break;
         }
-        var info = new ConnectionInfo(host, port, user, auth) { Timeout = timeout };
+        var proxy = viaProxy ? ProxyOf(p) : ProxyTypes.None;
+        /* The proxy gets no user name or password: VeraXfer never stores a proxy secret. */
+        var info = proxy == ProxyTypes.None
+            ? new ConnectionInfo(host, port, user, auth) { Timeout = timeout }
+            : new ConnectionInfo(host, port, user, proxy, p.ProxyHost!, p.ProxyPort, null!, null!, auth) { Timeout = timeout };
         if (!p.AllowLegacySsh) SshAlgorithms.StrongOnly(info);
         return info;
     }
+
+    internal static ProxyTypes ProxyOf(DestinationProfile p) =>
+        string.IsNullOrWhiteSpace(p.ProxyHost) ? ProxyTypes.None : p.Proxy switch
+        {
+            ProxyKind.Socks5 => ProxyTypes.Socks5,
+            ProxyKind.Http => ProxyTypes.Http,
+            _ => ProxyTypes.None,
+        };
 
     /// <summary>Identities from the Windows OpenSSH agent, else from Pageant. Signing happens inside the agent.</summary>
     private static IPrivateKeySource[] AgentKeys()
