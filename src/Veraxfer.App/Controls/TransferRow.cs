@@ -58,7 +58,8 @@ internal sealed class TransferRow : CardPanel
         if (w < 300) return; /* not laid out yet */
         var x = Padding.Left;
         var top = Padding.Top;
-        var showMap = _job.Kind == JobKind.Download;
+        /* Downloads show their segments; uploads their pieces (or plain progress), so every row shows the file. */
+        var showMap = _job.Kind is JobKind.Download or JobKind.Upload;
         var inspectW = _inspect.PreferredWidthFor();
         _inspect.Visible = inspectW > 0;
         var right = x + w;
@@ -181,6 +182,7 @@ internal sealed class TransferRow : CardPanel
             _speed.Text = d?.State == DownloadState.Downloading ? Units.Speed(d.Speed.Current).Trim() : "";
 
         if (d != null && total > 0) _map.SetSegments(total, d.Segments, IndexOfLink);
+        else if (_job.Kind == JobKind.Upload) UploadStrip(done, total);
 
         // The Doctor speaks while a transfer runs or when it failed; finished rows stay quiet
         // (the verdict is kept in History).
@@ -208,6 +210,23 @@ internal sealed class TransferRow : CardPanel
         {
             _badge.Location = new Point(Padding.Left + ClientSize.Width - Padding.Horizontal - _badge.Width, _verdict.Top - 2);
         }
+    }
+
+    /// <summary>The slowest destination's pieces when it sends in parallel; otherwise how far it has got.</summary>
+    private void UploadStrip(long done, long total)
+    {
+        var slowest = _job.Deliveries.Where(r => !r.Succeeded).OrderBy(r => r.BytesSent).FirstOrDefault();
+        if (slowest?.Parallel is { Pieces: > 0 } p)
+        {
+            _map.SetFill(p.Fill, k => p.Fill[k] is > 0 and < 1);
+            return;
+        }
+        var finished = _job.State == JobState.Completed;
+        var share = finished ? 1f : total > 0 ? (float)Math.Clamp((double)done / total, 0, 1) : 0f;
+        var cells = new float[SegmentMapControl.CellCount];
+        for (var c = 0; c < cells.Length; c++) cells[c] = Math.Clamp(share * cells.Length - c, 0f, 1f);
+        var edge = (int)(share * cells.Length);
+        _map.SetFill(cells, c => _job.State == JobState.Delivering && c == edge);
     }
 
     private static string DeliveryLine(DeliveryRun r)

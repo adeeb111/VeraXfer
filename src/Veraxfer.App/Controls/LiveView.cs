@@ -56,13 +56,18 @@ internal sealed class LiveView : Control
         Disposed += (_, _) => _flow.Dispose();
     }
 
-    public int PreferredHeight => _job.Deliveries.Count > 1 ? 760 : 660;
+    public int PreferredHeight => (_job.Deliveries.Count > 1 ? 760 : 660) + (Batch?.Invoke().Count > 1 ? 130 : 0);
+
+    /// <summary>The files sent together with this one (a folder upload), for the file grid.</summary>
+    public Func<IReadOnlyList<TransferJob>>? Batch { get; init; }
+    private IReadOnlyList<TransferJob> _batch = Array.Empty<TransferJob>();
 
     /// <summary>Called once a second: reads the transfer and the PC, then repaints.</summary>
     public void Sync()
     {
         var d = _job.Downloader;
         _upload = _job.Kind == JobKind.Upload || (_job.State == JobState.Delivering && d?.State == DownloadState.Completed);
+        _batch = Batch?.Invoke() ?? Array.Empty<TransferJob>();
         _res = _sampler.Sample();
         if (!_upload && d != null)
         {
@@ -171,6 +176,7 @@ internal sealed class LiveView : Control
         y = LimitLine(g, y);
         y = PiecesGrid(g, y + 6);
         if (_job.Deliveries.Count > 1) y = Destinations(g, y + 12);
+        if (_batch.Count > 1) y = Files(g, y + 12);
         y = Disk(g, y + 14);
         y = Graph(g, y + 16);
         Pipe(g, y + 14);
@@ -272,6 +278,51 @@ internal sealed class LiveView : Control
         if (runs.Count > shown)
             TextRenderer.DrawText(g, $"+{runs.Count - shown} more", Theme.Small, new Point(Pad, y + rows * (size + gap)), Theme.Muted, TextFormatFlags.NoPadding);
         return y + rows * (size + gap) + (runs.Count > shown ? 18 : 0);
+    }
+
+    /// <summary>
+    /// A folder upload: one cell per file, filling as it is sent, solid with a tick when verified, an amber ring when it
+    /// failed. This file has a dark ring. Hover isn't needed: the counts are in the label.
+    /// </summary>
+    private int Files(Graphics g, int y)
+    {
+        var done = _batch.Count(j => j.State == JobState.Completed);
+        var failed = _batch.Count(j => j.State is JobState.Failed or JobState.PartlyDelivered or JobState.VerificationFailed);
+        var name = _job.BatchName is { Length: > 0 } n ? n + " · " : "";
+        Label(g, $"{name}{_batch.Count} files · {done} done" + (failed > 0 ? $" · {failed} failed" : ""), y);
+        y += 22;
+        const int size = 14, gap = 4;
+        var perRow = Math.Max(1, (W + gap) / (size + gap));
+        var shown = Math.Min(_batch.Count, perRow * 5);
+        using var empty = new SolidBrush(Theme.CellEmpty);
+        using var fill = new SolidBrush(Theme.Accent);
+        using var warn = new Pen(Amber, 2f);
+        using var self = new Pen(Theme.Text, 1.4f);
+        for (var i = 0; i < shown; i++)
+        {
+            var j = _batch[i];
+            var rect = new RectangleF(Pad + i % perRow * (size + gap), y + i / perRow * (size + gap), size, size);
+            using (var path = Theme.Rounded(rect, 3)) g.FillPath(empty, path);
+            var share = j.State == JobState.Completed ? 1f
+                : j.TotalBytes is > 0 && j.State == JobState.Delivering && j.Deliveries.Count > 0
+                    ? (float)Math.Clamp((double)j.Deliveries.Min(r => r.Succeeded ? j.TotalBytes.Value : r.BytesSent) / j.TotalBytes.Value, 0, 1)
+                    : 0f;
+            if (share > 0)
+            {
+                var state = g.Save();
+                using (var clip = Theme.Rounded(rect, 3)) g.SetClip(clip);
+                g.FillRectangle(fill, rect.X, rect.Bottom - rect.Height * share, rect.Width, rect.Height * share);
+                g.Restore(state);
+            }
+            if (j.State is JobState.Failed or JobState.PartlyDelivered or JobState.VerificationFailed)
+                using (var path = Theme.Rounded(RectangleF.Inflate(rect, -1, -1), 3)) g.DrawPath(warn, path);
+            else if (ReferenceEquals(j, _job))
+                using (var path = Theme.Rounded(RectangleF.Inflate(rect, -0.7f, -0.7f), 3)) g.DrawPath(self, path);
+        }
+        var rows = (shown + perRow - 1) / perRow;
+        if (_batch.Count > shown)
+            TextRenderer.DrawText(g, $"+{_batch.Count - shown} more", Theme.Small, new Point(Pad, y + rows * (size + gap)), Theme.Muted, TextFormatFlags.NoPadding);
+        return y + rows * (size + gap) + (_batch.Count > shown ? 18 : 0);
     }
 
     private int Disk(Graphics g, int y)

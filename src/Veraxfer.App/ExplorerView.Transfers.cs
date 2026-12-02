@@ -87,6 +87,9 @@ internal sealed partial class ExplorerView
             }
 
             if (AfterCommands.Ask(this, new[] { p }) is not { } runAfter) return;
+            /* Several files sent in one go show as one grid in the live view. */
+            Guid? batch = plan.Count > 1 ? Guid.NewGuid() : null;
+            var batchName = items.Count == 1 ? items[0].Name : $"{plan.Count} files";
             Conflict? forAll = null;
             var added = 0;
             var skipped = 0;
@@ -102,7 +105,7 @@ internal sealed partial class ExplorerView
                     if (choice == Conflict.KeepBoth) remoteName = FreeName(file.Name, names);
                 }
                 names.Add(remoteName ?? file.Name);
-                _manager.AddUpload(file.FullName, new[] { JobManager.WithFolder(p, dir) }, remoteName: remoteName, runAfterCommands: runAfter);
+                _manager.AddUpload(file.FullName, new[] { JobManager.WithFolder(p, dir) }, remoteName: remoteName, runAfterCommands: runAfter, batch: batch, batchName: batchName);
                 added++;
             }
             _status.Text = $"{added} upload{(added == 1 ? "" : "s")} added to Transfers{(skipped > 0 ? $", {skipped} skipped" : "")}.";
@@ -145,6 +148,9 @@ internal sealed partial class ExplorerView
             if (plan.Count >= MaxFiles) _status.Text = $"Only the first {MaxFiles:N0} files are fetched in one go.";
 
             if (AfterCommands.Ask(this, new[] { p }) is not { } runAfter) return;
+            /* Several files sent in one go show as one grid in the live view. */
+            Guid? batch = plan.Count > 1 ? Guid.NewGuid() : null;
+            var batchName = items.Count == 1 ? items[0].Name : $"{plan.Count} files";
             Conflict? forAll = null;
             var added = 0;
             var skipped = 0;
