@@ -323,11 +323,13 @@ internal sealed class AddDownloadDialog : FormDialog
     private readonly CheckBox _scheduled;
 
     public DownloadRequest? Request { get; private set; }
+    /// <summary>The links a number range like file_[001-120].pdf stands for; null when there is no range.</summary>
+    public List<Uri>? Expanded { get; private set; }
 
     public AddDownloadDialog(JobManager manager, string? url = null) : base("Add download", 600, 470)
     {
         Ok.Text = "Download";
-        _url = Field("URL", new TextBox { Width = 400, Text = url ?? "" });
+        _url = Field("URL", new TextBox { Width = 400, Text = url ?? "", PlaceholderText = "Ranges work too: https://site/file_[001-120].pdf" });
         if (url == null && Ui.TryClipboardText() is { } copied && Uri.TryCreate(copied.Trim(), UriKind.Absolute, out var clip)
             && (clip.Scheme == Uri.UriSchemeHttp || clip.Scheme == Uri.UriSchemeHttps))
             _url.Text = clip.ToString();
@@ -360,7 +362,19 @@ internal sealed class AddDownloadDialog : FormDialog
     protected override bool Validate(out string message)
     {
         message = "";
-        if (!Uri.TryCreate(_url.Text.Trim(), UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        Expanded = null;
+        try
+        {
+            if (UrlPattern.Expand(_url.Text.Trim()) is { } many)
+            {
+                Expanded = many.Select(m => Uri.TryCreate(m, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps) ? u : null)
+                    .OfType<Uri>().ToList();
+                if (Expanded.Count == 0) { message = "Enter an http or https address."; return false; }
+            }
+        }
+        catch (ArgumentException ex) { message = ex.Message; return false; }
+        var first = Expanded?[0].ToString() ?? _url.Text.Trim();
+        if (!Uri.TryCreate(first, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
             message = "Enter an http or https address.";
             return false;
@@ -513,6 +527,17 @@ internal sealed class SettingsDialog : FormDialog
         var connect = Field("Browser", Ui.Button("Connect browser", width: 150));
         _browser = Field("", new Label { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) });
         UpdateBrowserText();
+        var bookmark = Field("Links on a page", Ui.Button("Copy bookmark", width: 150, icon: Glyph.Copy));
+        new ToolTip().SetToolTip(bookmark, "Add it as a bookmark. Click it on any page to pick links to download. Works without the extension.");
+        bookmark.Click += (_, _) =>
+        {
+            try
+            {
+                Clipboard.SetText(LinkList.Bookmark);
+                _browser.Text = "Bookmark copied. Make a new bookmark and paste it as the address.";
+            }
+            catch (System.Runtime.InteropServices.ExternalException) { _browser.Text = "The clipboard is busy. Try again."; }
+        };
         Field("", new Label
         {
             AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0), Padding = new Padding(0, 10, 0, 0),
@@ -598,9 +623,14 @@ internal sealed class SettingsDialog : FormDialog
 
     private void Warn(string text) => MessageBox.Show(this, text, "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
-    private void UpdateBrowserText() => _browser.Text = NativeHost.IsRegistered()
-        ? "Connected. Load the browser-extension folder from the VeraXfer zip in chrome://extensions or edge://extensions (Developer mode › Load unpacked)."
-        : "Not connected yet. Click Connect browser (no admin needed).";
+    private void UpdateBrowserText()
+    {
+        var problems = NativeHost.PolicyProblems();
+        if (problems.Count > 0) { _browser.Text = string.Join("\n", problems); return; }
+        _browser.Text = NativeHost.IsRegistered()
+            ? "Connected for Chrome, Edge and Firefox. Add the VeraXfer extension to your browser."
+            : "Not connected yet. Click Connect browser (no admin needed).";
+    }
 
     protected override bool Validate(out string message)
     {

@@ -15,12 +15,18 @@ internal static class NativeHost
 {
     public const string HostName = "com.veraxfer.host";
     public const string ExtensionId = "pabnimplkjkiilemmkjobhgdonpnckkg";
+    /// <summary>The Firefox build's ID (browser_specific_settings.gecko.id in manifest.firefox.json).</summary>
+    public const string FirefoxId = "veraxfer@adeeb111.github.io";
     private const int MaxMessage = 64 * 1024;
 
-    public static int Run(string callerOrigin)
+    /// <summary>Chrome and Edge pass the caller's origin; Firefox passes the manifest path and the extension's ID.</summary>
+    public static bool IsOurCaller(string[] args) =>
+        (args.Length > 0 && string.Equals(args[0].TrimEnd('/'), $"chrome-extension://{ExtensionId}", StringComparison.OrdinalIgnoreCase))
+        || (args.Length > 1 && string.Equals(args[1], FirefoxId, StringComparison.Ordinal));
+
+    public static int Run(string[] args)
     {
-        if (!string.Equals(callerOrigin.TrimEnd('/'), $"chrome-extension://{ExtensionId}", StringComparison.OrdinalIgnoreCase))
-            return 1; /* not our extension */
+        if (!IsOurCaller(args)) return 1; /* not our extension */
 
         using var stdin = Console.OpenStandardInput();
         using var stdout = Console.OpenStandardOutput();
@@ -121,7 +127,66 @@ internal static class NativeHost
             using var k = Registry.CurrentUser.CreateSubKey(key);
             k.SetValue("", manifestPath);
         }
+
+        /* Firefox reads its own manifest, which names the extension by ID instead of by origin. */
+        var firefoxManifest = Path.Combine(AppPaths.Root, "native-host-firefox.json");
+        File.WriteAllText(firefoxManifest, JsonSerializer.Serialize(new
+        {
+            name = HostName,
+            description = "VeraXfer download handoff",
+            path = exe,
+            type = "stdio",
+            allowed_extensions = new[] { FirefoxId },
+        }, new JsonSerializerOptions { WriteIndented = true }));
+        using (var ff = Registry.CurrentUser.CreateSubKey(@"Software\Mozilla\NativeMessagingHosts\" + HostName)) ff.SetValue("", firefoxManifest);
+
+        RegisterLinkType(exe);
         return manifestPath;
+    }
+
+    /// <summary>
+    /// veraxfer:// for this Windows user: the "Download all links" bookmark opens it. It only ever opens a
+    /// list of links for you to tick; it never starts a download on its own.
+    /// </summary>
+    private static void RegisterLinkType(string exe)
+    {
+        using var root = Registry.CurrentUser.CreateSubKey(@"Software\Classes\veraxfer");
+        root.SetValue("", "URL:VeraXfer links");
+        root.SetValue("URL Protocol", "");
+        using (var icon = root.CreateSubKey("DefaultIcon")) icon.SetValue("", $"\"{exe}\",0");
+        using var cmd = root.CreateSubKey(@"shell\open\command");
+        cmd.SetValue("", $"\"{exe}\" \"%1\"");
+    }
+
+    /// <summary>
+    /// What company policy blocks, read from the browsers' policy keys: user-installed helpers turned off,
+    /// this helper or this extension on a block list and not on an allow list. Empty when nothing blocks it.
+    /// </summary>
+    public static List<string> PolicyProblems()
+    {
+        var problems = new List<string>();
+        foreach (var (name, key) in new[] { ("Chrome", @"Software\Policies\Google\Chrome"), ("Edge", @"Software\Policies\Microsoft\Edge") })
+        {
+            foreach (var hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
+            {
+                using var k = hive.OpenSubKey(key);
+                if (k == null) continue;
+                if (k.GetValue("NativeMessagingUserLevelHosts") is int user && user == 0)
+                    problems.Add($"{name}: your organisation turned off helpers installed without admin, so the extension can't reach VeraXfer. Ask IT to allow com.veraxfer.host.");
+                if (Listed(k, "NativeMessagingBlocklist", HostName) && !Listed(k, "NativeMessagingAllowlist", HostName, wildcard: false))
+                    problems.Add($"{name}: your organisation blocks browser helpers like VeraXfer's.");
+                if (Listed(k, "ExtensionInstallBlocklist", ExtensionId) && !Listed(k, "ExtensionInstallAllowlist", ExtensionId, wildcard: false))
+                    problems.Add($"{name}: your organisation blocks installing extensions like VeraXfer's.");
+            }
+        }
+        return problems.Distinct().ToList();
+    }
+
+    private static bool Listed(RegistryKey policy, string list, string id, bool wildcard = true)
+    {
+        using var k = policy.OpenSubKey(list);
+        if (k == null) return false;
+        return k.GetValueNames().Select(n => k.GetValue(n) as string).Any(v => v == id || (wildcard && v == "*"));
     }
 
     public static bool IsRegistered()

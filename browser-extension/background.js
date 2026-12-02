@@ -1,75 +1,112 @@
-// VeraXfer browser extension: hands downloads to the VeraXfer app through native messaging.
-// Only the cookies a download needs are sent, only to the app, and they are never stored.
+/* VeraXfer browser extension: hands downloads to the VeraXfer app on this PC through native messaging.
+   It asks for no site access up front. A site's cookies are read only for sites you allowed (in the popup),
+   only for the download you started, sent only to the app, and never stored. Works in Chrome, Edge and Firefox. */
+const api = globalThis.browser ?? globalThis.chrome;
 const HOST = "com.veraxfer.host";
-const MIN_BYTES = 1024 * 1024; /* small files stay with the browser */
+const DEFAULTS = { capture: true, minMb: 1, types: "" };
+
+/* Links the user chose to keep in the browser ("Download with the browser"), for the next minute. */
+const keepInBrowser = new Map();
 
 async function settings() {
-  const s = await chrome.storage.local.get({ capture: true });
-  return s;
+  return await api.storage.local.get(DEFAULTS);
 }
 
+/* Cookies only where you allowed this site; otherwise none (public links don't need them). */
 async function cookieHeader(url) {
   try {
-    const cookies = await chrome.cookies.getAll({ url });
+    const origin = new URL(url).origin + "/*";
+    if (!(await api.permissions.contains({ origins: [origin] }))) return "";
+    const cookies = await api.cookies.getAll({ url });
     return cookies.map(c => `${c.name}=${c.value}`).join("; ");
   } catch (e) {
     return "";
   }
 }
 
+function sendNative(message) {
+  return new Promise(resolve => {
+    try {
+      const p = api.runtime.sendNativeMessage(HOST, message, reply => {
+        const err = api.runtime.lastError;
+        resolve(err ? { ok: false, error: err.message } : (reply || { ok: false }));
+      });
+      /* Firefox returns a promise instead of calling back. */
+      if (p && typeof p.then === "function") p.then(r => resolve(r || { ok: false }), e => resolve({ ok: false, error: String(e) }));
+    } catch (e) {
+      resolve({ ok: false, error: String(e) });
+    }
+  });
+}
+
 async function sendToApp(url, referrer, filename) {
-  const message = {
+  return sendNative({
     type: "download",
     url,
     referrer: referrer || null,
     filename: filename || null,
     cookie: await cookieHeader(url),
     userAgent: navigator.userAgent,
-  };
-  return new Promise(resolve => {
-    chrome.runtime.sendNativeMessage(HOST, message, response => {
-      if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message });
-      else resolve(response || { ok: false });
-    });
   });
 }
 
-/* Verdicts that mean the browser has no objection. Anything else (a dangerous link or file
-   type, a scan still running, a policy block) stays with the browser so its own warning shows. */
+function fileName(item) {
+  const raw = item.filename || item.finalUrl || item.url || "";
+  return raw.split(/[\\/]/).pop().split("?")[0];
+}
+
+/* "pdf zip iso": only those types are captured. Empty: every type. */
+function typeWanted(name, types) {
+  const list = types.split(/[\s,;]+/).map(t => t.replace(/^\*?\./, "").toLowerCase()).filter(Boolean);
+  if (list.length === 0) return true;
+  const ext = (name.includes(".") ? name.split(".").pop() : "").toLowerCase();
+  return list.includes(ext);
+}
+
+/* Verdicts that mean the browser has no objection. Anything else (a dangerous link or file type, a scan
+   still running, a policy block) stays with the browser so its own warning shows. */
 const NO_OBJECTION = new Set(["safe", "accepted", "allowlistedByPolicy", "deepScannedSafe"]);
 const browserObjects = item => item.danger && !NO_OBJECTION.has(item.danger);
 
-chrome.downloads.onCreated.addListener(async item => {
-  const { capture } = await settings();
-  if (!capture) return;
-  if (!/^https?:/i.test(item.finalUrl || item.url)) return;
-  if (item.fileSize > 0 && item.fileSize < MIN_BYTES) return;
-  if (browserObjects(item)) return;
+api.downloads.onCreated.addListener(async item => {
+  const s = await settings();
+  if (!s.capture) return;
   const url = item.finalUrl || item.url;
-  /* Pause first so the browser does not race the app, then look again: a verdict that
-     arrived meanwhile wins, and the browser carries on with its own warning. */
-  try { await chrome.downloads.pause(item.id); } catch (e) {}
-  const [latest] = await chrome.downloads.search({ id: item.id }).catch(() => []);
+  if (!/^https?:/i.test(url)) return;
+  const until = keepInBrowser.get(url);
+  if (until && until > Date.now()) { keepInBrowser.delete(url); return; }
+  if (item.fileSize > 0 && item.fileSize < s.minMb * 1024 * 1024) return;
+  if (!typeWanted(fileName(item), s.types)) return;
+  if (browserObjects(item)) return;
+  /* Pause at once so the browser does not race the app, then look again: a verdict that arrived meanwhile
+     wins, and the browser carries on with its own warning. */
+  try { await api.downloads.pause(item.id); } catch (e) {}
+  const [latest] = await api.downloads.search({ id: item.id }).catch(() => []);
   if (latest && browserObjects(latest)) {
-    try { await chrome.downloads.resume(item.id); } catch (e) {}
+    try { await api.downloads.resume(item.id); } catch (e) {}
     return;
   }
-  /* The browser's content scan runs only after a download completes, so it never sees a file
-     the app fetches. The app marks every file as downloaded from the internet, so Windows
-     SmartScreen checks it before it runs. */
+  /* The browser's content scan runs only after a download completes, so it never sees a file the app fetches.
+     The app marks every file as downloaded from the internet, so Windows SmartScreen checks it before it runs. */
   const result = await sendToApp(url, item.referrer, item.filename);
   if (result.ok) {
-    try { await chrome.downloads.cancel(item.id); await chrome.downloads.erase({ id: item.id }); } catch (e) {}
+    try { await api.downloads.cancel(item.id); await api.downloads.erase({ id: item.id }); } catch (e) {}
   } else {
-    // App not reachable: let the browser carry on as normal.
-    try { await chrome.downloads.resume(item.id); } catch (e) {}
+    /* App not reachable: the browser carries on as normal. */
+    try { await api.downloads.resume(item.id); } catch (e) {}
   }
 });
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create({ id: "vx-link", title: "Download with VeraXfer", contexts: ["link"] });
+api.runtime.onInstalled.addListener(() => {
+  api.contextMenus.create({ id: "vx-link", title: "Download with VeraXfer", contexts: ["link"] });
+  api.contextMenus.create({ id: "vx-browser", title: "Download with the browser", contexts: ["link"] });
 });
 
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId === "vx-link" && info.linkUrl) await sendToApp(info.linkUrl, tab && tab.url, null);
+api.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (!info.linkUrl || !/^https?:/i.test(info.linkUrl)) return;
+  if (info.menuItemId === "vx-link") await sendToApp(info.linkUrl, tab && tab.url, null);
+  if (info.menuItemId === "vx-browser") {
+    keepInBrowser.set(info.linkUrl, Date.now() + 60_000);
+    try { await api.downloads.download({ url: info.linkUrl }); } catch (e) {}
+  }
 });

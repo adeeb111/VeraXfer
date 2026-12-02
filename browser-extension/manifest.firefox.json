@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "VeraXfer",
+  "version": "0.2.0",
+  "description": "Send downloads to VeraXfer for faster, verified transfers.",
+  "permissions": [
+    "downloads",
+    "nativeMessaging",
+    "contextMenus",
+    "storage",
+    "cookies",
+    "activeTab"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "action": {
+    "default_title": "VeraXfer",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "veraxfer@adeeb111.github.io",
+      "strict_min_version": "128.0"
+    }
+  }
+}

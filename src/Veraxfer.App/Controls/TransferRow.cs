@@ -30,6 +30,8 @@ internal sealed class TransferRow : CardPanel
 
     public TransferJob Job => _job;
     public event EventHandler? DoctorRequested;
+    /// <summary>"Refresh address": the next link from the browser continues this download.</summary>
+    public event EventHandler? RefreshRequested;
     public event EventHandler? InspectRequested;
 
     public TransferRow(JobManager manager, TransferJob job)
@@ -121,6 +123,13 @@ internal sealed class TransferRow : CardPanel
         }
         if (_job.Kind == JobKind.Download && _job.State is JobState.Failed or JobState.Paused)
             menu.Items.Add(_job.LinkExpired ? "Continue with copied link" : "Continue with a new link (copied)", null, (_, _) => ContinueWithCopiedLink());
+        if (_job.Kind == JobKind.Download && _job.State is not (JobState.Completed or JobState.PartlyDelivered or JobState.Delivering))
+            menu.Items.Add("Refresh address…", null, (_, _) =>
+            {
+                /* Stopped first, so the fresh link continues it from where it got to. */
+                if (_job.State is JobState.Running or JobState.Queued) _manager.Pause(_job);
+                RefreshRequested?.Invoke(this, EventArgs.Empty);
+            });
         if (_job.Downloader != null)
             menu.Items.Add("Transfer Doctor…", null, (_, _) => DoctorRequested?.Invoke(this, EventArgs.Empty));
         var removeText = JobManager.Leftovers(_job).Count > 0 ? "Remove and delete the unfinished file" : "Remove from list";

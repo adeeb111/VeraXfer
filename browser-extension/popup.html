@@ -1,10 +1,25 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><style>
-body{font:13px "Segoe UI",sans-serif;width:240px;margin:12px;color:#1f2328}
-label{display:flex;gap:8px;align-items:center}
-p{color:#6b7280;margin:8px 0 0}
+body{font:13px "Segoe UI",system-ui,sans-serif;width:270px;margin:0;color:#0f172a}
+header{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid #e4e7f0;font-weight:600}
+main{padding:12px 14px}
+label{display:flex;gap:8px;align-items:center;margin:6px 0}
+input[type=number]{width:56px}
+input[type=text]{width:100%;box-sizing:border-box;padding:4px 6px;border:1px solid #d5d9e4;border-radius:6px}
+.mut{color:#64748b;font-size:12px;margin:4px 0}
+button{width:100%;margin-top:10px;padding:7px;border:1px solid #5b5bf7;background:#eeeeff;color:#3c3cc8;border-radius:8px;font:inherit;cursor:pointer}
+button:active{transform:scale(.97)}
+#status{margin-top:10px}
 </style></head><body>
+<header><img src="icon32.png" width="18" height="18" alt="">VeraXfer</header>
+<main>
 <label><input type="checkbox" id="capture"> Send downloads to VeraXfer</label>
-<p id="status">Files under 1 MB stay in the browser.</p>
+<label>Files from <input type="number" id="minMb" min="0" max="100000"> MB</label>
+<div class="mut">Only these types (empty: all)</div>
+<input type="text" id="types" placeholder="iso zip exe msi">
+<button id="allow">Allow sign-in for this site</button>
+<div class="mut" id="allowNote">For downloads that need you signed in. Sends this site's cookies only to VeraXfer on this PC.</div>
+<div class="mut" id="status"></div>
+</main>
 <script src="popup.js"></script>
 </body></html>

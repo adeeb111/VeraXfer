@@ -383,3 +383,29 @@ internal sealed class RoundedInput : Panel
         }
     }
 }
+
+/// <summary>Shown over the window while something is dragged onto it: a dashed outline and what dropping will do.</summary>
+internal sealed class DropOverlay : Control
+{
+    public DropOverlay()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = Theme.Background;
+        Font = Theme.PageTitle;
+    }
+
+    protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        var r = new System.Drawing.RectangleF(24, 24, Width - 48, Height - 48);
+        using (var fill = new System.Drawing.SolidBrush(Theme.AccentTint))
+        using (var path = Theme.Rounded(r, 18)) g.FillPath(fill, path);
+        using (var pen = new System.Drawing.Pen(Theme.Accent, 2.5f) { DashPattern = new[] { 6f, 5f } })
+        using (var path = Theme.Rounded(r, 18)) g.DrawPath(pen, path);
+        TextRenderer.DrawText(g, Text, Font, System.Drawing.Rectangle.Round(r), Theme.Accent,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+    }
+}
