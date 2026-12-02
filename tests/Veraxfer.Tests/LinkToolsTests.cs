@@ -62,3 +62,28 @@ public class LinkToolsTests
         Assert.DoesNotContain("fetch(", b);
     }
 }
+
+[Collection(AppDataCollection.Name)]
+public class NewLinkTests
+{
+    [Fact]
+    public void A_fresh_link_to_another_site_never_carries_the_old_cookies()
+    {
+        using var m = new Veraxfer.Engine.Jobs.JobManager(new Veraxfer.Engine.Store.Settings());
+        var dir = Directory.CreateTempSubdirectory("vxnewlink").FullName;
+        try
+        {
+            var job = m.AddDownload(new DownloadRequest { Url = new Uri("http://127.0.0.1:9/a.bin"), OutputFolder = dir, CookieHeader = "session=old" });
+            m.Pause(job);
+            for (var i = 0; i < 50 && job.Active; i++) Thread.Sleep(100);
+            Assert.True(m.UseNewLink(job, new Uri("http://127.0.0.1:9/a.bin?fresh=1")));
+            Assert.Equal("session=old", job.Request!.CookieHeader);
+            m.Pause(job);
+            for (var i = 0; i < 50 && job.Active; i++) Thread.Sleep(100);
+            Assert.True(m.UseNewLink(job, new Uri("http://localhost:9/a.bin")));
+            Assert.Null(job.Request!.CookieHeader);
+            m.Pause(job);
+        }
+        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+    }
+}

@@ -181,36 +181,48 @@ public static class ParallelUploader
             }
         }
 
-        if (!await AddWorker().ConfigureAwait(false)) throw errors.LastOrDefault() ?? new IOException("No connection for the upload.");
-        var lastSent = Interlocked.Read(ref sent);
-        var lastRate = 0.0;
-        while (true)
+        try
         {
-            Task[] running;
-            lock (gate) running = workers.Where(t => !t.IsCompleted).ToArray();
-            int left;
-            lock (gate) left = todo.Count;
-            lock (gate)
-                if (errors.Count > 20) throw new IOException($"The upload kept failing ({errors.Count} times).", errors[^1]);
-            if (running.Length == 0)
+            if (!await AddWorker().ConfigureAwait(false)) throw errors.LastOrDefault() ?? new IOException("No connection for the upload.");
+            var lastSent = Interlocked.Read(ref sent);
+            var lastRate = 0.0;
+            while (true)
             {
-                if (left == 0) break;
-                /* Every connection went down with pieces still to send: try once more, else give up. */
-                refused = false;
-                if (!await AddWorker().ConfigureAwait(false)) throw errors.LastOrDefault() ?? new IOException("The upload connections were lost.");
-                continue;
+                Task[] running;
+                lock (gate) running = workers.Where(t => !t.IsCompleted).ToArray();
+                int left;
+                lock (gate) left = todo.Count;
+                lock (gate)
+                    if (errors.Count > 20) throw new IOException($"The upload kept failing ({errors.Count} times).", errors[^1]);
+                if (running.Length == 0)
+                {
+                    if (left == 0) break;
+                    /* Every connection went down with pieces still to send: try once more, else give up. */
+                    refused = false;
+                    if (!await AddWorker().ConfigureAwait(false)) throw errors.LastOrDefault() ?? new IOException("The upload connections were lost.");
+                    continue;
+                }
+                await Task.WhenAny(Task.WhenAll(running), Task.Delay(RampEvery, ct)).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                var now = Interlocked.Read(ref sent);
+                var rate = (now - lastSent) / RampEvery.TotalSeconds;
+                lastSent = now;
+                /* Add a connection while each one so far has made it faster by at least a tenth. */
+                if (left > live.Connections && (lastRate == 0 || rate > lastRate * 1.10)) await AddWorker().ConfigureAwait(false);
+                lastRate = Math.Max(lastRate, rate);
             }
-            await Task.WhenAny(Task.WhenAll(running), Task.Delay(RampEvery, ct)).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
-            var now = Interlocked.Read(ref sent);
-            var rate = (now - lastSent) / RampEvery.TotalSeconds;
-            lastSent = now;
-            /* Add a connection while each one so far has made it faster by at least a tenth. */
-            if (left > live.Connections && (lastRate == 0 || rate > lastRate * 1.10)) await AddWorker().ConfigureAwait(false);
-            lastRate = Math.Max(lastRate, rate);
+            if (record.Done.Count < record.PieceCount) throw errors.LastOrDefault() ?? new IOException("Some pieces were not sent.");
         }
-        ct.ThrowIfCancellationRequested();
-        if (record.Done.Count < record.PieceCount) throw errors.LastOrDefault() ?? new IOException("Some pieces were not sent.");
+        finally
+        {
+            /* Never return with connections still writing: the caller may delete the staged file or its record next. */
+            stop.Cancel();
+            Task[] all;
+            lock (gate) all = workers.ToArray();
+            try { await Task.WhenAll(all).ConfigureAwait(false); }
+            catch (Exception) { }
+        }
     }
 
     private static long Length(UploadRecord r, int index) => Math.Min(r.PieceSize, r.Size - (long)index * r.PieceSize);

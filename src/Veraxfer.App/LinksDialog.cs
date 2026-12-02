@@ -12,6 +12,9 @@ internal sealed class LinksDialog : Form
 {
     private readonly List<Uri> _all;
     private readonly Dictionary<Uri, long?> _sizes = new();
+    /* Links you unticked stay unticked when the filter changes. */
+    private readonly HashSet<Uri> _unticked = new();
+    private bool _filling;
     private readonly ListView _list = Ui.List(("File", 260), ("Size", 90), ("Link", 360));
     private readonly TextBox _filter = new() { Width = 220, PlaceholderText = "pdf zip, or any text" };
     private readonly CheckBox _filesOnly = new() { Text = "Files only", Checked = true, AutoSize = true, Margin = new Padding(10, 6, 0, 0) };
@@ -37,7 +40,12 @@ internal sealed class LinksDialog : Form
         _filter.TextChanged += (_, _) => Fill();
         _filesOnly.CheckedChanged += (_, _) => Fill();
         _minMb.ValueChanged += (_, _) => Fill();
-        _list.ItemChecked += (_, _) => _count.Text = $"{_list.CheckedItems.Count} of {_list.Items.Count} ticked";
+        _list.ItemChecked += (_, e) =>
+        {
+            if (_filling) return;
+            if (e.Item.Tag is Uri u) { if (e.Item.Checked) _unticked.Remove(u); else _unticked.Add(u); }
+            _count.Text = $"{_list.CheckedItems.Count} of {_list.Items.Count} ticked";
+        };
         _sizesBtn.Click += async (_, _) => await CheckSizesAsync();
         var all = Ui.Button("Tick all", width: 90);
         all.Click += (_, _) => { foreach (ListViewItem i in _list.Items) i.Checked = true; };
@@ -70,14 +78,16 @@ internal sealed class LinksDialog : Form
         var min = (long)_minMb.Value * 1_000_000;
         var keep = _all.Where(u => (!_filesOnly.Checked || LinkList.LooksLikeFile(u)) && LinkList.Matches(u, _filter.Text)
                                    && (min == 0 || (_sizes.TryGetValue(u, out var sz) && sz >= min))).ToList();
+        _filling = true;
         _list.BeginUpdate();
         _list.Items.Clear();
         foreach (var u in keep)
         {
             var size = _sizes.TryGetValue(u, out var s) ? s is { } n ? TransferRow.Format(n) : "?" : "";
-            _list.Items.Add(new ListViewItem(new[] { LinkList.NameOf(u), size, u.ToString() }) { Tag = u, Checked = true });
+            _list.Items.Add(new ListViewItem(new[] { LinkList.NameOf(u), size, u.ToString() }) { Tag = u, Checked = !_unticked.Contains(u) });
         }
         _list.EndUpdate();
+        _filling = false;
         _count.Text = $"{_list.CheckedItems.Count} of {_list.Items.Count} ticked" + (min > 0 && _sizes.Count == 0 ? " · check sizes to filter by size" : "");
     }
 

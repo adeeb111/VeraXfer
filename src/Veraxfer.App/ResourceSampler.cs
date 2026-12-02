@@ -11,12 +11,14 @@ internal readonly record struct ResourceReading(
 /// Measures CPU and memory once per call: VeraXfer's own (from the process) and the PC's (from Windows).
 /// CPU is the share of all cores since the previous call; the first call reads 0.
 /// </summary>
-internal sealed class ResourceSampler
+internal sealed class ResourceSampler : IDisposable
 {
     private readonly Process _self = Process.GetCurrentProcess();
     private TimeSpan _lastApp;
     private long _lastIdle, _lastKernel, _lastUser;
     private readonly Stopwatch _wall = new();
+
+    public void Dispose() => _self.Dispose();
 
     public ResourceReading Sample()
     {

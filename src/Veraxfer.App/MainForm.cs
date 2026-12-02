@@ -52,7 +52,6 @@ internal sealed partial class MainForm : Form
     /* Config backups that are due run in the background; checked every 10 minutes and once soon after start. */
     private readonly System.Windows.Forms.Timer _backupTimer = new() { Interval = 2 * 60 * 1000 };
     private bool _backupRunning;
-    private long _lastAdapterBytes = -1;
     private DateTime _lastAdapterRead;
     private readonly System.Windows.Forms.Timer _certTimer = new() { Interval = 6 * 60 * 60 * 1000 };
     private readonly CancellationTokenSource _pipeCts = new();
@@ -431,10 +430,20 @@ internal sealed partial class MainForm : Form
 
     /// <summary>Set by "Refresh address": the next link from the browser or the clipboard continues this download.</summary>
     private TransferJob? _awaitingRefresh;
+    private DateTime _awaitingSince;
+
+    private static bool SameFileName(TransferJob job, Uri fresh, string? browserName)
+    {
+        var want = job.Downloader?.FinalPath is { } fp ? Path.GetFileName(fp) : job.Request?.FileName ?? Engine.Download.LinkList.NameOf(job.Request!.Url);
+        var got = browserName is { Length: > 0 } b ? Path.GetFileName(b) : Engine.Download.LinkList.NameOf(fresh);
+        return string.Equals(want, got, StringComparison.OrdinalIgnoreCase)
+               || string.Equals(Engine.Download.LinkList.NameOf(job.Request!.Url), Engine.Download.LinkList.NameOf(fresh), StringComparison.OrdinalIgnoreCase);
+    }
 
     internal void AwaitRefresh(TransferJob job)
     {
         _awaitingRefresh = job;
+        _awaitingSince = DateTime.UtcNow;
         MessageBox.Show(this, "Click the download link again in your browser (or copy it).\n\nVeraXfer gives the fresh address to this download and carries on from where it stopped.",
             "Refresh address", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
@@ -447,14 +456,16 @@ internal sealed partial class MainForm : Form
             return;
         }
         /* "Refresh address" is waiting: this link carries that download on (the downloader checks it's the same file). */
-        if (_awaitingRefresh is { } waiting && !waiting.Removed)
+        /* Only within 5 minutes, and only a link to a file of the same name: anything else is a new download. */
+        if (_awaitingRefresh is { } waiting && !waiting.Removed && DateTime.UtcNow - _awaitingSince < TimeSpan.FromMinutes(5)
+            && SameFileName(waiting, uri, fileName))
         {
             _awaitingRefresh = null;
             var fresh = uri;
             if (IsHandleCreated) BeginInvoke(new Action(async () =>
             {
                 /* Pausing takes a moment: wait for it rather than drop the fresh link. */
-                for (var i = 0; i < 20 && !_manager.UseNewLink(waiting, fresh); i++) await Task.Delay(500);
+                for (var i = 0; i < 20 && !_manager.UseNewLink(waiting, fresh, cookie); i++) await Task.Delay(500);
                 if (waiting.Request?.Url != fresh) MessageBox.Show(this, "That download couldn't take the new address. Try Refresh address again.", "VeraXfer");
                 ShowSection("Transfers");
             }));
@@ -465,8 +476,8 @@ internal sealed partial class MainForm : Form
             && TransferRecord.Redact(j.Request.Url) == TransferRecord.Redact(uri));
         if (expired != null)
         {
-            if (IsHandleCreated) BeginInvoke(new Action(() => { _manager.UseNewLink(expired, uri); ShowSection("Transfers"); }));
-            else Load += (_, _) => _manager.UseNewLink(expired, uri);
+            if (IsHandleCreated) BeginInvoke(new Action(() => { _manager.UseNewLink(expired, uri, cookie); ShowSection("Transfers"); }));
+            else Load += (_, _) => _manager.UseNewLink(expired, uri, cookie);
             return;
         }
         void Add() => _manager.AddDownload(WithBrowserRecipe(new DownloadRequest
@@ -812,19 +823,24 @@ internal sealed partial class MainForm : Form
 
     private void PoliteTick()
     {
-        if (!_manager.Settings.PoliteNetwork && !_manager.Polite.Yielding) { _lastAdapterBytes = -1; return; }
+        if (!_manager.Settings.PoliteNetwork && !_manager.Polite.Yielding) { _adapterBytes.Clear(); return; }
         var now = DateTime.UtcNow;
-        var total = AdapterBytes();
-        if (_lastAdapterBytes >= 0 && total >= _lastAdapterBytes)
-            _manager.PoliteTick(total - _lastAdapterBytes, (now - _lastAdapterRead).TotalSeconds);
-        _lastAdapterBytes = total;
+        var delta = AdapterDelta();
+        if (_lastAdapterRead != default) _manager.PoliteTick(delta, (now - _lastAdapterRead).TotalSeconds);
         _lastAdapterRead = now;
     }
 
-    /// <summary>Bytes in and out on every connected adapter (loopback and tunnels left out), since Windows started.</summary>
-    private static long AdapterBytes()
+    private readonly Dictionary<string, long> _adapterBytes = new();
+
+    /// <summary>
+    /// Bytes in and out since the last call, over the connected adapters (loopback and tunnels left out). Each
+    /// adapter is compared with itself, so one that appears (its counter counts since Windows started) or
+    /// resets adds nothing instead of a huge jump.
+    /// </summary>
+    private long AdapterDelta()
     {
-        long total = 0;
+        long delta = 0;
+        var seen = new HashSet<string>();
         try
         {
             foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
@@ -833,11 +849,15 @@ internal sealed partial class MainForm : Form
                     || nic.NetworkInterfaceType is System.Net.NetworkInformation.NetworkInterfaceType.Loopback
                         or System.Net.NetworkInformation.NetworkInterfaceType.Tunnel) continue;
                 var stats = nic.GetIPStatistics();
-                total += stats.BytesReceived + stats.BytesSent;
+                var total = stats.BytesReceived + stats.BytesSent;
+                seen.Add(nic.Id);
+                if (_adapterBytes.TryGetValue(nic.Id, out var last) && total >= last) delta += total - last;
+                _adapterBytes[nic.Id] = total;
             }
         }
         catch (System.Net.NetworkInformation.NetworkInformationException) { }
-        return total;
+        foreach (var gone in _adapterBytes.Keys.Where(k => !seen.Contains(k)).ToList()) _adapterBytes.Remove(gone);
+        return delta;
     }
 
     private void OnTick()

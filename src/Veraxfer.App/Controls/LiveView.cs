@@ -37,6 +37,7 @@ internal sealed class LiveView : Control
     private long _done, _total, _lastSent;
     private DateTime _lastSentAt;
     private DriveInfo? _drive;
+    private long _diskSize, _diskFree;
     private float _phase;
     private bool _flowing, _upload;
     private int _connections;
@@ -53,7 +54,7 @@ internal sealed class LiveView : Control
         Font = Theme.Body;
         Height = PreferredHeight;
         _flow.Tick += (_, _) => { _phase = (_phase + 1.2f) % 12f; Invalidate(PipeRect()); };
-        Disposed += (_, _) => _flow.Dispose();
+        Disposed += (_, _) => { _flow.Dispose(); _sampler.Dispose(); };
     }
 
     public int PreferredHeight => (_job.Deliveries.Count > 1 ? 760 : 660) + (Batch?.Invoke().Count > 1 ? 130 : 0);
@@ -126,6 +127,11 @@ internal sealed class LiveView : Control
         _history.Enqueue(_bps);
         while (_history.Count > HistorySeconds) _history.Dequeue();
 
+        /* Disk size and free space are read here, once a second, never while painting (a network drive can be slow). */
+        _diskSize = _diskFree = 0;
+        try { if (_drive is { IsReady: true } dr) (_diskSize, _diskFree) = (dr.TotalSize, dr.AvailableFreeSpace); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
         _flowing = _bps > 0 && SystemInformation.UIEffectsEnabled && _job.State is JobState.Running or JobState.Delivering;
         if (_flowing && !_flow.Enabled) _flow.Start();
         if (!_flowing && _flow.Enabled) _flow.Stop();
@@ -171,6 +177,13 @@ internal sealed class LiveView : Control
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+        /* The flow timer repaints only the pipe, 15 times a second: draw just that, not the whole view. */
+        if (_pipe.Height > 0 && _pipe.Contains(e.ClipRectangle))
+        {
+            using (var bg = new SolidBrush(BackColor)) g.FillRectangle(bg, _pipe);
+            Pipe(g, _pipe.Y);
+            return;
+        }
         var y = 16;
         y = Header(g, y);
         y = LimitLine(g, y);
@@ -327,10 +340,8 @@ internal sealed class LiveView : Control
 
     private int Disk(Graphics g, int y)
     {
-        if (_drive is not { IsReady: true } drive) return y;
-        long size, free;
-        try { (size, free) = (drive.TotalSize, drive.AvailableFreeSpace); }
-        catch (IOException) { return y; }
+        if (_drive is not { } drive) return y;
+        var (size, free) = (_diskSize, _diskFree);
         if (size <= 0) return y;
         Label(g, $"{drive.Name.TrimEnd('\\')}  ·  {Units.Size(free)} free" + (_upload ? "  ·  reading from here" : $"  ·  {Units.Size(Math.Max(0, _total - _done))} held for the rest"), y);
         y += 22;
