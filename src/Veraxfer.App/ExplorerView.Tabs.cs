@@ -15,27 +15,27 @@ internal sealed partial class ExplorerView
     {
         public DestinationProfile? Profile;
         public IDeliveryTarget? Target;
+        public DestinationCapabilities? Caps;
         public string Folder = "";
         public IReadOnlyList<RemoteEntry> Items = Array.Empty<RemoteEntry>();
     }
 
     private readonly List<ServerTab> _tabs = new() { new ServerTab() };
     private int _tab;
-    private readonly FlowLayoutPanel _tabStrip = new() { Dock = DockStyle.Top, AutoSize = true, WrapContents = false, Padding = new Padding(0, 0, 0, 4) };
-    /* One tooltip for the tab strip, reused: a new one per redraw would pile up. */
-    private readonly ToolTip _tabTips = new();
-    private readonly TextBox _localFilter = new() { Width = 130, PlaceholderText = "Filter" };
-    private readonly TextBox _remoteFilter = new() { Width = 130, PlaceholderText = "Filter" };
+    private readonly ServerTabStrip _tabStrip = new() { Dock = DockStyle.Top };
+    private readonly TextBox _localFilter = new() { PlaceholderText = "Filter", AccessibleName = "Filter this PC's folder" };
+    private readonly TextBox _remoteFilter = new() { PlaceholderText = "Filter", AccessibleName = "Filter the server folder" };
+    private readonly ToolTip _filterTips = new();
 
-    private void SetUpTabsAndFilters(FlowLayoutPanel remoteTop)
+    private void SetUpTabsAndFilters()
     {
         _localFilter.TextChanged += (_, _) => RenderLocal();
         _remoteFilter.TextChanged += (_, _) => RenderRemote();
-        new ToolTip().SetToolTip(_localFilter, "Words or patterns like *.iso. Folders always show.");
-        new ToolTip().SetToolTip(_remoteFilter, "Words or patterns like *.iso. Folders always show.");
-        _localPath.Parent?.Controls.Add(_localFilter);
-        remoteTop.Controls.Add(_remoteFilter);
-        remoteTop.Parent?.Controls.Add(_tabStrip);
+        _filterTips.SetToolTip(_localFilter, "Words or patterns like *.iso. Folders always show.");
+        _filterTips.SetToolTip(_remoteFilter, "Words or patterns like *.iso. Folders always show.");
+        _tabStrip.TabClicked += (_, i) => SwitchTab(i);
+        _tabStrip.CloseClicked += async (_, i) => await CloseTabAsync(i);
+        _tabStrip.NewClicked += (_, _) => NewTab();
         RenderTabs();
     }
 
@@ -44,9 +44,21 @@ internal sealed partial class ExplorerView
     {
         var t = _tabs[_tab];
         t.Target = _target;
-        t.Profile = _target == null ? t.Profile : _server.SelectedItem as DestinationProfile;
+        t.Profile = _profile ?? t.Profile;
         t.Folder = _remotePath.Text;
         t.Items = _remoteItems;
+    }
+
+    /// <summary>Puts a tab's server, folder and listing on screen, and its server in quick connect.</summary>
+    private void LoadTab(ServerTab t)
+    {
+        _target = t.Target;
+        _profile = t.Profile;
+        _remotePath.Text = t.Folder;
+        _remoteItems = t.Items;
+        _remoteName.Text = t.Profile?.Name ?? "Server";
+        FillQuickConnect(t.Profile);
+        RenderRemote();
     }
 
     private void SwitchTab(int index)
@@ -54,13 +66,8 @@ internal sealed partial class ExplorerView
         if (index == _tab || index < 0 || index >= _tabs.Count) return;
         SaveTab();
         _tab = index;
-        var t = _tabs[index];
-        _target = t.Target;
-        if (t.Profile != null && _server.Items.Contains(t.Profile)) _server.SelectedItem = t.Profile;
-        _remotePath.Text = t.Folder;
-        _remoteItems = t.Items;
-        RenderRemote();
-        _status.Text = t.Target == null ? "Choose a server and click Open." : $"{t.Profile?.Name} · {t.Folder}";
+        LoadTab(_tabs[index]);
+        _status.Text = _target == null ? "Type a server above and press Enter, or pick one from Saved." : $"{_profile?.Name} · {_remotePath.Text}";
         RenderTabs();
     }
 
@@ -69,8 +76,10 @@ internal sealed partial class ExplorerView
         if (_tabs.Count >= MaxTabs) { _status.Text = $"At most {MaxTabs} servers open at once."; return; }
         SaveTab();
         _tabs.Add(new ServerTab());
-        _tab = _tabs.Count - 2;
-        SwitchTab(_tabs.Count - 1);
+        _tab = _tabs.Count - 1;
+        LoadTab(_tabs[_tab]);
+        RenderTabs();
+        _qcHost.Focus();
     }
 
     private async Task CloseTabAsync(int index)
@@ -84,12 +93,7 @@ internal sealed partial class ExplorerView
         var next = Math.Min(index == _tab ? index : (index < _tab ? _tab - 1 : _tab), _tabs.Count - 1);
         /* Load the chosen tab's state directly: the closed one is gone, so nothing is saved first. */
         _tab = next;
-        var n = _tabs[next];
-        _target = n.Target;
-        if (n.Profile != null && _server.Items.Contains(n.Profile)) _server.SelectedItem = n.Profile;
-        _remotePath.Text = n.Folder;
-        _remoteItems = n.Items;
-        RenderRemote();
+        LoadTab(_tabs[next]);
         RenderTabs();
     }
 
@@ -97,31 +101,14 @@ internal sealed partial class ExplorerView
     private void RenderTabs()
     {
         SaveTab();
-        _tabStrip.SuspendLayout();
-        foreach (Control c in _tabStrip.Controls.Cast<Control>().ToList()) { _tabStrip.Controls.Remove(c); c.Dispose(); }
-        for (var i = 0; i < _tabs.Count; i++)
-        {
-            var index = i;
-            var t = _tabs[i];
-            var name = t.Target != null && t.Profile != null ? t.Profile.Name : "New tab";
-            var tab = Ui.Button(name, primary: i == _tab, width: 90, icon: t.Target != null ? Glyph.Globe : null);
-            tab.Click += (_, _) => SwitchTab(index);
-            tab.MouseUp += async (_, e) => { if (e.Button == MouseButtons.Middle) await CloseTabAsync(index); };
-            _tabTips.SetToolTip(tab, t.Target != null ? $"{name} · {t.Folder}\nMiddle-click to close" : "Middle-click to close");
-            _tabStrip.Controls.Add(tab);
-        }
-        var add = Ui.Button("", width: 36, icon: Glyph.Add);
-        _tabTips.SetToolTip(add, "Open another server");
-        add.Click += (_, _) => NewTab();
-        _tabStrip.Controls.Add(add);
-        if (_tabs.Count > 1)
-        {
-            var close = Ui.Button("", width: 36, icon: Glyph.Cancel);
-            _tabTips.SetToolTip(close, "Close this tab");
-            close.Click += async (_, _) => await CloseTabAsync(_tab);
-            _tabStrip.Controls.Add(close);
-        }
-        _tabStrip.ResumeLayout();
+        _tabStrip.SetTabs(_tabs.Select(t => (t.Target != null && t.Profile != null ? t.Profile.Name : "New tab", t.Profile?.Host ?? "", t.Target != null)).ToList(), _tab);
+        var open = _tabs[_tab];
+        _tabStrip.Info = open.Target != null && open.Profile is { } p
+            ? $"{p.Protocol.ToString().ToUpperInvariant()} · {p.Host}:{p.Port}" + (open.Caps?.Security is { Length: > 0 } sec ? $" · {sec}" : "")
+              + (open.Caps?.HostKeyFingerprint is { Length: > 0 } ? " · host key checked" : "")
+            : "";
+        _qcGo.Text = _target != null ? "Reconnect" : "Connect";
+        _qcGo.Invalidate();
     }
 
     // ---- folder size, only when asked ----------------------------------------------------------

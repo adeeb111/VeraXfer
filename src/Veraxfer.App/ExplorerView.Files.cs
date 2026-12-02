@@ -18,22 +18,20 @@ internal sealed partial class ExplorerView
 
     private bool ShowHidden => _manager.Settings.ShowHiddenFiles;
 
-    private void SetUpFileManager(FlowLayoutPanel remoteTop)
+    private void SetUpFileManager()
     {
         _local.ColumnClick += (_, e) => { _localSort = Toggle(_localSort, e.Column); RenderLocal(); };
         _remote.ColumnClick += (_, e) => { _remoteSort = Toggle(_remoteSort, e.Column); RenderRemote(); };
         _local.KeyDown += (_, e) => LocalKey(e);
+        _local.SelectedIndexChanged += (_, _) => LocalFooter();
+        _remote.SelectedIndexChanged += (_, _) => RemoteFooter();
+        _local.ShowItemToolTips = _remote.ShowItemToolTips = true;
         _remote.KeyDown += async (_, e) => await RemoteKeyAsync(e);
         _local.ContextMenuStrip = new ContextMenuStrip();
         _local.ContextMenuStrip.Opening += (_, _) => BuildLocalMenu(_local.ContextMenuStrip);
         _remote.ContextMenuStrip = new ContextMenuStrip();
         _remote.ContextMenuStrip.Opening += (_, _) => BuildRemoteMenu(_remote.ContextMenuStrip);
-
-        var star = Ui.Button("", width: 40, icon: Glyph.Star);
-        new ToolTip().SetToolTip(star, "Bookmarks on this server");
-        star.Click += (_, _) => ShowBookmarks(star);
-        remoteTop.Controls.Add(star);
-        SetUpTabsAndFilters(remoteTop);
+        SetUpTabsAndFilters();
     }
 
     private static (SortColumn, bool) Toggle((SortColumn By, bool Desc) now, int column)
@@ -53,8 +51,38 @@ internal sealed partial class ExplorerView
         _local.BeginUpdate();
         _local.Items.Clear();
         foreach (var i in sorted)
-            _local.Items.Add(new ListViewItem(new[] { i is DirectoryInfo ? i.Name + "\\" : i.Name, i is FileInfo f ? TransferRow.Format(f.Length) : "", i.LastWriteTime.ToString("yyyy-MM-dd HH:mm") }) { Tag = i });
+            _local.Items.Add(new ListViewItem(new[] { i.Name, i is FileInfo f ? TransferRow.Format(f.Length) : "", ShortDate(i.LastWriteTime) }) { Tag = i, ToolTipText = i.LastWriteTime.ToString("yyyy-MM-dd HH:mm") });
         _local.EndUpdate();
+        LocalFooter();
+    }
+
+    /// <summary>Today's time, this year's day, or the full date: short enough that the column never cuts it off.</summary>
+    private static string ShortDate(DateTime t) =>
+        t == default ? "" : t.Date == DateTime.Today ? t.ToString("HH:mm") : t.Year == DateTime.Today.Year ? t.ToString("MMM d") : t.ToString("yyyy-MM-dd");
+
+    /// <summary>"24 items · 1 selected (1.9 GB) · C: 214 GB free".</summary>
+    private void LocalFooter()
+    {
+        var sel = LocalSelection();
+        var text = $"{_local.Items.Count} item{(_local.Items.Count == 1 ? "" : "s")}";
+        if (sel.Count > 0) text += $" · {sel.Count} selected" + (sel.OfType<FileInfo>().Sum(f => f.Length) is > 0 and var bytes ? $" ({TransferRow.Format(bytes)})" : "");
+        try
+        {
+            var root = Path.GetPathRoot(_localPath.Text);
+            if (!string.IsNullOrEmpty(root) && new DriveInfo(root) is { IsReady: true } drive)
+                text += $" · {root.TrimEnd('\\')} {TransferRow.Format(drive.AvailableFreeSpace)} free";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+        _localFooter.Text = text;
+    }
+
+    private void RemoteFooter()
+    {
+        var sel = RemoteSelection();
+        var text = _target == null ? "Not connected" : $"{_remote.Items.Count} item{(_remote.Items.Count == 1 ? "" : "s")}";
+        if (sel.Count > 0) text += $" · {sel.Count} selected" + (sel.Where(e => !e.IsDirectory).Sum(e => e.Size) is > 0 and var bytes ? $" ({TransferRow.Format(bytes)})" : "");
+        if (_target != null && _tabs[_tab].Caps?.FreeBytes is { } free) text += $" · {TransferRow.Format(free)} free";
+        _remoteFooter.Text = text;
     }
 
     private List<FileSystemInfo> LocalSelection() => _local.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<FileSystemInfo>().ToList();
@@ -158,12 +186,13 @@ internal sealed partial class ExplorerView
         foreach (var e in sorted)
             _remote.Items.Add(new ListViewItem(new[]
             {
-                (e.IsDirectory ? e.Name + "/" : e.Name) + (e.IsLink ? "  →" : ""),
+                e.Name + (e.IsLink ? "  →" : ""),
                 e.IsDirectory ? "" : TransferRow.Format(e.Size),
-                e.Modified == default ? "" : e.Modified.ToString("yyyy-MM-dd HH:mm"),
+                ShortDate(e.Modified),
                 e.Mode is { } m ? RemoteFiles.FormatMode(m) : "",
-            }) { Tag = e });
+            }) { Tag = e, ToolTipText = e.Modified == default ? "" : e.Modified.ToString("yyyy-MM-dd HH:mm") });
         _remote.EndUpdate();
+        RemoteFooter();
     }
 
     private List<RemoteEntry> RemoteSelection() => _remote.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<RemoteEntry>().ToList();
@@ -307,7 +336,7 @@ internal sealed partial class ExplorerView
     private void ShowBookmarks(Control anchor)
     {
         var menu = new ContextMenuStrip();
-        if (_server.SelectedItem is not DestinationProfile p) { menu.Items.Add(new ToolStripMenuItem("Choose a server first") { Enabled = false }); menu.Show(anchor, 0, anchor.Height); return; }
+        if (_profile is not { } p) { menu.Items.Add(new ToolStripMenuItem("Open a server first") { Enabled = false }); menu.Show(anchor, 0, anchor.Height); return; }
         var here = _remotePath.Text;
         if (_target != null && here.Length > 0 && !p.Bookmarks.Contains(here))
             menu.Items.Add("Bookmark this folder", null, (_, _) => { p.Bookmarks.Add(here); _manager.SaveSettings(); _status.Text = $"Bookmarked {here}."; });

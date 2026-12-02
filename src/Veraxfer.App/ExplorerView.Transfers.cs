@@ -50,8 +50,8 @@ internal sealed partial class ExplorerView
 
     private async Task UploadAsync(IReadOnlyList<FileSystemInfo> items)
     {
-        if (_server.SelectedItem is not DestinationProfile p) { _status.Text = "Choose a server first."; return; }
-        if (_target == null) { _status.Text = "Click Open to connect to the server first."; return; }
+        if (_profile is not { } p) { _status.Text = "Open a server first: type it above and press Enter."; return; }
+        if (_target == null) { _status.Text = "Connect to the server first (Enter in quick connect)."; return; }
         if (items.Count == 0) { _status.Text = "Select files or folders on the left, or drag them onto the server."; return; }
         var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
         try
@@ -119,8 +119,8 @@ internal sealed partial class ExplorerView
 
     private async Task DownloadAsync(IReadOnlyList<RemoteEntry> entries)
     {
-        if (_server.SelectedItem is not DestinationProfile p) { _status.Text = "Choose a server first."; return; }
-        if (_target == null) { _status.Text = "Click Open to connect to the server first."; return; }
+        if (_profile is not { } p) { _status.Text = "Open a server first: type it above and press Enter."; return; }
+        if (_target == null) { _status.Text = "Connect to the server first (Enter in quick connect)."; return; }
         if (entries.Count == 0) { _status.Text = "Select files or folders on the right, or drag them here."; return; }
         var root = _localPath.Text;
         try

@@ -40,6 +40,12 @@ internal static class Theme
     public static readonly Color Failure = Color.FromArgb(185, 28, 28);
     public static readonly Color FailureTint = Color.FromArgb(254, 226, 226);
     public static readonly Color CellEmpty = Color.FromArgb(232, 235, 244);
+    /// <summary>Table header strip and quiet fills inside white cards.</summary>
+    public static readonly Color SurfaceSunken = Color.FromArgb(248, 249, 252);
+    /// <summary>Hairline between rows.</summary>
+    public static readonly Color RowLine = Color.FromArgb(241, 243, 248);
+    /// <summary>Selected row: a softer step than AccentTint so text stays crisp.</summary>
+    public static readonly Color RowSelected = Color.FromArgb(240, 240, 255);
 
     // Compatibility names used across views.
     public static Color NavSelected => AccentTint;
@@ -129,7 +135,10 @@ internal static class Theme
     public static readonly Font NumbersBig = Ui(_uiDisp, 19f, _uiDispStyle);
     /// <summary>Monospace only for code, hashes and paths.</summary>
     public static readonly Font Mono = new(Family("Cascadia Mono", "Consolas"), 9f);
+    /// <summary>Rail labels, column headers and small caps labels.</summary>
+    public static readonly Font Tiny = Ui(_uiSemi, 7.75f, _uiSemiStyle);
     public static readonly Font Icon = new(IconFamily, 11f);
+    public static readonly Font IconRail = new(IconFamily, 13f);
     public static readonly Font IconSmall = new(IconFamily, 9f);
 
     public static GraphicsPath Rounded(RectangleF r, float radius)
@@ -228,4 +237,17 @@ internal static class Glyph
     public const string Copy = "\uE8C8";
     public const string Refresh = "\uE72C";
     public const string Add = "\uE710";
+    public const string ChevronDown = "\uE70D";
+    public const string ChevronUp = "\uE70E";
+    public const string Up = "\uE74A";
+    public const string Link = "\uE71B";
+    public const string Server = "\uE968";
+    public const string Pc = "\uE7F8";
+    public const string Stop = "\uE71A";
+    public const string Filter = "\uE71C";
+    public const string Search = "\uE721";
+    public const string Gauge = "\uEC4A";
+    public const string Compare = "\uE8F9";
+    public const string Certificate = "\uEB95";
+    public const string Network = "\uE968";
 }
