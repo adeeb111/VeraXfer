@@ -15,7 +15,8 @@ public sealed class DeviceGroup
     public override string ToString() => $"{Name} ({Servers.Count})";
 }
 
-public enum DeviceHash { Sha256, Sha512, Md5 }
+/// <summary>Strong hashes only: MD5 is broken and VeraXfer's build refuses it.</summary>
+public enum DeviceHash { Sha256, Sha512 }
 
 /// <summary>A ready-made check command for a kind of device; {path} is the file on the device.</summary>
 public sealed record DeviceCheckPreset(string Name, string Command, DeviceHash Hash);
@@ -56,18 +57,15 @@ public static partial class DeviceCheck
         return null;
     }
 
-    public static int Length(DeviceHash kind) => kind switch { DeviceHash.Sha512 => 128, DeviceHash.Md5 => 32, _ => 64 };
+    public static int Length(DeviceHash kind) => kind == DeviceHash.Sha512 ? 128 : 64;
 
     /// <summary>The local file's hash of the same kind.</summary>
     public static async Task<string> LocalAsync(string path, DeviceHash kind, CancellationToken ct)
     {
         await using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        var bytes = kind switch
-        {
-            DeviceHash.Sha512 => await SHA512.HashDataAsync(f, ct).ConfigureAwait(false),
-            DeviceHash.Md5 => await MD5.HashDataAsync(f, ct).ConfigureAwait(false),
-            _ => await SHA256.HashDataAsync(f, ct).ConfigureAwait(false),
-        };
+        var bytes = kind == DeviceHash.Sha512
+            ? await SHA512.HashDataAsync(f, ct).ConfigureAwait(false)
+            : await SHA256.HashDataAsync(f, ct).ConfigureAwait(false);
         return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
