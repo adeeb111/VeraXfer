@@ -160,8 +160,7 @@ public sealed class DownloadTests : IDisposable
             try { ctx = await _listener.GetContextAsync(); } catch (Exception) { return; }
             _ = Task.Run(async () =>
             {
-                var n = Interlocked.Increment(ref _requests);
-                if (_slow && n == 3) _etag = "\"v2\""; /* the source changes in the middle (only for the change test) */
+                Interlocked.Increment(ref _requests);
                 var res = ctx.Response;
                 var path = ctx.Request.Url!.AbsolutePath;
                 if (path.EndsWith(".sha256"))
@@ -191,6 +190,14 @@ public sealed class DownloadTests : IDisposable
                 {
                     for (var p = from; p <= to; p += 65536)
                     {
+                        /* The change test: halfway through, the file on the server changes and the connection drops,
+                           so the downloader must come back for the rest and meet the new version. Not timing-based. */
+                        if (_slow && p >= _file.Length / 2 && Interlocked.Exchange(ref _changed, 1) == 0)
+                        {
+                            _etag = "\"v2\"";
+                            res.Abort();
+                            return;
+                        }
                         await res.OutputStream.WriteAsync(_file.AsMemory((int)p, (int)Math.Min(65536, to - p + 1)));
                         if (_slow) await Task.Delay(20);
                     }
@@ -202,6 +209,7 @@ public sealed class DownloadTests : IDisposable
     }
 
     private bool _slow;
+    private int _changed;
 
     private async Task<TransferJob> Run(string? sha = null, bool autoFind = false)
     {
