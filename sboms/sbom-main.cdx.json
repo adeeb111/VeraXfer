@@ -3834,11 +3834,11 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "51ebd044c2edcd290d7695b63073ba55ef0606e3"
+          "content": "9fe6c3bf24f21a2425b8a7029dd1d8297a61a15c"
         },
         {
           "alg": "SHA-256",
-          "content": "bf07ba90b13e3221c04ff58d14e06c639c6952d561e55c844d8df5efa1887455"
+          "content": "b370422794d34b105c388c856edd99483ad6c91de52961a7069793648ed6bc2d"
         }
       ],
       "name": "/VeraXfer.deps.json",
@@ -3849,11 +3849,11 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "8bcbab9db15187db00770247c14c246ac11724cb"
+          "content": "d8bc2e5b668d60fed1de17dfa775934a94e0c0df"
         },
         {
           "alg": "SHA-256",
-          "content": "437c0d45a6a37e2789a0fd93f3c81a41628366878e23212a4eb4105fb141d3ce"
+          "content": "e1c9e45b6cfd6dcdb5d4a7db8f541a8c7e3939f95169e57d0570d54b936bcb7b"
         }
       ],
       "name": "/VeraXfer.dll",
@@ -3864,11 +3864,11 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "e9cd4a7435bad0d41acdf7dbbbd61aed5044d19c"
+          "content": "d8373224501f0edf58b8d0001eeffa2e376faf2a"
         },
         {
           "alg": "SHA-256",
-          "content": "dcdf593e6d676428de712024f7ca0db4846e250aa65e0a62751664e9c9619b2e"
+          "content": "e4eddabf0261c38b617fa3db338ecc0c2406df1993df4430f5f204e43e5e46d8"
         }
       ],
       "name": "/VeraXfer.exe",
@@ -6939,11 +6939,11 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "19d7f932aa9be4fe96e3e7c21c98f87abed2a002"
+          "content": "a0ace97db9c11a005f7df407e0f69366863eca67"
         },
         {
           "alg": "SHA-256",
-          "content": "bf48d826cdf7d7ca60b025ce0371e3439bb5f7bd01cafab87c188840002432d8"
+          "content": "552cdc4c414aaaaa4ea223f37e2c2c6a703cff1153cc9447a0c52002b8aab999"
         }
       ],
       "name": "/vxcli.deps.json",
@@ -6954,11 +6954,11 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "f40d417f5d07fce2c7662ffce9bfc38e2fb29c76"
+          "content": "8a17f46d9245747d647526ce3bb19e6e1b9e8b01"
         },
         {
           "alg": "SHA-256",
-          "content": "ad03425c0e0ce9074a594e2e9291bd09091b7c280a0e3a8e96079c3f205d5660"
+          "content": "974bca081e2c364db0b0a2674e40f9e33d816b855faaa2c74c64deff48344abf"
         }
       ],
       "name": "/vxcli.dll",
@@ -6969,11 +6969,11 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "3414f8e773ba69bb71fc6c5c9287a7a9e59bfcf0"
+          "content": "26061579851956fccea3daae9513696a083ecf6e"
         },
         {
           "alg": "SHA-256",
-          "content": "04cedca90d3c8f327b0e6452c51ce1c788dcbd3c979059c1b3aa2bdb56b574e4"
+          "content": "c8c607f34d560742cb75fb93516de480cc94da83e41f479a1b2ec284713904f5"
         }
       ],
       "name": "/vxcli.exe",
@@ -8342,8 +8342,8 @@
       "version": "8.0.34-servicing.26522.17"
     },
     {
-      "bom-ref": "pkg:nuget/VeraXfer@0.2.0?package-id=3ed2d89aa7aae648",
-      "cpe": "cpe:2.3:a:veraxfer:veraxfer_.net:0.2.0:*:*:*:*:*:*:*",
+      "bom-ref": "pkg:nuget/VeraXfer@0.2.1?package-id=63617844e0e17dc8",
+      "cpe": "cpe:2.3:a:veraxfer:veraxfer_.net:0.2.1:*:*:*:*:*:*:*",
       "name": "VeraXfer",
       "properties": [
         {
@@ -8364,7 +8364,7 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:veraxfer:veraxfer:0.2.0:*:*:*:*:*:*:*"
+          "value": "cpe:2.3:a:veraxfer:veraxfer:0.2.1:*:*:*:*:*:*:*"
         },
         {
           "name": "syft:location:0:path",
@@ -8375,13 +8375,13 @@
           "value": "/VeraXfer.dll"
         }
       ],
-      "purl": "pkg:nuget/VeraXfer@0.2.0",
+      "purl": "pkg:nuget/VeraXfer@0.2.1",
       "type": "library",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     {
-      "bom-ref": "b7cb2291a6474330",
-      "cpe": "cpe:2.3:a:VeraXfer:VeraXfer:0.2.0\\+69888c1102a8b0c350eb94db65959a6a42680c24:*:*:*:*:*:*:*",
+      "bom-ref": "05b0ff0849b52fad",
+      "cpe": "cpe:2.3:a:VeraXfer:VeraXfer:0.2.1\\+acb99d738b6fe3467c33278dba559f508d6ad48d:*:*:*:*:*:*:*",
       "name": "VeraXfer",
       "properties": [
         {
@@ -8402,7 +8402,7 @@
         }
       ],
       "type": "application",
-      "version": "0.2.0+69888c1102a8b0c350eb94db65959a6a42680c24"
+      "version": "0.2.1+acb99d738b6fe3467c33278dba559f508d6ad48d"
     },
     {
       "bom-ref": "pkg:nuget/WindowsBase@8.0.34-servicing.26522.17?package-id=79ccf109922939ad",
@@ -9841,8 +9841,8 @@
       "version": "8.0.34"
     },
     {
-      "bom-ref": "pkg:nuget/vxcli@0.2.0?package-id=a40e819628aebdc8",
-      "cpe": "cpe:2.3:a:vxcli:veraxfer_.net:0.2.0:*:*:*:*:*:*:*",
+      "bom-ref": "pkg:nuget/vxcli@0.2.1?package-id=f45c45a5982a9601",
+      "cpe": "cpe:2.3:a:vxcli:veraxfer_.net:0.2.1:*:*:*:*:*:*:*",
       "name": "vxcli",
       "properties": [
         {
@@ -9863,15 +9863,15 @@
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:vxcli:vxcli_.net:0.2.0:*:*:*:*:*:*:*"
+          "value": "cpe:2.3:a:vxcli:vxcli_.net:0.2.1:*:*:*:*:*:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:vxcli:veraxfer:0.2.0:*:*:*:*:*:*:*"
+          "value": "cpe:2.3:a:vxcli:veraxfer:0.2.1:*:*:*:*:*:*:*"
         },
         {
           "name": "syft:cpe23",
-          "value": "cpe:2.3:a:vxcli:vxcli:0.2.0:*:*:*:*:*:*:*"
+          "value": "cpe:2.3:a:vxcli:vxcli:0.2.1:*:*:*:*:*:*:*"
         },
         {
           "name": "syft:location:0:path",
@@ -9882,9 +9882,9 @@
           "value": "/vxcli.dll"
         }
       ],
-      "purl": "pkg:nuget/vxcli@0.2.0",
+      "purl": "pkg:nuget/vxcli@0.2.1",
       "type": "library",
-      "version": "0.2.0"
+      "version": "0.2.1"
     }
   ],
   "dependencies": [
@@ -9941,7 +9941,7 @@
         "value": "main"
       }
     ],
-    "timestamp": "2026-12-01T16:20:37Z",
+    "timestamp": "2026-12-02T15:15:12Z",
     "tools": {
       "components": [
         {
@@ -9963,7 +9963,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:b43a860f-abae-4c23-86df-14c30b832ce6",
+  "serialNumber": "urn:uuid:a6bdffe4-99c7-40a3-91df-3846a1ce0d72",
   "specVersion": "1.7",
   "version": 1
 }
