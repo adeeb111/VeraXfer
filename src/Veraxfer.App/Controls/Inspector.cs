@@ -17,25 +17,12 @@ internal sealed class InspectorForm : Form
     private readonly Label _name = new() { AutoSize = false, Font = Theme.PageTitle, ForeColor = Theme.Text, AutoEllipsis = true, BackColor = Theme.Background };
     private readonly Label _state = new() { AutoSize = true, Font = Theme.Body, ForeColor = Theme.Muted, BackColor = Theme.Background };
 
-    private readonly Label _mbps = Num(Theme.Big);
-    private readonly Label _mbpsCaption = Cap("megabits per second (Mbps)");
-    private readonly Label _MBs = Num(Theme.Big);
-    private readonly Label _MBsCaption = Cap("megabytes per second (MB/s)");
-    private readonly Label _maths = new() { AutoSize = false, Font = Theme.BodyStrong, ForeColor = Theme.Accent, BackColor = Theme.Surface };
-    private readonly Label _explain = new()
-    {
-        AutoSize = false, Font = Theme.Small, ForeColor = Theme.Muted, BackColor = Theme.Surface,
-        Text = "A byte is 8 bits. Internet plans are sold in megabits (small b, Mbps), file sizes are in megabytes " +
-               "(big B, MB). So a 100 Mbps plan moves at most 12.5 MB of file every second - before overhead.",
-    };
-
-    private readonly (Label value, Label caption)[] _stats;
     private readonly TransferMap _map;
     private readonly Panel _mapHost = new() { Dock = DockStyle.Top, BackColor = Theme.Background };
     private readonly JourneyStrip _journey;
-    private readonly CardPanel _speedCard = new() { Dock = DockStyle.Top, Height = 196 };
-    private readonly CardPanel _statsCard = new() { Dock = DockStyle.Top, Height = 92 };
-    private readonly Panel _speedGap = Gap(), _statsGap = Gap();
+    private readonly CardPanel _liveCard = new() { Dock = DockStyle.Top };
+    private readonly LiveView _live;
+    private int _tick;
     private readonly ListBox _story = new()
     {
         BorderStyle = BorderStyle.None, DrawMode = DrawMode.OwnerDrawVariable, BackColor = Theme.Surface, IntegralHeight = false,
@@ -50,6 +37,9 @@ internal sealed class InspectorForm : Form
         _map = new TransferMap(job, () => manager.Limiter.LimitMbps, () => manager.UploadLimiter.LimitMbps) { Dock = DockStyle.Fill, LinkIndex = IndexOfLink };
         _mapHost.Controls.Add(_map);
         _journey = new JourneyStrip(job) { Dock = DockStyle.Top };
+        _live = new LiveView(job, IndexOfLink) { Dock = DockStyle.Fill };
+        _liveCard.Height = _live.PreferredHeight + 8;
+        _liveCard.Controls.Add(_live);
         _mapHost.Height = _map.PreferredHeight;
         Text = "What's happening - " + job.DisplayName;
         Font = Theme.Body;
@@ -63,33 +53,7 @@ internal sealed class InspectorForm : Form
         Padding = new Padding(24, 18, 24, 20);
         AutoScroll = true;
         Theme.ApplyChrome(this, Theme.Background);                              /* short screens scroll instead of cutting the story off */
-        AutoScrollMinSize = new Size(0, 960);
-
-        _stats = new[] { Stat("connections"), Stat("links helping"), Stat("checkpoints"), Stat("done"), Stat("left") };
-
-        // Speed card: both units side by side, the maths under them.
-        var speed = _speedCard;
-        speed.Controls.AddRange(new Control[] { _MBs, _MBsCaption, _mbps, _mbpsCaption, _maths, _explain });
-        speed.Resize += (_, _) =>
-        {
-            var w = speed.Width - 48;
-            _MBs.SetBounds(24, 18, w / 2, 40); _MBsCaption.SetBounds(24, 58, w / 2, 20);
-            _mbps.SetBounds(24 + w / 2, 18, w / 2, 40); _mbpsCaption.SetBounds(24 + w / 2, 58, w / 2, 20);
-            _maths.SetBounds(24, 92, w, 22);
-            _explain.SetBounds(24, 120, w, 56);
-        };
-
-        var stats = _statsCard;
-        foreach (var (v, c) in _stats) stats.Controls.AddRange(new Control[] { v, c });
-        stats.Resize += (_, _) =>
-        {
-            var w = (stats.Width - 48) / _stats.Length;
-            for (var i = 0; i < _stats.Length; i++)
-            {
-                _stats[i].value.SetBounds(24 + i * w, 16, w - 8, 32);
-                _stats[i].caption.SetBounds(24 + i * w, 50, w - 8, 20);
-            }
-        };
+        AutoScrollMinSize = new Size(0, 1500);
 
         var storyCard = new CardPanel { Dock = DockStyle.Fill };
         var storyTitle = Title("What VeraXfer is doing");
@@ -113,10 +77,9 @@ internal sealed class InspectorForm : Form
 
         // Docked top-to-bottom: added in reverse.
         Controls.Add(storyCard);
-        Controls.Add(_statsGap); Controls.Add(stats);
-        Controls.Add(_speedGap); Controls.Add(speed);
-        Controls.Add(Gap()); Controls.Add(_journey);
         Controls.Add(Gap()); Controls.Add(_mapHost);
+        Controls.Add(Gap()); Controls.Add(_journey);
+        Controls.Add(Gap()); Controls.Add(_liveCard);
         Controls.Add(head);
 
         _timer.Tick += (_, _) => Refresh2Hz();
@@ -125,10 +88,7 @@ internal sealed class InspectorForm : Form
     }
 
     private static Panel Gap() => new() { Dock = DockStyle.Top, Height = 12, BackColor = Theme.Background };
-    private static Label Num(Font f) => new() { AutoSize = false, Font = f, ForeColor = Theme.Text, BackColor = Theme.Surface };
-    private static Label Cap(string t) => new() { AutoSize = false, Font = Theme.Small, ForeColor = Theme.Muted, BackColor = Theme.Surface, Text = t, AutoEllipsis = true };
     private static Label Title(string t) => new() { AutoSize = false, Font = Theme.Title, ForeColor = Theme.Text, BackColor = Theme.Surface, Text = t };
-    private static (Label, Label) Stat(string caption) => (Num(Theme.NumbersBig), Cap(caption));
 
     private static void Set(Label l, string text) { if (l.Text != text) l.Text = text; }   /* unchanged text never repaints */
 
@@ -154,28 +114,9 @@ internal sealed class InspectorForm : Form
         _map.Sync();
         _journey.Sync();
         if (_mapHost.Height != _map.PreferredHeight) _mapHost.Height = _map.PreferredHeight;
-        /* Speed in both units and the counters belong to a web download; other transfers show the map and the story. */
-        foreach (var c in new Control[] { _speedCard, _statsCard, _speedGap, _statsGap })
-            if (c.Visible != (d != null)) c.Visible = d != null;
+        /* The live view reads once a second, so its CPU figures cover a whole second. */
+        if (_tick++ % 2 == 0) _live.Sync();
         if (d == null) return;
-
-        var bps = d.State == DownloadState.Downloading ? d.Speed.Current : 0;
-        if (d.State is DownloadState.Completed or DownloadState.Verifying) bps = d.AverageBytesPerSecond;
-        var megabytes = bps / 1e6;
-        var megabits = bps * 8 / 1e6;
-        Set(_MBs, $"{megabytes:0.0} MB/s");
-        Set(_mbps, $"{megabits:0.0} Mbps");
-        Set(_MBsCaption, d.State == DownloadState.Downloading ? "megabytes of file per second (MB/s)" : "average, megabytes per second (MB/s)");
-        Set(_maths, $"{megabytes:0.0} MB/s  ×  8 bits per byte  =  {megabits:0.0} Mbps");
-
-        var total = d.Length ?? 0;
-        var helping = Math.Max(1, d.LinkNames.Count - d.DroppedLinks.Count);
-        Set(_stats[0].value, d.Connections.ToString());
-        Set(_stats[1].value, helping.ToString());
-        Set(_stats[2].value, d.Checkpoints.ToString());
-        Set(_stats[3].value, total > 0 ? $"{100.0 * d.BytesDone / total:0}%" : Units.Size(d.BytesDone));
-        Set(_stats[4].value, bps > 0 && total > d.BytesDone && d.State == DownloadState.Downloading ? Units.Duration((total - d.BytesDone) / bps) : "-");
-
 
         var story = d.Story;
         if (story.Count != _storyCount)
