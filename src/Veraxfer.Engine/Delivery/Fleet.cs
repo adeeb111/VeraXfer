@@ -1,0 +1,130 @@
+using System.Globalization;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using Veraxfer.Engine.Store;
+
+namespace Veraxfer.Engine.Delivery;
+
+/// <summary>A named set of servers or devices to send one file to, e.g. "Lab routers".</summary>
+public sealed class DeviceGroup
+{
+    public string Name { get; set; } = "";
+    public List<string> Servers { get; set; } = new();
+    public override string ToString() => $"{Name} ({Servers.Count})";
+}
+
+public enum DeviceHash { Sha256, Sha512, Md5 }
+
+/// <summary>A ready-made check command for a kind of device; {path} is the file on the device.</summary>
+public sealed record DeviceCheckPreset(string Name, string Command, DeviceHash Hash);
+
+/// <summary>
+/// Checking a file on a network device with the device's own command, over SSH, after the upload.
+/// The answer is untrusted text: only a hex run of exactly the hash's length counts.
+/// </summary>
+public static partial class DeviceCheck
+{
+    public static readonly DeviceCheckPreset[] Presets =
+    {
+        new("Juniper Junos", "file checksum sha-256 {path}", DeviceHash.Sha256),
+        new("Cisco IOS / IOS-XE", "verify /sha512 {path}", DeviceHash.Sha512),
+        new("Linux / BSD (sha256sum)", "sha256sum {path}", DeviceHash.Sha256),
+    };
+
+    /// <summary>
+    /// The command with the path put in. Device shells aren't POSIX shells and can't be quoted the same way,
+    /// so a path with anything but letters, digits and . _ - / : + @ is refused instead.
+    /// </summary>
+    public static string Command(string template, string path)
+    {
+        if (!template.Contains("{path}", StringComparison.Ordinal)) throw new ArgumentException("The check command needs {path} where the file goes.");
+        if (template.Any(char.IsControl) || template.Contains(';') || template.Contains('|') || template.Contains('`') || template.Contains("$("))
+            throw new ArgumentException("The check command can't chain other commands.");
+        if (path.Length == 0 || !SafePath().IsMatch(path)) throw new ArgumentException($"The path {path} can't be passed to a device command safely.");
+        return template.Replace("{path}", path, StringComparison.Ordinal);
+    }
+
+    /// <summary>The hash in a device's answer: the first hex run of exactly the right length, lower case.</summary>
+    public static string? Extract(string? output, DeviceHash kind)
+    {
+        if (output == null) return null;
+        var len = Length(kind);
+        foreach (Match m in HexRun().Matches(output))
+            if (m.Value.Length == len) return m.Value.ToLowerInvariant();
+        return null;
+    }
+
+    public static int Length(DeviceHash kind) => kind switch { DeviceHash.Sha512 => 128, DeviceHash.Md5 => 32, _ => 64 };
+
+    /// <summary>The local file's hash of the same kind.</summary>
+    public static async Task<string> LocalAsync(string path, DeviceHash kind, CancellationToken ct)
+    {
+        await using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var bytes = kind switch
+        {
+            DeviceHash.Sha512 => await SHA512.HashDataAsync(f, ct).ConfigureAwait(false),
+            DeviceHash.Md5 => await MD5.HashDataAsync(f, ct).ConfigureAwait(false),
+            _ => await SHA256.HashDataAsync(f, ct).ConfigureAwait(false),
+        };
+        return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    [GeneratedRegex(@"^[A-Za-z0-9._/:+@\-]+$")]
+    private static partial Regex SafePath();
+
+    [GeneratedRegex("[0-9A-Fa-f]+")]
+    private static partial Regex HexRun();
+}
+
+/// <summary>A server type that can run a device's own check command (SSH).</summary>
+public interface IDeviceCheck
+{
+    /// <summary>The command's output, or null when the device refused or the command failed.</summary>
+    Task<string?> RunCheckAsync(string command, CancellationToken ct);
+}
+
+/// <summary>One file sent to many places: a table of where it went and how it was checked, as CSV or a readable page.</summary>
+public static class DeliveryReport
+{
+    public static string Csv(TransferRecord r)
+    {
+        var sb = new StringBuilder("file,sha256,destination,outcome,check,path,attempts,host_key,finished\n");
+        foreach (var d in r.Deliveries)
+            sb.AppendLine(string.Join(",", new[] { r.FileName, r.Sha256 ?? "", d.Destination, d.Outcome, d.Verification, d.RemotePath, d.Attempts.ToString(CultureInfo.InvariantCulture), d.HostKey ?? "", d.At.ToString("s", CultureInfo.InvariantCulture) }.Select(Cell)));
+        return sb.ToString();
+    }
+
+    /// <summary>A cell that a spreadsheet won't run as a formula, with quotes doubled.</summary>
+    public static string Cell(string v)
+    {
+        if (v.Length > 0 && "=+-@\t\r".Contains(v[0])) v = "'" + v;
+        return v.IndexOfAny(new[] { ',', '"', '\n', '\r' }) >= 0 ? "\"" + v.Replace("\"", "\"\"") + "\"" : v;
+    }
+
+    public static string Html(TransferRecord r)
+    {
+        var ok = r.Deliveries.Count(d => d.Outcome.StartsWith("Delivered", StringComparison.Ordinal) || d.Outcome.StartsWith("Skipped", StringComparison.Ordinal));
+        var total = Math.Max(1, r.Deliveries.Count);
+        string E(string? s) => WebUtility.HtmlEncode(s ?? "");
+        var rows = string.Concat(r.Deliveries.Select(d =>
+        {
+            var good = d.Outcome.StartsWith("Delivered", StringComparison.Ordinal) || d.Outcome.StartsWith("Skipped", StringComparison.Ordinal);
+            return $"<tr><td><span class=\"dot {(good ? "ok" : "bad")}\"></span>{E(d.Destination)}</td><td>{E(d.Outcome)}</td><td>{E(d.Verification)}</td><td class=\"m\">{E(d.RemotePath)}</td><td>{d.At:yyyy-MM-dd HH:mm}</td></tr>";
+        }));
+        return $$"""
+            <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+            <title>Delivery report · {{E(r.FileName)}}</title>
+            <style>body{font:15px/1.5 system-ui,sans-serif;color:#0f172a;background:#f3f5fa;margin:0;padding:32px}main{max-width:960px;margin:auto;background:#fff;border:1px solid #e4e7f0;border-radius:16px;padding:28px}
+            h1{font-size:22px;margin:0 0 4px}.m{font-family:Consolas,monospace;font-size:13px;word-break:break-all}.mut{color:#64748b}
+            .bar{height:8px;background:#e8ebf4;border-radius:4px;overflow:hidden;margin:16px 0 20px}.bar i{display:block;height:100%;background:#5b5bf7}
+            table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px 6px;border-top:1px solid #e4e7f0;vertical-align:top}th{color:#64748b;font-weight:600;font-size:13px}
+            .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px}.ok{background:#5b5bf7}.bad{background:#b45309}</style></head>
+            <body><main><h1>{{E(r.FileName)}}</h1><div class="mut">{{ok}} of {{r.Deliveries.Count}} delivered · finished {{r.Finished:yyyy-MM-dd HH:mm}}</div>
+            <div class="m mut">SHA-256 {{E(r.Sha256)}}</div><div class="bar"><i style="width:{{100 * ok / total}}%"></i></div>
+            <table><tr><th>Destination</th><th>Result</th><th>Check</th><th>Path</th><th>When</th></tr>{{rows}}</table></main></body></html>
+            """;
+    }
+}

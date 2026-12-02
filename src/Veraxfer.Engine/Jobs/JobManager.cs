@@ -43,6 +43,10 @@ public sealed class TransferJob
     /// <summary>Removed from the list: it is stopped and never recorded in History.</summary>
     public bool Removed { get; internal set; }
     public bool DryRun { get; init; }
+    /// <summary>Most destinations at once (0 = all). Many devices share one link and often one jump host.</summary>
+    public int MaxAtOnce { get; set; }
+    /// <summary>Send to this many first; only if all of them succeed do the rest follow (0 = off).</summary>
+    public int TryFirst { get; set; }
     public long ProgressBytes { get; internal set; }
     public long? TotalBytes { get; internal set; }
 
@@ -249,13 +253,16 @@ public sealed class JobManager : IDisposable
         return job;
     }
 
-    public TransferJob AddUpload(string localPath, IEnumerable<DestinationProfile> destinations, bool dryRun = false, string? remoteName = null)
+    public TransferJob AddUpload(string localPath, IEnumerable<DestinationProfile> destinations, bool dryRun = false, string? remoteName = null,
+        int maxAtOnce = 0, int tryFirst = 0, bool runAfterCommands = false)
     {
         if (remoteName != null) RemotePath.CheckText(remoteName, "file name");
-        var job = new TransferJob { Kind = JobKind.Upload, DryRun = dryRun };
+        var job = new TransferJob { Kind = JobKind.Upload, DryRun = dryRun, MaxAtOnce = Math.Max(0, maxAtOnce), TryFirst = Math.Max(0, tryFirst) };
         job.LocalPath = localPath;
         /* The same server twice would mean two uploads racing over one remote file. */
-        foreach (var d in destinations.Distinct()) job.Deliveries.Add(new DeliveryRun { Destination = d, RemoteName = remoteName });
+        /* A server's after-delivery command runs only when it was approved for this job, or set to run without asking. */
+        foreach (var d in destinations.Distinct())
+            job.Deliveries.Add(new DeliveryRun { Destination = d, RemoteName = remoteName, RunAfterCommand = d.AfterCommand != null && (runAfterCommands || d.AfterCommandNoAsk) });
         Track(job);
         return job;
     }
@@ -556,6 +563,9 @@ public sealed class JobManager : IDisposable
         LinkId = p.LinkId, MinimumCheck = p.MinimumCheck, KeepBackup = p.KeepBackup,
         PlainFtpAccepted = p.PlainFtpAccepted, AllowLegacySsh = p.AllowLegacySsh,
         AllowRemoteHashCommand = p.AllowRemoteHashCommand, RememberSecret = p.RememberSecret,
+        DeviceCheckCommand = p.DeviceCheckCommand, DeviceCheckHash = p.DeviceCheckHash, FtpActive = p.FtpActive,
+        Proxy = p.Proxy, ProxyHost = p.ProxyHost, ProxyPort = p.ProxyPort, SendChangedBlocks = p.SendChangedBlocks,
+        AfterCommand = p.AfterCommand, AfterCommandNoAsk = p.AfterCommandNoAsk, Bookmarks = p.Bookmarks,
     };
 
     private TransferJob? Restore(SavedJob s)
@@ -602,6 +612,7 @@ public sealed class JobManager : IDisposable
                     /* Explorer uploads go to the folder that was open, not the server's default folder. */
                     Destination = s.RemoteFolder != null && s.RemoteFolder != saved.RemoteFolder ? WithFolder(saved, s.RemoteFolder) : saved,
                     KeepBackup = job.Request?.KeepBackup, RemoteName = s.RemoteName,
+                    RunAfterCommand = saved.AfterCommand != null && saved.AfterCommandNoAsk,
                     Step = s.Delivered.Contains(name, StringComparer.OrdinalIgnoreCase) ? DeliveryStep.Done : DeliveryStep.Waiting,
                 });
         if (kind == JobKind.Upload && job.Deliveries.Count == 0) return null;
@@ -679,7 +690,7 @@ public sealed class JobManager : IDisposable
         downloader.Changed += (_, _) => Changed(job);
         if (request.DeliverTo is { Count: > 0 } && job.Deliveries.Count == 0)
             foreach (var d in request.DeliverTo.Select(Destination).OfType<DestinationProfile>().Distinct())
-                job.Deliveries.Add(new DeliveryRun { Destination = d, KeepBackup = request.KeepBackup });
+                job.Deliveries.Add(new DeliveryRun { Destination = d, KeepBackup = request.KeepBackup, RunAfterCommand = d.AfterCommand != null && d.AfterCommandNoAsk });
 
         await downloader.RunAsync(ct).ConfigureAwait(false);
         /* Every run (each pause and resume) adds to the job's Time Machine record. */
@@ -843,10 +854,34 @@ public sealed class JobManager : IDisposable
         job.State = JobState.Delivering;
         Changed(job);
         var coordinator = new DeliveryCoordinator(TargetFactory);
-        // Destinations run side by side; one failing never repeats the ones that succeeded.
+        // Destinations run side by side, at most MaxAtOnce together; one failing never repeats the ones that succeeded.
         var pending = job.Deliveries.Where(d => !d.Succeeded).ToList();
-        await Task.WhenAll(pending.Select(run =>
-            coordinator.DeliverAsync(run, job.LocalPath!, job.LocalSha256!, () => Changed(job), ct, job.DryRun))).ConfigureAwait(false);
+        var limit = job.MaxAtOnce > 0 ? job.MaxAtOnce : Math.Max(1, pending.Count);
+        async Task Some(IReadOnlyList<DeliveryRun> runs)
+        {
+            using var gate = new SemaphoreSlim(limit);
+            await Task.WhenAll(runs.Select(async run =>
+            {
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try { await coordinator.DeliverAsync(run, job.LocalPath!, job.LocalSha256!, () => Changed(job), ct, job.DryRun).ConfigureAwait(false); }
+                finally { gate.Release(); }
+            })).ConfigureAwait(false);
+        }
+        if (job.TryFirst > 0 && pending.Count > job.TryFirst)
+        {
+            var first = pending.Take(job.TryFirst).ToList();
+            await Some(first).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (first.Any(r => !r.Succeeded))
+            {
+                /* The first devices didn't all take it: the rest wait, untouched, for you to look. */
+                foreach (var r in pending.Skip(job.TryFirst)) { r.Step = DeliveryStep.Failed; r.Message = "Held: the first devices didn't all succeed"; }
+                Changed(job);
+                return;
+            }
+            pending = pending.Skip(job.TryFirst).ToList();
+        }
+        await Some(pending).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
     }
 

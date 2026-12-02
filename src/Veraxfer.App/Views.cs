@@ -280,7 +280,10 @@ internal sealed class DestinationsView : Panel
             using var dlg = new ImportSitesDialog(_manager);
             if (dlg.ShowDialog(this) == DialogResult.OK) { _status.Text = $"Added {dlg.Added} server{(dlg.Added == 1 ? "" : "s")}."; Reload(); }
         };
-        buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget, recipes, import });
+        var many = Ui.Button("Send to many", width: 140, icon: Glyph.Upload);
+        new ToolTip().SetToolTip(many, "One file to a group of servers or devices, each verified, with one report.");
+        many.Click += (_, _) => { using var dlg = new SendManyDialog(_manager); if (dlg.ShowDialog(this) == DialogResult.OK) _status.Text = "Added to Transfers."; };
+        buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget, recipes, import, many });
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         top.Controls.Add(Ui.Note("Servers VeraXfer can deliver to and browse. Passwords are asked for when needed and kept only for the session, unless you tick Remember (then encrypted for your Windows account). Host keys are checked strictly: a changed key stops the connection."));
@@ -522,16 +525,8 @@ internal sealed partial class ExplorerView : Panel
         catch (Exception ex) when (ex is ArgumentException or System.ComponentModel.Win32Exception) { _status.Text = "Couldn't open a terminal: " + ex.Message; }
     }
 
-    private static DestinationProfile Clone(DestinationProfile p, string folder) => new()
-    {
-        Name = p.Name, Protocol = p.Protocol, Host = p.Host, Port = p.Port, Username = p.Username, Auth = p.Auth,
-        KeyPath = p.KeyPath, RemoteFolder = folder, JumpHost = p.JumpHost, JumpPort = p.JumpPort, JumpUser = p.JumpUser,
-        LinkId = p.LinkId, MinimumCheck = p.MinimumCheck, KeepBackup = p.KeepBackup,
-        /* The server's security choices travel with it: a confirmed plain-FTP or older-SSH
-           server works the same from Explorer as from Transfers. */
-        PlainFtpAccepted = p.PlainFtpAccepted, AllowLegacySsh = p.AllowLegacySsh,
-        AllowRemoteHashCommand = p.AllowRemoteHashCommand, RememberSecret = p.RememberSecret,
-    };
+    /* The server's settings travel with it (security choices, device check, proxy): the same from Explorer as from Transfers. */
+    private static DestinationProfile Clone(DestinationProfile p, string folder) => JobManager.WithFolder(p, folder);
 }
 
 /// <summary>Transfer records, verification and receipts.</summary>
@@ -573,6 +568,9 @@ internal sealed class HistoryView : Panel
         {
             if (Selected()?.LocalPath is { } p && File.Exists(p)) Shell.Reveal(p);
         };
+        var report = Ui.Button("Delivery report", width: 150, icon: Glyph.List);
+        new ToolTip().SetToolTip(report, "Where this file went and how each copy was checked, as a page or a spreadsheet file.");
+        report.Click += (_, _) => { if (Selected() is { } rr) SaveReport(rr); };
         var delete = Ui.Button("Delete", width: 96, icon: Glyph.Delete);
         new ToolTip().SetToolTip(delete, "Delete the selected records from History. Downloaded files are not touched.");
         delete.Click += (_, _) => DeleteSelected();
@@ -581,7 +579,7 @@ internal sealed class HistoryView : Panel
         menu.Items.Add("Clear History…", null, (_, _) => ClearAll());
         _list.ContextMenuStrip = menu;
         _list.KeyDown += (_, e) => { if (e.KeyCode == Keys.Delete) { DeleteSelected(); e.Handled = true; } };
-        buttons.Controls.AddRange(new Control[] { receipt, timeline, check, online, copy, open, delete, _count });
+        buttons.Controls.AddRange(new Control[] { receipt, timeline, check, online, copy, open, report, delete, _count });
         /* Buttons work on the selected row: off until one is chosen. */
         void Enable()
         {
@@ -593,6 +591,7 @@ internal sealed class HistoryView : Panel
             copy.Enabled = r?.Sha256 != null;
             open.Enabled = r?.LocalPath is { } lp && File.Exists(lp);
             delete.Enabled = r != null;
+            report.Enabled = r is { Deliveries.Count: > 0 };
         }
         _list.SelectedIndexChanged += (_, _) => Enable();
         Enable();
@@ -603,6 +602,23 @@ internal sealed class HistoryView : Panel
     }
 
     private TransferRecord? Selected() => _list.SelectedItems.Count == 0 ? null : _list.SelectedItems[0].Tag as TransferRecord;
+
+    private void SaveReport(TransferRecord r)
+    {
+        using var dlg = new SaveFileDialog
+        {
+            FileName = $"{Path.GetFileNameWithoutExtension(r.FileName)}.delivery-report",
+            Filter = "Readable page (*.html)|*.html|Spreadsheet (*.csv)|*.csv",
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            var html = dlg.FilterIndex == 1;
+            File.WriteAllText(dlg.FileName, html ? DeliveryReport.Html(r) : DeliveryReport.Csv(r));
+            if (html) Shell.Open(dlg.FileName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { MessageBox.Show(this, "The report couldn't be saved: " + ex.Message, "Delivery report"); }
+    }
 
     private void DeleteSelected()
     {

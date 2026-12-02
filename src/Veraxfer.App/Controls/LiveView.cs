@@ -53,7 +53,7 @@ internal sealed class LiveView : Control
         Disposed += (_, _) => _flow.Dispose();
     }
 
-    public int PreferredHeight => 660;
+    public int PreferredHeight => _job.Deliveries.Count > 1 ? 760 : 660;
 
     /// <summary>Called once a second: reads the transfer and the PC, then repaints.</summary>
     public void Sync()
@@ -164,6 +164,7 @@ internal sealed class LiveView : Control
         y = Header(g, y);
         y = LimitLine(g, y);
         y = PiecesGrid(g, y + 6);
+        if (_job.Deliveries.Count > 1) y = Destinations(g, y + 12);
         y = Disk(g, y + 14);
         y = Graph(g, y + 16);
         Pipe(g, y + 14);
@@ -226,6 +227,45 @@ internal sealed class LiveView : Control
         if (!_upload && _job.Downloader is { } d && d.State == DownloadState.Verifying)
             TextRenderer.DrawText(g, "Checking the SHA-256 fingerprint…", Theme.Small, new Point(Pad, bottom + 2), Theme.Muted, TextFormatFlags.NoPadding);
         return bottom + 4;
+    }
+
+    /// <summary>One cell per destination: filling while it sends, solid when verified, amber when it failed or is held.</summary>
+    private int Destinations(Graphics g, int y)
+    {
+        var runs = _job.Deliveries;
+        var done = runs.Count(r => r.Succeeded);
+        var failed = runs.Count(r => r.Step == Engine.Delivery.DeliveryStep.Failed);
+        Label(g, $"{runs.Count} destinations · {done} verified" + (failed > 0 ? $" · {failed} failed or held" : "") + (_job.MaxAtOnce > 0 ? $" · {_job.MaxAtOnce} at once" : ""), y);
+        y += 22;
+        const int size = 22, gap = 6;
+        var perRow = Math.Max(1, (W + gap) / (size + gap));
+        var total = Math.Max(1, _job.TotalBytes ?? 1);
+        using var empty = new SolidBrush(Theme.CellEmpty);
+        using var fill = new SolidBrush(Theme.Accent);
+        using var warn = new Pen(Amber, 2f);
+        var shown = Math.Min(runs.Count, perRow * 3);
+        for (var i = 0; i < shown; i++)
+        {
+            var r = runs[i];
+            var rect = new RectangleF(Pad + i % perRow * (size + gap), y + i / perRow * (size + gap), size, size);
+            using (var path = Theme.Rounded(rect, 5)) g.FillPath(empty, path);
+            var share = r.Succeeded ? 1f : (float)Math.Clamp((double)r.BytesSent / total, 0, 1);
+            if (share > 0)
+            {
+                var state = g.Save();
+                using (var clip = Theme.Rounded(rect, 5)) g.SetClip(clip);
+                g.FillRectangle(fill, rect.X, rect.Bottom - rect.Height * share, rect.Width, rect.Height * share);
+                g.Restore(state);
+            }
+            if (r.Succeeded)
+                TextRenderer.DrawText(g, "\uE73E", Theme.IconSmall, Rectangle.Round(rect), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            if (r.Step == Engine.Delivery.DeliveryStep.Failed)
+                using (var path = Theme.Rounded(RectangleF.Inflate(rect, -1, -1), 5)) g.DrawPath(warn, path);
+        }
+        var rows = (shown + perRow - 1) / perRow;
+        if (runs.Count > shown)
+            TextRenderer.DrawText(g, $"+{runs.Count - shown} more", Theme.Small, new Point(Pad, y + rows * (size + gap)), Theme.Muted, TextFormatFlags.NoPadding);
+        return y + rows * (size + gap) + (runs.Count > shown ? 18 : 0);
     }
 
     private int Disk(Graphics g, int y)
