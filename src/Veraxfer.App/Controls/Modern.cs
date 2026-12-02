@@ -139,53 +139,6 @@ internal class PillButton : Button
     }
 }
 
-/// <summary>Sidebar item on the ink background: icon + label, tinted pill when selected. A Button underneath.</summary>
-internal sealed class NavItem : PillButton
-{
-    private bool _selected;
-    public string Glyph { get; set; } = "";
-    public bool Selected { get => _selected; set { _selected = value; Invalidate(); } }
-
-    public NavItem()
-    {
-        Height = 44;
-        Font = Theme.Nav;
-        BackColor = Theme.Sidebar;
-    }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(Theme.Sidebar);
-        var r = new RectangleF(12, 3, Width - 24, Height - 6);
-        if (_selected)
-        {
-            using var path = Theme.Rounded(r, 13);
-            using var b = new LinearGradientBrush(new PointF(r.Left, 0), new PointF(r.Right, 0), Color.FromArgb(48, 50, 112), Theme.SidebarSelected);
-            g.FillPath(b, path);
-            using var edge = new Pen(Color.FromArgb(40, 165, 165, 255), 1f);
-            g.DrawPath(edge, path);
-        }
-        else if (Hover)
-        {
-            using var path = Theme.Rounded(r, 13);
-            using var b = new SolidBrush(Theme.SidebarHover);
-            g.FillPath(b, path);
-        }
-        if (Focused && ShowFocusCues)
-        {
-            using var path = Theme.Rounded(r, 13);
-            using var p = new Pen(Theme.Accent, 1.5f);
-            g.DrawPath(p, path);
-        }
-        var fg = _selected ? Color.White : Theme.SidebarText;
-        var iconColor = _selected ? Color.FromArgb(165, 165, 255) : Theme.SidebarMuted;
-        TextRenderer.DrawText(g, Glyph, Theme.Icon, new Rectangle(26, 0, 22, Height), iconColor, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
-        TextRenderer.DrawText(g, Text, Font, new Rectangle(58, 0, Width - 64, Height), fg, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-    }
-}
-
 /// <summary>Small rounded state pill (Verified, Paused...). Colour only ever means a state.</summary>
 internal sealed class StatusPill : Control
 {

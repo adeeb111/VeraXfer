@@ -40,24 +40,56 @@ internal static class Ui
         Text = text, Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true, MaximumSize = new Size(760, 0), Margin = new Padding(0, 0, 0, 8),
     };
 
+    /// <summary>Rows a little taller than Windows' default, so lists breathe like the rest of the app.</summary>
+    private static readonly ImageList RowHeight = new() { ImageSize = new Size(1, 30) };
+
     public static ListView List(params (string title, int width)[] columns)
     {
         var lv = new ListView
         {
             View = View.Details, FullRowSelect = true, HideSelection = false, BorderStyle = BorderStyle.None,
-            Font = Theme.Body, BackColor = Theme.Surface, ForeColor = Theme.Text, OwnerDraw = true,
+            Font = Theme.Body, BackColor = Theme.Surface, ForeColor = Theme.Text, OwnerDraw = true, SmallImageList = RowHeight,
         };
         foreach (var (title, width) in columns) lv.Columns.Add(title, width);
-        // Flat headers in the theme; rows keep the native drawing (selection, focus, accessibility).
+        /* Flat headers in the theme. */
         lv.DrawColumnHeader += (_, e) =>
         {
-            using (var bg = new SolidBrush(Theme.Surface)) e.Graphics.FillRectangle(bg, e.Bounds);
+            using (var bg = new SolidBrush(Theme.SurfaceSunken)) e.Graphics.FillRectangle(bg, e.Bounds);
             using (var line = new Pen(Theme.Border)) e.Graphics.DrawLine(line, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
-            TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? "", Theme.BodyStrong, new Rectangle(e.Bounds.X + 8, e.Bounds.Y, e.Bounds.Width - 10, e.Bounds.Height),
-                Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            var alignRight = e.Header?.TextAlign == HorizontalAlignment.Right;
+            TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? "", Theme.Tiny, new Rectangle(e.Bounds.X + 10, e.Bounds.Y, e.Bounds.Width - 18, e.Bounds.Height),
+                Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | (alignRight ? TextFormatFlags.Right : TextFormatFlags.Left));
         };
-        lv.DrawItem += (_, e) => e.DrawDefault = true;
-        lv.DrawSubItem += (_, e) => e.DrawDefault = true;
+        /* Rows: our colours for selection and hover; folders get an icon and weight. Keyboard, selection and screen
+           readers stay the ListView's own. */
+        lv.DrawItem += (_, e) => e.DrawDefault = false;
+        lv.DrawSubItem += (_, e) =>
+        {
+            if (e.Item == null || e.SubItem == null) { e.DrawDefault = true; return; }
+            var g = e.Graphics;
+            var selected = e.Item.Selected;
+            /* Windows hands column 0 the whole row's width; its own column is what the text may use. */
+            var cell = e.ColumnIndex == 0 ? new Rectangle(e.Bounds.X, e.Bounds.Y, lv.Columns[0].Width, e.Bounds.Height) : e.Bounds;
+            var back = selected ? (lv.Focused ? Theme.RowSelected : Color.FromArgb(244, 245, 250)) : Theme.Surface;
+            using (var b = new SolidBrush(back)) g.FillRectangle(b, cell);
+            using (var line = new Pen(Theme.RowLine)) g.DrawLine(line, cell.Left, cell.Bottom - 1, cell.Right, cell.Bottom - 1);
+            var folder = e.Item.Tag is DirectoryInfo or RemoteEntry { IsDirectory: true };
+            var x = cell.X + 10;
+            if (e.ColumnIndex == 0 && (folder || e.Item.Tag is FileInfo or RemoteEntry))
+            {
+                TextRenderer.DrawText(g, folder ? "\uE8B7" : "\uE7C3", Theme.IconSmall, new Rectangle(x - 2, cell.Y, 18, cell.Height),
+                    folder ? Color.FromArgb(139, 140, 249) : Color.FromArgb(148, 163, 184), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+                x += 22;
+            }
+            var right = lv.Columns[e.ColumnIndex].TextAlign == HorizontalAlignment.Right;
+            var colour = e.ColumnIndex == 0 ? e.Item.ForeColor : e.Item.ForeColor == Theme.Text ? Theme.Muted : e.Item.ForeColor;
+            TextRenderer.DrawText(g, e.SubItem.Text, folder && e.ColumnIndex == 0 ? Theme.BodyStrong : Theme.Body,
+                new Rectangle(x, cell.Y, Math.Max(0, cell.Right - x - 8), cell.Height), colour,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine
+                | (right ? TextFormatFlags.Right : TextFormatFlags.Left));
+        };
+        lv.GotFocus += (_, _) => lv.Invalidate();
+        lv.LostFocus += (_, _) => lv.Invalidate();
         return lv;
     }
 
@@ -231,6 +263,8 @@ internal sealed class NetworkView : Panel
 internal sealed class DestinationsView : Panel
 {
     private readonly JobManager _manager;
+    /// <summary>"Lab server…" in the Devices menu: the window shows it in Explorer's bottom panel.</summary>
+    public event EventHandler? LabServerRequested;
     private readonly ListView _list = Ui.List(("Name", 160), ("Protocol", 80), ("Server", 220), ("Folder", 180), ("Sign-in", 150), ("Jump host", 120), ("Minimum check", 110));
     private readonly Label _status = Ui.Note("");
 
@@ -295,7 +329,7 @@ internal sealed class DestinationsView : Panel
                 if (dlg.ShowDialog(this) == DialogResult.OK) { _status.Text = $"Added {dlg.Added} device{(dlg.Added == 1 ? "" : "s")}."; Reload(); }
             });
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Lab server…", null, (_, _) => { using var dlg = new LabServerDialog(); dlg.ShowDialog(this); });
+            menu.Items.Add("Lab server…", null, (_, _) => LabServerRequested?.Invoke(this, EventArgs.Empty));
             menu.Show(devices, new Point(0, devices.Height));
         };
         buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget, recipes, import, devices });
@@ -353,92 +387,203 @@ internal sealed class DestinationsView : Panel
 internal sealed partial class ExplorerView : Panel
 {
     private readonly JobManager _manager;
-    private readonly TextBox _localPath = new() { Width = 360 };
-    private readonly ListView _local = Ui.List(("Name", 240), ("Size", 90), ("Modified", 130));
-    private readonly ComboBox _server = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
-    private readonly TextBox _remotePath = new() { Width = 240 };
-    private readonly ListView _remote = Ui.List(("Name", 240), ("Size", 90), ("Modified", 130), ("Permissions", 100));
-    private readonly Label _status = Ui.Note("");
+    private readonly LabServerPanel _lab;
+    private readonly TextBox _localPath = new() { AccessibleName = "Folder on this PC" };
+    private readonly ListView _local = Ui.List(("Name", 240), ("Size", 76), ("Modified", 96));
+    private readonly TextBox _remotePath = new() { AccessibleName = "Folder on the server" };
+    private readonly ListView _remote = Ui.List(("Name", 240), ("Size", 76), ("Modified", 96), ("Rights", 92));
+    private readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Fill, ForeColor = Theme.Muted, Font = Theme.Small, TextAlign = ContentAlignment.MiddleRight, AutoEllipsis = true, BackColor = Theme.Surface };
+    private readonly Label _localFooter = new() { AutoSize = false, Dock = DockStyle.Bottom, Height = 30, ForeColor = Theme.Muted, Font = Theme.Small, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 12, 0), BackColor = Theme.Surface };
+    private readonly Label _remoteFooter = new() { AutoSize = false, Dock = DockStyle.Bottom, Height = 30, ForeColor = Theme.Muted, Font = Theme.Small, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 12, 0), BackColor = Theme.Surface };
+    private readonly Label _remoteName = new() { AutoSize = false, Font = Theme.BodyStrong, ForeColor = Theme.Text, BackColor = Theme.Surface, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Text = "Server" };
     private IDeliveryTarget? _target;
+    /// <summary>The server the open tab shows: a saved one, or one typed into quick connect.</summary>
+    private DestinationProfile? _profile;
 
-    public ExplorerView(JobManager manager)
+    /// <summary>Quick connect, shown in the window's top bar while Explorer is open.</summary>
+    public Control HeaderBar => _quick;
+
+    /// <summary>Set by the window, so the queue in the bottom panel can open "What's happening" and the Doctor.</summary>
+    public TransferHandlers? Handlers { get; set; }
+
+    public ExplorerView(JobManager manager, LabServerPanel lab)
     {
         _manager = manager;
+        _lab = lab;
         BackColor = Theme.Background;
         _localPath.Text = _manager.Settings.DefaultFolder;
+        _quick = BuildQuickConnect();
 
-        var split = new SplitContainer { Dock = DockStyle.Fill, BackColor = Theme.Background };
-        split.SizeChanged += (_, _) =>
-        {
-            // Set only once the control has a real size; an early value throws.
-            if (split.Width > 400) try { split.SplitterDistance = split.Width / 2; } catch (InvalidOperationException) { }
-        };
-        // Left: this PC
-        var localTop = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
-        var up = Ui.Button("Up", width: 50);
-        up.Click += (_, _) => { var parent = Directory.GetParent(_localPath.Text); if (parent != null) LoadLocal(parent.FullName); };
-        _localPath.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) LoadLocal(_localPath.Text); };
-        localTop.Controls.AddRange(new Control[] { new Label { Text = "This PC", Font = Theme.Title, AutoSize = true, Padding = new Padding(0, 6, 8, 0) }, _localPath, up });
-        var localCard = Ui.Card(_local);
+        /* Two equal panes with the move buttons between them. */
+        var localPane = Pane(BuildLocalHeader(), _local, _localFooter);
+        var remotePane = Pane(BuildRemoteHeader(), _remote, _remoteFooter);
+        var middle = BuildMiddle();
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Theme.Background, Padding = new Padding(0, 8, 0, 8) };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        localPane.Margin = remotePane.Margin = new Padding(0);
+        middle.Margin = new Padding(0);
+        grid.Controls.Add(localPane, 0, 0);
+        grid.Controls.Add(middle, 1, 0);
+        grid.Controls.Add(remotePane, 2, 0);
+
         _local.DoubleClick += (_, _) =>
         {
             if (_local.SelectedItems.Count == 1 && _local.SelectedItems[0].Tag is DirectoryInfo dir) LoadLocal(dir.FullName);
         };
-        split.Panel1.Controls.Add(localCard);
-        split.Panel1.Controls.Add(localTop);
-
-        // Right: a saved server
-        var remoteTop = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
-        var connect = Ui.Button("Open", width: 64);
-        var rup = Ui.Button("Up", width: 50);
-        connect.Click += async (_, _) => await ConnectAsync();
-        rup.Click += async (_, _) => await LoadRemoteAsync(RemotePath.Folder(_remotePath.Text));
-        _remotePath.KeyDown += async (_, e) => { if (e.KeyCode == Keys.Enter) await LoadRemoteAsync(_remotePath.Text); };
-        remoteTop.Controls.AddRange(new Control[] { _server, connect, _remotePath, rup });
-        var remoteCard = Ui.Card(_remote);
         _remote.DoubleClick += async (_, _) =>
         {
             if (_remote.SelectedItems.Count == 1 && _remote.SelectedItems[0].Tag is RemoteEntry { IsDirectory: true } e) await LoadRemoteAsync(e.FullPath);
         };
-        split.Panel2.Controls.Add(remoteCard);
-        split.Panel2.Controls.Add(remoteTop);
-
-        var actions = Ui.Row();
-        actions.Dock = DockStyle.Bottom;
-        var uploadBtn = Ui.Button("Upload →", primary: true);
-        var downloadBtn = Ui.Button("← Download");
-        uploadBtn.Click += async (_, _) => await UploadAsync(_local.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<FileSystemInfo>().ToList());
-        downloadBtn.Click += async (_, _) => await DownloadAsync(_remote.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<RemoteEntry>().ToList());
+        _local.Columns[1].TextAlign = _remote.Columns[1].TextAlign = HorizontalAlignment.Right;
+        _local.Resize += (_, _) => FitColumns(_local);
+        _remote.Resize += (_, _) => FitColumns(_remote);
         SetUpDragAndDrop();
-        var compareBtn = Ui.Button("Compare", width: 100, icon: Glyph.List);
-        new ToolTip().SetToolTip(compareBtn, "Compare the two open folders: what's missing or different on either side. Nothing is deleted.");
-        compareBtn.Click += async (_, _) => await CompareAsync();
-        var syncBtn = Ui.Button("Sync", width: 90, icon: Glyph.Sync);
-        new ToolTip().SetToolTip(syncBtn, "Make the server folder match this PC's folder, subfolders too. You see a preview first.");
-        syncBtn.Click += (_, _) => OpenSync();
-        var editBtn = Ui.Button("Edit", width: 80, icon: Glyph.Edit);
-        new ToolTip().SetToolTip(editBtn, "Open the selected server file in an editor; each save is uploaded and verified.");
-        editBtn.Click += async (_, _) => await EditAsync();
-        var termBtn = Ui.Button("Terminal", width: 110, icon: Glyph.Terminal);
-        new ToolTip().SetToolTip(termBtn, "Open an SSH terminal on this server (Windows' own ssh).");
-        termBtn.Click += (_, _) => OpenTerminal();
-        actions.Controls.AddRange(new Control[] { uploadBtn, downloadBtn, compareBtn, syncBtn, editBtn, termBtn, _status });
+        SetUpFileManager();
 
-        SetUpFileManager(remoteTop);
-        Controls.Add(split);
-        Controls.Add(actions);
-        VisibleChanged += (_, _) => { if (Visible) ReloadServers(); };
+        Controls.Add(grid);
+        Controls.Add(_tabStrip);
+        Controls.Add(BuildDock());
+        VisibleChanged += (_, _) => { if (Visible) RenderTabs(); };
         LoadLocal(_localPath.Text);
     }
 
-    public void ReloadServers()
+    /// <summary>Name takes what is left; Size, Modified and Rights keep fixed widths, so they are never cut off.</summary>
+    private static void FitColumns(ListView list)
     {
-        var current = _server.SelectedItem as DestinationProfile;
-        _server.Items.Clear();
-        foreach (var p in _manager.Settings.Destinations) _server.Items.Add(p);
-        if (current != null && _server.Items.Contains(current)) _server.SelectedItem = current;
-        else if (_server.Items.Count > 0) _server.SelectedIndex = 0;
+        if (list.Columns.Count == 0 || list.ClientSize.Width < 100) return;
+        var fixedW = 0;
+        for (var i = 1; i < list.Columns.Count; i++) fixedW += list.Columns[i].Width;
+        var name = Math.Max(120, list.ClientSize.Width - fixedW - 4);
+        if (list.Columns[0].Width != name) list.Columns[0].Width = name;
     }
+
+    /// <summary>A white pane with a hairline border: header row, list, footer.</summary>
+    private static Panel Pane(Control header, ListView list, Label footer)
+    {
+        var pane = new BorderPanel { Dock = DockStyle.Fill, Padding = new Padding(4) };
+        list.Dock = DockStyle.Fill;
+        header.Dock = DockStyle.Top;
+        pane.Controls.Add(list);
+        pane.Controls.Add(footer);
+        pane.Controls.Add(header);
+        return pane;
+    }
+
+    private Panel BuildLocalHeader()
+    {
+        var head = new Panel { Height = 54, BackColor = Theme.Surface };
+        var title = new Label { Text = Glyph.Pc, Font = Theme.Icon, ForeColor = Theme.Muted, AutoSize = false, Size = new Size(22, 38), TextAlign = ContentAlignment.MiddleCenter, BackColor = Theme.Surface };
+        var name = new Label { Text = "This PC", Font = Theme.BodyStrong, ForeColor = Theme.Text, AutoSize = true, BackColor = Theme.Surface };
+        var up = IconButton(Glyph.Up, "Up one folder (Backspace)");
+        up.Click += (_, _) => { var parent = Directory.GetParent(_localPath.Text); if (parent != null) LoadLocal(parent.FullName); };
+        _localPath.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; LoadLocal(_localPath.Text); } };
+        var path = new RoundedInput(_localPath);
+        var filter = new RoundedInput(_localFilter) { Width = 110 };
+        head.Controls.AddRange(new Control[] { title, name, up, path, filter });
+        head.Resize += (_, _) =>
+        {
+            title.Location = new Point(10, 8);
+            name.Location = new Point(34, 18);
+            up.Location = new Point(name.Right + 10, 8);
+            var fw = head.Width < 470 ? 84 : 110;
+            filter.SetBounds(head.Width - fw - 10, 8, fw, 38);
+            path.SetBounds(up.Right + 6, 8, Math.Max(60, filter.Left - up.Right - 12), 38);
+        };
+        return head;
+    }
+
+    private Panel BuildRemoteHeader()
+    {
+        var head = new Panel { Height = 54, BackColor = Theme.Surface };
+        var icon = new Label { Text = Glyph.Server, Font = Theme.Icon, ForeColor = Theme.Accent, AutoSize = false, Size = new Size(22, 38), TextAlign = ContentAlignment.MiddleCenter, BackColor = Theme.Surface };
+        var up = IconButton(Glyph.Up, "Up one folder (Backspace)");
+        up.Click += async (_, _) => await LoadRemoteAsync(RemotePath.Folder(_remotePath.Text));
+        _remotePath.KeyDown += async (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await LoadRemoteAsync(_remotePath.Text); } };
+        var path = new RoundedInput(_remotePath);
+        var star = IconButton(Glyph.Star, "Bookmarks on this server");
+        star.Click += (_, _) => ShowBookmarks(star);
+        var filter = new RoundedInput(_remoteFilter) { Width = 110 };
+        head.Controls.AddRange(new Control[] { icon, _remoteName, up, path, star, filter });
+        void Lay()
+        {
+            icon.Location = new Point(10, 8);
+            var nameW = Math.Min(140, TextRenderer.MeasureText(_remoteName.Text, _remoteName.Font).Width + 4);
+            _remoteName.SetBounds(34, 8, nameW, 38);
+            up.Location = new Point(_remoteName.Right + 8, 8);
+            var fw = head.Width < 470 ? 84 : 110;
+            filter.SetBounds(head.Width - fw - 10, 8, fw, 38);
+            star.Location = new Point(filter.Left - star.Width - 6, 8);
+            path.SetBounds(up.Right + 6, 8, Math.Max(60, star.Left - up.Right - 12), 38);
+        }
+        head.Resize += (_, _) => Lay();
+        _remoteName.TextChanged += (_, _) => Lay();
+        return head;
+    }
+
+    private static PillButton IconButton(string glyph, string tip)
+    {
+        var b = new PillButton { Text = tip, IconGlyph = glyph, Height = 38, Compact = true, BackColor = Theme.Surface };
+        b.Width = 38;
+        return b;
+    }
+
+    /// <summary>Between the panes: the two directions big, then Compare, Sync, Terminal and More.</summary>
+    private Panel BuildMiddle()
+    {
+        var col = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
+        var upload = new PillButton { Kind = PillKind.Primary, Text = "Upload to server", IconGlyph = "", Height = 48, Width = 48, Compact = true };
+        var download = new PillButton { Text = "Download to this PC", IconGlyph = "", Height = 48, Width = 48, Compact = true };
+        upload.Width = download.Width = 48;
+        var upLabel = Caption("UPLOAD");
+        var downLabel = Caption("DOWNLOAD");
+        upload.Click += async (_, _) => await UploadAsync(_local.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<FileSystemInfo>().ToList());
+        download.Click += async (_, _) => await DownloadAsync(_remote.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<RemoteEntry>().ToList());
+        var compare = IconButton(Glyph.Compare, "Compare the two folders: what's missing or different on either side. Nothing is deleted.");
+        compare.Click += async (_, _) => await CompareAsync();
+        var sync = IconButton(Glyph.Sync, "Sync: make the server folder match this PC's folder. You see a preview first.");
+        sync.Click += (_, _) => OpenSync();
+        var term = IconButton(Glyph.Terminal, "Terminal: SSH to this server (Windows' own ssh)");
+        term.Click += (_, _) => OpenTerminal();
+        var more = IconButton(Glyph.More, "More: edit a server file, clean up backups");
+        more.Click += (_, _) =>
+        {
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("Edit the selected server file", null, async (_, _) => await EditAsync());
+            menu.Items.Add("Clean up backups here…", null, (_, _) =>
+            {
+                if (_target == null) { _status.Text = "Open a server first."; return; }
+                using var dlg = new CleanupDialog(_target, _remotePath.Text);
+                dlg.ShowDialog(this);
+            });
+            menu.Show(more, new Point(more.Width, 0));
+        };
+        var line = new Panel { Size = new Size(28, 1), BackColor = Theme.Border };
+        var stack = new Control[] { upload, upLabel, download, downLabel, line, compare, sync, term, more };
+        foreach (var c in stack) { c.BackColor = c == line ? Theme.Border : Theme.Background; col.Controls.Add(c); }
+        col.Resize += (_, _) =>
+        {
+            var heights = new[] { 48, 18, 48, 18, 1, 38, 38, 38, 38 };
+            var gaps = new[] { 4, 14, 4, 14, 14, 8, 8, 8, 0 };
+            var total = heights.Sum() + gaps.Sum();
+            var y = Math.Max(8, (col.Height - total) / 2);
+            for (var i = 0; i < stack.Length; i++)
+            {
+                var c = stack[i];
+                var w = c is Label ? col.Width : c.Width;
+                c.SetBounds((col.Width - w) / 2, y, w, heights[i]);
+                y += heights[i] + gaps[i];
+            }
+        };
+        return col;
+    }
+
+    private static Label Caption(string text) => new()
+    {
+        Text = text, Font = Theme.Tiny, ForeColor = Theme.Muted, AutoSize = false, TextAlign = ContentAlignment.TopCenter,
+    };
 
     private void LoadLocal(string path)
     {
@@ -455,15 +600,22 @@ internal sealed partial class ExplorerView : Panel
         }
     }
 
-    private async Task ConnectAsync()
+    private async Task ConnectAsync() { if (_profile != null) await ConnectAsync(_profile); }
+
+    /// <summary>Opens this server in the current tab (a reconnect when the tab already had one).</summary>
+    private async Task ConnectAsync(DestinationProfile p)
     {
-        if (_server.SelectedItem is not DestinationProfile p || _manager.TargetFactory == null) return;
-        if (_target != null) await _target.DisposeAsync();
-        _status.Text = $"Connecting to {p.Name}…";
+        if (_manager.TargetFactory == null) return;
+        if (_target != null) { await _target.DisposeAsync(); _target = null; }
+        _profile = p;
+        _remoteName.Text = p.Name;
+        _status.Text = $"Connecting to {p.Host}…";
+        _qcGo.Enabled = false;
         try
         {
             _target = _manager.TargetFactory(p);
-            await _target.PreflightAsync(0, CancellationToken.None);
+            var caps = await _target.PreflightAsync(0, CancellationToken.None);
+            _tabs[_tab].Caps = caps;
             await LoadRemoteAsync(p.RemoteFolder);
             _status.Text = $"Connected to {p.Name}";
         }
@@ -472,12 +624,13 @@ internal sealed partial class ExplorerView : Panel
             _status.Text = ex.Message;
             _target = null;
         }
+        finally { _qcGo.Enabled = true; }
         RenderTabs();
     }
 
     private async Task LoadRemoteAsync(string folder)
     {
-        if (_target == null) { _status.Text = "Click Open to connect to the server first."; return; }
+        if (_target == null) { _status.Text = "Type a server above and press Enter, or pick one from Saved."; return; }
         try
         {
             var entries = await _target.ListAsync(folder, CancellationToken.None);
@@ -491,7 +644,7 @@ internal sealed partial class ExplorerView : Panel
 
     private async Task CompareAsync()
     {
-        if (_target == null || _server.SelectedItem is not DestinationProfile p) { _status.Text = "Open a server first."; return; }
+        if (_target == null || _profile is not { } p) { _status.Text = "Open a server first."; return; }
         var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
         try
         {
@@ -505,7 +658,7 @@ internal sealed partial class ExplorerView : Panel
 
     private void OpenSync()
     {
-        if (_target == null || _server.SelectedItem is not DestinationProfile p) { _status.Text = "Open a server first."; return; }
+        if (_target == null || _profile is not { } p) { _status.Text = "Open a server first."; return; }
         var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
         using var dlg = new SyncDialog(_manager, _target, p, _localPath.Text, folder);
         dlg.ShowDialog(this);
@@ -514,7 +667,7 @@ internal sealed partial class ExplorerView : Panel
 
     private async Task EditAsync()
     {
-        if (_target == null || _server.SelectedItem is not DestinationProfile p) { _status.Text = "Open a server first."; return; }
+        if (_target == null || _profile is not { } p) { _status.Text = "Open a server first."; return; }
         if (_remote.SelectedItems.Count != 1 || _remote.SelectedItems[0].Tag is not RemoteEntry e) { _status.Text = "Select one server file to edit."; return; }
         try { _status.Text = await RemoteEdit.OpenAsync(this, _manager, p, _target, e); }
         /* Any server error (SSH, FTP, network) or a refused name is shown, like the folder listing does. */
@@ -523,7 +676,7 @@ internal sealed partial class ExplorerView : Panel
 
     private void OpenTerminal()
     {
-        if (_server.SelectedItem is not DestinationProfile p) { _status.Text = "Choose a server first."; return; }
+        if (_profile is not { } p) { _status.Text = "Open a server first."; return; }
         if (!TerminalCommand.Supports(p)) { _status.Text = "A terminal is only for SFTP and SCP servers."; return; }
         try
         {
@@ -543,6 +696,27 @@ internal sealed partial class ExplorerView : Panel
 
     /* The server's settings travel with it (security choices, device check, proxy): the same from Explorer as from Transfers. */
     private static DestinationProfile Clone(DestinationProfile p, string folder) => JobManager.WithFolder(p, folder);
+}
+
+/// <summary>A white panel with a rounded hairline border; children sit inside its padding, clear of the corners.</summary>
+internal sealed class BorderPanel : Panel
+{
+    public BorderPanel()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = Theme.Surface;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Parent?.BackColor ?? Theme.Background);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using var path = Theme.Rounded(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 10);
+        using (var b = new SolidBrush(Theme.Surface)) g.FillPath(b, path);
+        using var p = new Pen(Theme.Border);
+        g.DrawPath(p, path);
+    }
 }
 
 /// <summary>Transfer records, verification and receipts.</summary>
