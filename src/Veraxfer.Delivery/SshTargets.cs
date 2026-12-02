@@ -216,7 +216,7 @@ internal sealed class SshSession : IDisposable
 }
 
 /// <summary>SFTP (and the SCP variant): stage, sha256sum over SSH exec, posix-rename publish.</summary>
-public class SftpTarget : IDeliveryTarget, IRemotePermissions
+public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload
 {
     private readonly ISecretStore _secrets;
     private readonly HostKeyStore _hostKeys;
@@ -346,6 +346,58 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions
         sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
         return Convert.ToHexString(sha.Hash!).ToLowerInvariant();
     }, ct);
+
+    // ---- several connections into one file ------------------------------------------------
+
+    /// <summary>Files from 32 MB go in pieces; smaller ones aren't worth the extra logins.</summary>
+    public virtual bool WantsParallel(long size) => size >= 32L * 1024 * 1024;
+
+    /// <summary>8 MB pieces, larger for huge files so there are never more than 4,096.</summary>
+    public long PieceSize(long size) => Math.Max(8L * 1024 * 1024, (size + 4095) / 4096);
+
+    /// <summary>Six at most: many servers allow ten sessions per login (OpenSSH MaxSessions), and a jump host doubles them.</summary>
+    public int MaxConnections => 6;
+
+    /// <summary>A new staged file is created empty (the name is VeraXfer's own, never a real file); a resumed one is kept.</summary>
+    public Task BeginAsync(string remotePath, long size, UploadRecord record, bool resume, CancellationToken ct) => Io(() =>
+    {
+        if (!resume) Session.Sftp.Create(remotePath).Dispose();
+    }, ct);
+
+    /// <summary>Its own SSH login, checked against the same approved host key; the password is the one already given.</summary>
+    public Task<IPieceWriter> OpenWriterAsync(CancellationToken ct) => Task.Run<IPieceWriter>(() =>
+    {
+        var session = new SshSession(Profile, _secrets, _hostKeys, TimeSpan.FromSeconds(20));
+        return new SftpPieceWriter(session);
+    }, ct);
+
+    public Task FinishAsync(string remotePath, UploadRecord record, CancellationToken ct) => Task.CompletedTask;
+
+    public Task AbortAsync(string remotePath, UploadRecord record, CancellationToken ct) => Task.CompletedTask;
+
+    private sealed class SftpPieceWriter(SshSession session) : IPieceWriter
+    {
+        private Renci.SshNet.Sftp.SftpFileStream? _file;
+
+        public Task<string?> WriteAsync(string remotePath, int index, long offset, ReadOnlyMemory<byte> data, string sha256Base64, CancellationToken ct) => Task.Run<string?>(() =>
+        {
+            using var stop = ct.Register(() => { try { session.Dispose(); } catch (Exception) { } });
+            _file ??= session.Sftp.Open(remotePath, FileMode.Open, FileAccess.Write);
+            _file.Position = offset;
+            _file.Write(data.Span);
+            /* Only a piece the server has confirmed counts as sent. */
+            _file.Flush();
+            ct.ThrowIfCancellationRequested();
+            return null;
+        }, CancellationToken.None);
+
+        public ValueTask DisposeAsync()
+        {
+            try { _file?.Dispose(); } catch (Exception) { }
+            session.Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
 
     public virtual Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct) => Io(() =>
     {
@@ -485,6 +537,9 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions
 public sealed class ScpTarget : SftpTarget
 {
     public ScpTarget(DestinationProfile profile, ISecretStore secrets, HostKeyStore hostKeys) : base(profile, secrets, hostKeys) { }
+
+    /// <summary>SCP writes a file start to finish only, so it never goes in pieces.</summary>
+    public override bool WantsParallel(long size) => false;
 
     public override Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct) => Task.Run(() =>
     {

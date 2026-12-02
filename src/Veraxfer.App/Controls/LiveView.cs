@@ -39,6 +39,7 @@ internal sealed class LiveView : Control
     private DriveInfo? _drive;
     private float _phase;
     private bool _flowing, _upload;
+    private int _connections;
 
     public LiveView(TransferJob job, Func<string?, int> linkIndex)
     {
@@ -87,8 +88,20 @@ internal sealed class LiveView : Control
             _total = _job.TotalBytes ?? 0;
             _capacity = null;
             _diskShare = 0;
+            var parallel = _job.Deliveries.Select(r => r.Parallel).FirstOrDefault(p => p != null && p.Fill.Any(f => f < 1)) ?? _job.Deliveries.Select(r => r.Parallel).FirstOrDefault(p => p != null);
+            _connections = parallel?.Connections ?? (_bps > 0 ? 1 : 0);
             for (var i = 0; i < Pieces; i++)
             {
+                if (parallel is { Pieces: > 0 } p)
+                {
+                    /* The upload's own pieces, folded onto the 96 cells. */
+                    var a = i * p.Pieces / Pieces;
+                    var b = Math.Max(a + 1, (i + 1) * p.Pieces / Pieces);
+                    _fill[i] = (float)Enumerable.Range(a, b - a).Average(k => p.Fill[k]);
+                    _owner[i] = p.Owner[a];
+                    _active[i] = Enumerable.Range(a, b - a).Any(k => p.Fill[k] is > 0 and < 1);
+                    continue;
+                }
                 var start = _total * (double)i / Pieces;
                 var end = _total * (double)(i + 1) / Pieces;
                 _fill[i] = _total <= 0 ? 0 : (float)Math.Clamp((_done - start) / Math.Max(1, end - start), 0, 1);
@@ -187,7 +200,7 @@ internal sealed class LiveView : Control
 
     private int PiecesGrid(Graphics g, int y)
     {
-        Label(g, _upload ? "The file, 96 pieces (sent in order on one connection)" : "The file, 96 pieces", y);
+        Label(g, !_upload ? "The file, 96 pieces" : _connections > 1 ? $"The file, 96 pieces · {_connections} connections" : "The file, 96 pieces · one connection", y);
         y += 22;
         const int gap = 4, h = 18;
         var cw = (W - gap * (Columns - 1)) / (float)Columns;

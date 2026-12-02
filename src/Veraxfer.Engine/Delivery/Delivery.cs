@@ -325,6 +325,8 @@ public sealed class DeliveryRun
     public string? BackupPath { get; set; }
     public int Attempts { get; set; }
     public long BytesSent { get; set; }
+    /// <summary>Set while a file goes up in pieces over several connections (for the live view).</summary>
+    public UploadProgress? Parallel { get; set; }
     public bool Skipped { get; set; }
     /// <summary>The server's SSH host key fingerprint as checked at connect (empty for FTP).</summary>
     public string HostKey { get; set; } = "";
@@ -460,12 +462,49 @@ public sealed class DeliveryCoordinator
             }
         }
 
-        var staged = RemotePath.Combine(RemotePath.Folder(final), $".vx-{Guid.NewGuid():N}.part");
+        /* Big files to servers that take pieces go over several connections, under a staged name that is the
+           same every attempt, so a retry, a pause or a restart sends only the pieces still missing. */
+        var parallel = target as IParallelUpload;
+        UploadRecord? record = null;
+        string staged;
+        if (parallel != null && parallel.WantsParallel(size))
+        {
+            var key = UploadRecord.KeyFor(localSha256, run.Destination.Name, final);
+            staged = RemotePath.Combine(RemotePath.Folder(final), $".vx-{key}.part");
+            record = UploadRecord.LoadOrNew(key, size, parallel.PieceSize(size));
+            record.FileSha256 = localSha256;
+        }
+        else staged = RemotePath.Combine(RemotePath.Folder(final), $".vx-{Guid.NewGuid():N}.part");
+        var keepStaged = false;
+        bool Keep(Exception ex)
+        {
+            /* A paused or dropped upload keeps its pieces; a refused one or a damaged copy starts clean next time. */
+            keepStaged = record != null && !IsPermanent(ex) && !ex.Message.StartsWith("Verification failed", StringComparison.Ordinal)
+                         && !ex.Message.StartsWith("Size mismatch", StringComparison.Ordinal);
+            return false;
+        }
         Step(DeliveryStep.Stage, "Uploading under a temporary name");
         try
         {
             var progress = new Progress<long>(b => { run.BytesSent = b; changed?.Invoke(); });
-            await target.UploadAsync(localPath, staged, progress, ct).ConfigureAwait(false);
+            if (record != null)
+            {
+                var resume = record.Done.Count > 0 && (record.Token != null || await target.ExistsAsync(staged, ct).ConfigureAwait(false));
+                if (!resume) { record.Done.Clear(); record.PieceSha256.Clear(); record.Token = null; }
+                await parallel!.BeginAsync(staged, size, record, resume, ct).ConfigureAwait(false);
+                record.Save();
+                run.Parallel = new UploadProgress
+                {
+                    Pieces = record.PieceCount, PieceSize = record.PieceSize, Size = size,
+                    Fill = new float[record.PieceCount], Owner = new int[record.PieceCount],
+                };
+                Step(DeliveryStep.Stage, resume
+                    ? $"Sending the {record.PieceCount - record.Done.Count} missing pieces under a temporary name"
+                    : $"Uploading in {record.PieceCount} pieces under a temporary name");
+                await ParallelUploader.RunAsync(parallel, localPath, staged, record, run.Parallel, progress, parallel.UploadLimiter, ct).ConfigureAwait(false);
+                await parallel.FinishAsync(staged, record, ct).ConfigureAwait(false);
+            }
+            else await target.UploadAsync(localPath, staged, progress, ct).ConfigureAwait(false);
 
             Step(DeliveryStep.VerifyRemote, "Verifying the copy at the destination");
             var remoteSize = await target.RemoteSizeAsync(staged, ct).ConfigureAwait(false);
@@ -499,12 +538,22 @@ public sealed class DeliveryCoordinator
             Step(DeliveryStep.Publish, "Putting the new file in place");
             run.AtomicPublish = await target.PublishAsync(staged, final, ct).ConfigureAwait(false);
             staged = null!;
+            record?.Delete();
             Step(DeliveryStep.Done, run.AtomicPublish ? "Delivered and verified" : "Delivered (non-atomic publish)");
+        }
+        catch (Exception ex) when (Keep(ex))
+        {
+            throw;
         }
         finally
         {
-            if (staged != null)
+            if (staged != null && !keepStaged)
             {
+                if (record != null)
+                {
+                    try { await parallel!.AbortAsync(staged, record, CancellationToken.None).ConfigureAwait(false); } catch (Exception) { }
+                    record.Delete();
+                }
                 try { await target.DeleteAsync(staged, CancellationToken.None).ConfigureAwait(false); } catch (Exception) { }
             }
         }
