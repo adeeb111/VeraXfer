@@ -43,6 +43,9 @@ internal static class Program
         }
 
         ApplicationConfiguration.Initialize();
+        /* Records of uploads untouched for a month are of no more use: their staged files are long gone or stale. */
+        try { Veraxfer.Engine.Delivery.StagedUploads.CleanLocalRecords(TimeSpan.FromDays(30)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         var form = new MainForm();
         if (url != null) form.QueueUrl(url, null, null, null);
         if (links) form.Shown += (_, _) => form.ShowLinksFromClipboard();

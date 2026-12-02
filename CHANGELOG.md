@@ -2,6 +2,35 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-02
+
+**Browser**
+- One extension for Chrome, Edge and Firefox; minimum size and file types; "Download with the browser" when you want it.
+- Sign-in cookies only for sites you allow, one at a time. Company-policy blocks are named in Settings.
+- Drop links on the window or the taskbar button. "Download all links" bookmark, works without the extension.
+
+**Download**
+- Live view: 96 pieces, disk filling, speed against your link, the pipeline and what limits it, CPU, RAM and disk.
+- Refresh an expired address on a paused download. Number ranges in a link: `report_[001-120].pdf`.
+- Polite network mode: makes room while other apps use the network.
+
+**Deliver**
+- Big SFTP uploads over several connections; S3 multipart. Pauses and retries send only missing pieces.
+- Send to many: device groups, a few at once, try the first ones before the rest; one delivery report.
+- Verify on the device with its own command (Junos, IOS, sha256sum).
+- Changed blocks only: an updated file sends only the 4 MB blocks that differ, then checks the whole file.
+- After-delivery command (install, reload), only once the file is verified; asked each time unless you choose otherwise.
+- Lab server: devices fetch chosen files over TFTP or HTTP; one adapter, read-only, stops by itself.
+
+**Explorer**
+- File manager: rename, new folder, delete (moved aside), permissions, bookmarks, hidden files, sorting, keys.
+- Tabs for several servers, a filter box, folder size. Import sites from FileZilla, WinSCP and PuTTY (no passwords).
+- FTP active mode; SOCKS5 or HTTP proxy for SFTP and FTP.
+
+**Also**
+- New logo. Privacy page; delete History rows; remove a download together with its unfinished file.
+- Clean up sync backups and unfinished uploads on a server.
+
 ## [0.2.0] - 2026-11-30
 
 **Get**
