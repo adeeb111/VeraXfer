@@ -280,13 +280,24 @@ internal sealed class DestinationsView : Panel
             using var dlg = new ImportSitesDialog(_manager);
             if (dlg.ShowDialog(this) == DialogResult.OK) { _status.Text = $"Added {dlg.Added} server{(dlg.Added == 1 ? "" : "s")}."; Reload(); }
         };
-        var many = Ui.Button("Send to many", width: 140, icon: Glyph.Upload);
-        new ToolTip().SetToolTip(many, "One file to a group of servers or devices, each verified, with one report.");
-        many.Click += (_, _) => { using var dlg = new SendManyDialog(_manager); if (dlg.ShowDialog(this) == DialogResult.OK) _status.Text = "Added to Transfers."; };
-        var lab = Ui.Button("Lab server", width: 120, icon: Glyph.Globe);
-        new ToolTip().SetToolTip(lab, "Let routers and switches fetch files you choose over TFTP or HTTP. Off until you start it; stops by itself.");
-        lab.Click += (_, _) => { using var dlg = new LabServerDialog(); dlg.ShowDialog(this); };
-        buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget, recipes, import, many, lab });
+        var devices = Ui.Button("Devices", width: 120, icon: Glyph.More);
+        new ToolTip().SetToolTip(devices, "Tools for groups of servers and network devices.");
+        devices.Click += (_, _) =>
+        {
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("Send to many…", null, (_, _) => { using var dlg = new SendManyDialog(_manager); if (dlg.ShowDialog(this) == DialogResult.OK) _status.Text = "Added to Transfers."; });
+            menu.Items.Add("Check devices…", null, (_, _) => { using var dlg = new FleetCheckDialog(_manager); dlg.ShowDialog(this); });
+            menu.Items.Add("Config backups…", null, (_, _) => { using var dlg = new BackupsDialog(_manager); dlg.ShowDialog(this); });
+            menu.Items.Add("Import lab devices…", null, (_, _) =>
+            {
+                using var dlg = new DeviceImportDialog(_manager);
+                if (dlg.ShowDialog(this) == DialogResult.OK) { _status.Text = $"Added {dlg.Added} device{(dlg.Added == 1 ? "" : "s")}."; Reload(); }
+            });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Lab server…", null, (_, _) => { using var dlg = new LabServerDialog(); dlg.ShowDialog(this); });
+            menu.Show(devices, new Point(0, devices.Height));
+        };
+        buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget, recipes, import, devices });
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         top.Controls.Add(Ui.Note("Servers VeraXfer can deliver to and browse. Passwords are asked for when needed and kept only for the session, unless you tick Remember (then encrypted for your Windows account). Host keys are checked strictly: a changed key stops the connection."));

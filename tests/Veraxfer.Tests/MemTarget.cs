@@ -3,7 +3,7 @@ using Veraxfer.Engine.Delivery;
 namespace Veraxfer.Tests;
 
 /// <summary>An in-memory server for tests: folders and files keyed by full '/' path.</summary>
-public sealed class MemTarget : IDeliveryTarget, IRemotePermissions
+public class MemTarget : IDeliveryTarget, IRemotePermissions
 {
     public readonly SortedDictionary<string, byte[]> Files = new(StringComparer.Ordinal);
     public readonly SortedSet<string> Folders = new(StringComparer.Ordinal) { "/" };

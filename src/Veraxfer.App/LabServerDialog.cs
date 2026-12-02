@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using Veraxfer.App.Controls;
+using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Serve;
 
 namespace Veraxfer.App;
@@ -25,6 +26,8 @@ internal sealed class LabServerDialog : Form
     private readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Top, Height = 44, ForeColor = Theme.Muted, BackColor = Theme.Surface };
     private readonly System.Windows.Forms.Timer _clock = new() { Interval = 1000 };
     private readonly List<SharedFile> _shared = new();
+    private readonly List<ServedFetch> _fetches = new();
+    private readonly Label _ztp = new() { AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(12, 7, 8, 0) };
     private FileServer? _server;
 
     private static readonly (string Label, TimeSpan Length)[] Durations =
@@ -55,7 +58,17 @@ internal sealed class LabServerDialog : Form
         {
             foreach (var item in _files.SelectedItems.Cast<ListViewItem>().ToList()) { _shared.Remove((SharedFile)item.Tag!); _files.Items.Remove(item); }
         };
-        var fileRow = Row(add, remove);
+        var copyDhcp = Ui.Button("Copy DHCP lines", width: 150, icon: Glyph.Copy);
+        new ToolTip().SetToolTip(copyDhcp, "Options 66 and 67 for the selected file, for zero-touch provisioning.");
+        copyDhcp.Click += (_, _) =>
+        {
+            if (Ztp() is { } lines) { Ui.TrySetClipboard(lines); _status.Text = "DHCP lines copied."; }
+        };
+        var saveLog = Ui.Button("Save log", width: 110);
+        saveLog.Click += (_, _) => SaveLog();
+        _files.SelectedIndexChanged += (_, _) => ShowZtp();
+        _adapter.SelectedIndexChanged += (_, _) => ShowZtp();
+        var fileRow = Row(add, remove, copyDhcp, saveLog, _ztp);
 
         var where = Row(new Label { Text = "Adapter", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 6, 6, 0) }, _adapter,
             new Label { Text = "Stops after", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(12, 6, 6, 0) }, _duration);
@@ -122,6 +135,7 @@ internal sealed class LabServerDialog : Form
                 if (_shared.Any(s => s.Name.Equals(f.Name, StringComparison.OrdinalIgnoreCase))) { _status.Text = $"A file called {f.Name} is already in the list."; continue; }
                 _shared.Add(f);
                 _files.Items.Add(new ListViewItem(new[] { f.Name, TransferRow.Format(f.Size), f.Sha256 }) { Tag = f });
+                ShowZtp();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _status.Text = ex.Message; }
         }
@@ -177,9 +191,42 @@ internal sealed class LabServerDialog : Form
         _status.Text = message;
     }
 
+    private SharedFile? SelectedFile() =>
+        _files.SelectedItems.Count > 0 ? _files.SelectedItems[0].Tag as SharedFile : _shared.FirstOrDefault();
+
+    /// <summary>Options 66 and 67 for the chosen file: HTTP when only HTTP is on, else TFTP.</summary>
+    private string? Ztp()
+    {
+        if (SelectedFile() is not { } f || _adapter.SelectedItem is not AdapterChoice a) return null;
+        var http = _http.Checked && !_tftp.Checked;
+        return ZtpHints.DhcpdLines(a.Address, f.Name, http, (int)_httpPort.Value);
+    }
+
+    private void ShowZtp()
+    {
+        if (SelectedFile() is not { } f || _adapter.SelectedItem is not AdapterChoice a) { _ztp.Text = ""; return; }
+        var http = _http.Checked && !_tftp.Checked;
+        _ztp.Text = $"DHCP 66: {ZtpHints.Option66(a.Address)} · 67: {ZtpHints.Option67(a.Address, f.Name, http, (int)_httpPort.Value)}";
+    }
+
+    private void SaveLog()
+    {
+        if (_fetches.Count == 0) { _status.Text = "No fetches yet."; return; }
+        using var save = new SaveFileDialog { FileName = $"lab server {DateTime.Now:yyyy-MM-dd HHmm}.csv", Filter = "CSV (*.csv)|*.csv" };
+        if (save.ShowDialog(this) != DialogResult.OK) return;
+        var sb = new System.Text.StringBuilder("time,client,protocol,file,bytes,complete,sha256,problem\n");
+        foreach (var f in _fetches)
+            sb.AppendLine(string.Join(",", new[] { f.Time.ToString("s"), f.Client, f.Protocol, f.Name, f.Bytes.ToString(), f.Complete ? "yes" : "no", f.Sha256, f.Problem ?? "" }
+                .Select(Veraxfer.Engine.Delivery.DeliveryReport.Cell)));
+        try { File.WriteAllText(save.FileName, sb.ToString()); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _status.Text = ex.Message; }
+    }
+
     private void AddLog(ServedFetch f)
     {
         if (IsDisposed) return;
+        _fetches.Add(f);
+        if (_fetches.Count > 5000) _fetches.RemoveAt(0);
         var result = f.Problem ?? (f.Complete ? "Sent in full" : "Stopped early");
         var item = new ListViewItem(new[] { f.Time.ToString("HH:mm:ss"), f.Client, f.Protocol, f.Name, TransferRow.Format(f.Bytes), result })
         {
