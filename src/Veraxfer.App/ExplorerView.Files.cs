@@ -33,6 +33,7 @@ internal sealed partial class ExplorerView
         new ToolTip().SetToolTip(star, "Bookmarks on this server");
         star.Click += (_, _) => ShowBookmarks(star);
         remoteTop.Controls.Add(star);
+        SetUpTabsAndFilters(remoteTop);
     }
 
     private static (SortColumn, bool) Toggle((SortColumn By, bool Desc) now, int column)
@@ -45,7 +46,8 @@ internal sealed partial class ExplorerView
 
     private void RenderLocal()
     {
-        var items = _localItems.Where(i => ShowHidden || !i.Attributes.HasFlag(FileAttributes.Hidden));
+        var items = _localItems.Where(i => (ShowHidden || !i.Attributes.HasFlag(FileAttributes.Hidden))
+                                          && NameFilter.Shows(i.Name, i is DirectoryInfo, _localFilter.Text));
         var sorted = FileSort.Sort(items, _localSort.By, _localSort.Desc, i => i is DirectoryInfo, i => i.Name,
             i => i is FileInfo f ? f.Length : 0, i => i.LastWriteTime);
         _local.BeginUpdate();
@@ -77,7 +79,11 @@ internal sealed partial class ExplorerView
     {
         menu.Items.Clear();
         var sel = LocalSelection();
-        if (sel is [DirectoryInfo d]) menu.Items.Add("Open", null, (_, _) => LoadLocal(d.FullName));
+        if (sel is [DirectoryInfo d])
+        {
+            menu.Items.Add("Open", null, (_, _) => LoadLocal(d.FullName));
+            menu.Items.Add("Folder size", null, async (_, _) => await LocalFolderSizeAsync(d));
+        }
         if (sel.Count > 0) menu.Items.Add("Upload →", null, async (_, _) => await UploadAsync(sel));
         if (sel.Count == 1) menu.Items.Add(Item("Rename", "F2", RenameLocal));
         if (sel.Count > 0) menu.Items.Add(Item("Delete (Recycle Bin)", "Del", DeleteLocal));
@@ -144,7 +150,8 @@ internal sealed partial class ExplorerView
 
     private void RenderRemote()
     {
-        var items = _remoteItems.Where(e => ShowHidden || !RemoteFiles.IsHidden(e.Name));
+        var items = _remoteItems.Where(e => (ShowHidden || !RemoteFiles.IsHidden(e.Name))
+                                            && NameFilter.Shows(e.Name, e.IsDirectory, _remoteFilter.Text));
         var sorted = FileSort.Sort(items, _remoteSort.By, _remoteSort.Desc, e => e.IsDirectory, e => e.Name, e => e.Size, e => e.Modified);
         _remote.BeginUpdate();
         _remote.Items.Clear();
@@ -185,7 +192,11 @@ internal sealed partial class ExplorerView
         menu.Items.Clear();
         if (_target == null) { menu.Items.Add(new ToolStripMenuItem("Open a server first") { Enabled = false }); return; }
         var sel = RemoteSelection();
-        if (sel is [{ IsDirectory: true } d]) menu.Items.Add("Open", null, async (_, _) => await LoadRemoteAsync(d.FullPath));
+        if (sel is [{ IsDirectory: true } d])
+        {
+            menu.Items.Add("Open", null, async (_, _) => await LoadRemoteAsync(d.FullPath));
+            menu.Items.Add("Folder size", null, async (_, _) => await RemoteFolderSizeAsync(d));
+        }
         if (sel.Count > 0) menu.Items.Add("← Download", null, async (_, _) => await DownloadAsync(sel));
         if (sel is [{ IsDirectory: false }]) menu.Items.Add("Edit", null, async (_, _) => await EditAsync());
         if (sel.Count == 1) menu.Items.Add(Item("Rename", "F2", async () => await RenameRemoteAsync()));

@@ -141,3 +141,55 @@ public class SiteImportTests
     [InlineData("garbage", null)]
     public void FileZilla_folders_decode_safely(string encoded, string? path) => Assert.Equal(path, SiteImport.FileZillaPath(encoded));
 }
+
+public class FilterAndFolderSizeTests
+{
+    [Theory]
+    [InlineData("ubuntu-24.04.iso", "*.iso", true)]
+    [InlineData("ubuntu-24.04.iso", "*.zip *.iso", true)]
+    [InlineData("ubuntu-24.04.iso", "UBUNTU", true)]
+    [InlineData("ubuntu-24.04.iso", "debian", false)]
+    [InlineData("log1.txt", "log?.txt", true)]
+    [InlineData("log12.txt", "log?.txt", false)]
+    [InlineData("anything", "", true)]
+    [InlineData("a.b.c", "*.*.*", true)]
+    public void Filter_words_and_patterns(string name, string filter, bool shows) =>
+        Assert.Equal(shows, Veraxfer.Engine.Delivery.NameFilter.Shows(name, false, filter));
+
+    [Fact]
+    public void Folders_always_show() => Assert.True(Veraxfer.Engine.Delivery.NameFilter.Shows("photos", true, "*.iso"));
+
+    [Fact]
+    public void Long_patterns_stay_fast()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        Veraxfer.Engine.Delivery.NameFilter.Shows(new string('a', 5000), false, "*a*a*a*a*a*a*a*a*a*a*b");
+        Assert.True(sw.ElapsedMilliseconds < 2000);
+    }
+
+    [Fact]
+    public void Local_folder_size_counts_files_and_skips_nothing_else()
+    {
+        var dir = Directory.CreateTempSubdirectory("vx-size-");
+        try
+        {
+            File.WriteAllBytes(Path.Combine(dir.FullName, "a.bin"), new byte[1000]);
+            Directory.CreateDirectory(Path.Combine(dir.FullName, "sub"));
+            File.WriteAllBytes(Path.Combine(dir.FullName, "sub", "b.bin"), new byte[24]);
+            var t = Veraxfer.Engine.Delivery.FolderSize.Local(dir.FullName, CancellationToken.None);
+            Assert.Equal(new Veraxfer.Engine.Delivery.FolderTotal(1024, 2, 1, false), t);
+        }
+        finally { dir.Delete(true); }
+    }
+}
+
+public class RemoteFolderSizeTests
+{
+    [Fact]
+    public async Task Counts_every_level()
+    {
+        var t = new MemTarget().File("/w/a.bin", 100).File("/w/x/b.bin", 20).File("/w/x/y/c.bin", 3).File("/other/d.bin", 999);
+        var total = await FolderSize.RemoteAsync(t, "/w", CancellationToken.None);
+        Assert.Equal(new FolderTotal(123, 3, 2, false), total);
+    }
+}

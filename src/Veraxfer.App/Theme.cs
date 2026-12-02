@@ -226,4 +226,5 @@ internal static class Glyph
     public const string Rename = "\uE8AC";
     public const string Copy = "\uE8C8";
     public const string Refresh = "\uE72C";
+    public const string Add = "\uE710";
 }
