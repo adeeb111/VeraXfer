@@ -49,6 +49,9 @@ internal sealed partial class MainForm : Form
     private readonly HistoryView _history;
     private readonly CertificatesView _certificates;
     private readonly System.Windows.Forms.Timer _politeTimer = new() { Interval = 1000 };
+    /* Config backups that are due run in the background; checked every 10 minutes and once soon after start. */
+    private readonly System.Windows.Forms.Timer _backupTimer = new() { Interval = 2 * 60 * 1000 };
+    private bool _backupRunning;
     private long _lastAdapterBytes = -1;
     private DateTime _lastAdapterRead;
     private readonly System.Windows.Forms.Timer _certTimer = new() { Interval = 6 * 60 * 60 * 1000 };
@@ -106,6 +109,8 @@ internal sealed partial class MainForm : Form
         /* Runs while minimised too: polite mode matters most when the window is out of sight. */
         _politeTimer.Tick += (_, _) => PoliteTick();
         _politeTimer.Start();
+        _backupTimer.Tick += async (_, _) => { _backupTimer.Interval = 10 * 60 * 1000; await RunDueBackupsAsync(); };
+        _backupTimer.Start();
         _timer.Start();
 
         /* Files to upload, or links from a browser to download. While dragging, an outline says which. */
@@ -780,6 +785,30 @@ internal sealed partial class MainForm : Form
     }
 
     // ---- refresh -----------------------------------------------------------------------
+
+    private async Task RunDueBackupsAsync()
+    {
+        if (_backupRunning) return;
+        _backupRunning = true;
+        try
+        {
+            foreach (var plan in _manager.Settings.Backups.Where(p => p.Due(DateTime.Now)).ToList())
+            {
+                var results = await BackupRunner.RunAsync(_manager, plan);
+                var failed = results.Count(r => r.Outcome == Veraxfer.Engine.Delivery.BackupOutcome.Failed);
+                var changed = results.Count(r => r.Outcome == Veraxfer.Engine.Delivery.BackupOutcome.Saved);
+                if ((failed == 0 && changed == 0) || IsDisposed) continue;
+                /* Only news is shown: a config changed, or a device couldn't be read. */
+                var icon = new NotifyIcon { Icon = Icon ?? SystemIcons.Information, Visible = true, Text = "VeraXfer" };
+                icon.BalloonTipClosed += (_, _) => icon.Dispose();
+                icon.ShowBalloonTip(10_000, $"Config backup: {plan.Name}",
+                    (changed > 0 ? $"{changed} changed" : "") + (changed > 0 && failed > 0 ? " · " : "") + (failed > 0 ? $"{failed} couldn't be read" : ""),
+                    failed > 0 ? ToolTipIcon.Warning : ToolTipIcon.Info);
+                _ = Task.Delay(TimeSpan.FromSeconds(30)).ContinueWith(_ => { if (!IsDisposed) BeginInvoke(new Action(icon.Dispose)); }, TaskScheduler.Default);
+            }
+        }
+        finally { _backupRunning = false; }
+    }
 
     private void PoliteTick()
     {
