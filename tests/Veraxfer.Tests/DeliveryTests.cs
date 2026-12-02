@@ -10,6 +10,7 @@ namespace Veraxfer.Tests;
 /// container and sets VX_SFTP_* / VX_FTP_*; locally these tests are skipped.
 /// </summary>
 [Trait("Category", "Security")]
+[Collection(AppDataCollection.Name)]
 public sealed class DeliveryTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "vxdeliver-" + Guid.NewGuid().ToString("N"));

@@ -135,6 +135,7 @@ public class ParsingTests
 }
 
 /// <summary>End to end against an in-process HTTP server with ranges, ETags and If-Range.</summary>
+[Collection(AppDataCollection.Name)]
 public sealed class DownloadTests : IDisposable
 {
     private readonly HttpListener _listener;
@@ -410,6 +411,7 @@ internal static class TestHttp
     }
 }
 
+[Collection(AppDataCollection.Name)]
 public class RemoteFetchTests : IDisposable
 {
     private readonly string _out = Path.Combine(Path.GetTempPath(), "vxfetch-" + Guid.NewGuid().ToString("N"));

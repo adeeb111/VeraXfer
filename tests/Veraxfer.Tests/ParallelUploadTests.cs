@@ -39,11 +39,12 @@ public sealed class MemParallel(long size, int max = 4, int refuseAfter = int.Ma
     }
 }
 
+[Collection(AppDataCollection.Name)]
 public class ParallelUploadTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("vxpar").FullName;
     public ParallelUploadTests() => Environment.SetEnvironmentVariable("VERAXFER_DATA", Path.Combine(_dir, "data"));
-    public void Dispose() => Directory.Delete(_dir, true);
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
 
     private (string Path, byte[] Bytes) MakeFile(int size)
     {

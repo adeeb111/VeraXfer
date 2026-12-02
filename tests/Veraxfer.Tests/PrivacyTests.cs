@@ -5,11 +5,12 @@ using Xunit;
 
 namespace Veraxfer.Tests;
 
+[Collection(AppDataCollection.Name)]
 public class HistoryDeleteTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("vxhist").FullName;
     public HistoryDeleteTests() => Environment.SetEnvironmentVariable("VERAXFER_DATA", _dir);
-    public void Dispose() => Directory.Delete(_dir, true);
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
 
     [Fact]
     public void Records_can_be_deleted_one_by_one_or_all_at_once()
