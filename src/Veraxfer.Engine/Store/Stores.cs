@@ -185,6 +185,8 @@ public sealed class Settings
     public int? ClearFinishedAfterHours { get; set; } = 24;
     /// <summary>Recipe for downloads sent from the browser; null = none.</summary>
     public string? BrowserRecipe { get; set; }
+    /// <summary>Named sets of servers to send one file to.</summary>
+    public List<Delivery.DeviceGroup> DeviceGroups { get; set; } = new();
     /// <summary>Explorer shows dot-files and hidden files.</summary>
     public bool ShowHiddenFiles { get; set; }
     /// <summary>Folders whose new files are delivered with a recipe.</summary>

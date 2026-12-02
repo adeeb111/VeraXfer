@@ -87,7 +87,10 @@ internal sealed class DestinationDialog : FormDialog
     private readonly TextBox _name, _host, _user, _password, _key, _folder, _jumpHost, _jumpUser, _jumpPassword;
     private readonly ComboBox _protocol, _auth, _check, _link;
     private readonly NumericUpDown _port, _jumpPort;
-    private readonly CheckBox _backup, _remember, _remoteHash, _legacySsh;
+    private readonly CheckBox _backup, _remember, _remoteHash, _legacySsh, _ftpActive, _changedBlocks, _afterNoAsk;
+    private readonly ComboBox _deviceCheck, _deviceHash, _proxy;
+    private readonly TextBox _proxyHost, _afterCommand;
+    private readonly NumericUpDown _proxyPort;
 
     public DestinationProfile Profile { get; private set; } = new();
     private readonly IReadOnlyList<Veraxfer.Engine.Links.LinkInfo> _links;
@@ -151,7 +154,32 @@ internal sealed class DestinationDialog : FormDialog
         _backup = Field("", new CheckBox { Text = "Keep a backup of the replaced file", Checked = p.KeepBackup, AutoSize = true });
         _remoteHash = Field("", new CheckBox { Text = "Verify with sha256sum on the server", Checked = p.AllowRemoteHashCommand, AutoSize = true });
         _legacySsh = Field("", new CheckBox { Text = "Allow older SSH algorithms", Checked = p.AllowLegacySsh, AutoSize = true });
+        _ftpActive = Field("", new CheckBox { Text = "FTP active mode (old servers only)", Checked = p.FtpActive, AutoSize = true });
+        _changedBlocks = Field("", new CheckBox { Text = "Send only changed blocks when the file is there", Checked = p.SendChangedBlocks, AutoSize = true });
+        _deviceCheck = Field("Device check", new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, Width = 300 });
+        _deviceCheck.Items.Add("");
+        foreach (var preset in DeviceCheck.Presets) _deviceCheck.Items.Add(preset.Command);
+        _deviceCheck.Text = p.DeviceCheckCommand ?? "";
+        _deviceHash = Field("Device check gives", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 });
+        _deviceHash.Items.AddRange(new object[] { "SHA-256", "SHA-512", "MD5" });
+        _deviceHash.SelectedIndex = (int)p.DeviceCheckHash;
+        _deviceCheck.SelectedIndexChanged += (_, _) =>
+        {
+            if (DeviceCheck.Presets.FirstOrDefault(x => x.Command == _deviceCheck.Text) is { } chosen) _deviceHash.SelectedIndex = (int)chosen.Hash;
+        };
+        _proxy = Field("Proxy", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 });
+        _proxy.Items.AddRange(new object[] { "None", "SOCKS5", "HTTP" });
+        _proxy.SelectedIndex = (int)p.Proxy;
+        _proxyHost = Field("Proxy server", new TextBox { Text = p.ProxyHost ?? "", PlaceholderText = "proxy.example.com" });
+        _proxyPort = Field("Proxy port", new NumericUpDown { Minimum = 1, Maximum = 65535, Value = Math.Clamp(p.ProxyPort, 1, 65535), Width = 100 });
+        _proxy.SelectedIndexChanged += (_, _) => _proxyHost.Enabled = _proxyPort.Enabled = _proxy.SelectedIndex > 0;
+        _proxyHost.Enabled = _proxyPort.Enabled = p.Proxy != ProxyKind.None;
+        _afterCommand = Field("After delivery, run", new TextBox { Text = p.AfterCommand ?? "", PlaceholderText = "Optional, e.g. systemctl reload myapp" });
+        _afterNoAsk = Field("", new CheckBox { Text = "Run it without asking (watch folders, recipes)", Checked = p.AfterCommandNoAsk, AutoSize = true });
         var tips = new ToolTip();
+        tips.SetToolTip(_deviceCheck, "For routers and switches: the device's own checksum command. {path} is the file on the device. Empty: the usual check.");
+        tips.SetToolTip(_changedBlocks, "Compares 4 MB blocks with the server's copy and sends only the different ones. Needs a shell on the server.");
+        tips.SetToolTip(_afterCommand, "Runs only after the file is verified and in place. {path} and {name} are filled in, quoted. Output goes in History.");
         tips.SetToolTip(_remoteHash, "Off: VeraXfer reads the file back to check it instead.");
         tips.SetToolTip(_legacySsh, "Only for old equipment that offers nothing newer. Weaker.");
         _key.Enabled = p.Auth == AuthMethod.PrivateKey;
@@ -170,6 +198,10 @@ internal sealed class DestinationDialog : FormDialog
         _jumpHost.Enabled = _jumpPort.Enabled = _jumpUser.Enabled = _jumpPassword.Enabled = proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp;
         _remoteHash.Enabled = proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp or DeliveryProtocol.Ftp or DeliveryProtocol.Ftps;
         _legacySsh.Enabled = proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp;
+        var ssh = proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp;
+        _deviceCheck.Enabled = _deviceHash.Enabled = _changedBlocks.Enabled = _afterCommand.Enabled = _afterNoAsk.Enabled = ssh;
+        _ftpActive.Enabled = proto is DeliveryProtocol.Ftp or DeliveryProtocol.Ftps;
+        _proxy.Enabled = ssh || proto is DeliveryProtocol.Ftp or DeliveryProtocol.Ftps;
         _folder.PlaceholderText = proto switch
         {
             DeliveryProtocol.Share => @"\\server\share\folder  or  D:\Releases",
@@ -203,6 +235,14 @@ internal sealed class DestinationDialog : FormDialog
         }
         var auth = (AuthMethod)_auth.SelectedIndex;
         if (auth == AuthMethod.PrivateKey && !File.Exists(_key.Text)) { message = "Private key file not found."; return false; }
+        if (!string.IsNullOrWhiteSpace(_deviceCheck.Text))
+        {
+            try { DeviceCheck.Command(_deviceCheck.Text.Trim(), "/tmp/x"); }
+            catch (ArgumentException ex) { message = ex.Message; return false; }
+        }
+        if (_proxy.SelectedIndex > 0 && (string.IsNullOrWhiteSpace(_proxyHost.Text) || _proxyHost.Text.Contains("://", StringComparison.Ordinal) || _proxyHost.Text.Any(char.IsWhiteSpace)))
+        { message = "Proxy server is just a name, like proxy.example.com."; return false; }
+        if (_afterCommand.Text.Any(char.IsControl)) { message = "The after-delivery command must be one line."; return false; }
         if (auth != AuthMethod.Password && proto is DeliveryProtocol.Ftp or DeliveryProtocol.Ftps) { message = "FTP servers sign in with a password."; return false; }
 
         // Plain FTP: one explicit confirmation per server, default answer No.
@@ -239,6 +279,16 @@ internal sealed class DestinationDialog : FormDialog
         p.MinimumCheck = (RemoteCheckLevel)_check.SelectedIndex;
         p.LinkId = _links.FirstOrDefault(l => l.Name == (string)_link.SelectedItem!)?.Id;
         p.KeepBackup = _backup.Checked;
+        var sshProto = proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp;
+        p.DeviceCheckCommand = sshProto && !string.IsNullOrWhiteSpace(_deviceCheck.Text) ? _deviceCheck.Text.Trim() : null;
+        p.DeviceCheckHash = (DeviceHash)_deviceHash.SelectedIndex;
+        p.FtpActive = _ftpActive.Checked && proto is DeliveryProtocol.Ftp or DeliveryProtocol.Ftps;
+        p.SendChangedBlocks = sshProto && _changedBlocks.Checked;
+        p.Proxy = (ProxyKind)_proxy.SelectedIndex;
+        p.ProxyHost = p.Proxy == ProxyKind.None ? null : _proxyHost.Text.Trim();
+        p.ProxyPort = (int)_proxyPort.Value;
+        p.AfterCommand = sshProto && !string.IsNullOrWhiteSpace(_afterCommand.Text) ? _afterCommand.Text.Trim() : null;
+        p.AfterCommandNoAsk = p.AfterCommand != null && _afterNoAsk.Checked;
         p.AllowRemoteHashCommand = _remoteHash.Checked;
         if (_legacySsh.Checked && !p.AllowLegacySsh && proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp)
         {

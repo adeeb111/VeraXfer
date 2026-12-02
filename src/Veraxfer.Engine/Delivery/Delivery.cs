@@ -8,6 +8,7 @@ namespace Veraxfer.Engine.Delivery;
 public enum DeliveryProtocol { Sftp, Scp, Ftp, Ftps, Share, WebDav, S3 }
 /// <summary>Agent: keys stay in the Windows OpenSSH agent (or Pageant); VeraXfer never reads them.</summary>
 public enum AuthMethod { Password, PrivateKey, Agent }
+public enum ProxyKind { None, Socks5, Http }
 public enum DeliveryStep { Waiting, Preflight, SkipIfPresent, Stage, VerifyRemote, Backup, Publish, Done, Failed }
 public enum RemoteHashMethod { None, SshExecSha256, FtpHashCommand, ReadBackCompare, StoredChecksum }
 public enum RemoteCheckLevel { NotChecked = 0, SizeOnly = 1, Verified = 2 }
@@ -37,6 +38,21 @@ public sealed class DestinationProfile
     public bool AllowRemoteHashCommand { get; set; } = true;
     /// <summary>Off by default: SSH uses strong algorithms only. On (after a warning) for old equipment that offers nothing else.</summary>
     public bool AllowLegacySsh { get; set; }
+    /// <summary>A device's own check command, e.g. "file checksum sha-256 {path}"; null uses the usual check.</summary>
+    public string? DeviceCheckCommand { get; set; }
+    public DeviceHash DeviceCheckHash { get; set; } = DeviceHash.Sha256;
+    /// <summary>FTP active mode, for old servers that refuse passive data connections.</summary>
+    public bool FtpActive { get; set; }
+    /// <summary>Reach this server through a SOCKS5 or HTTP proxy (SSH and FTP); None goes direct.</summary>
+    public ProxyKind Proxy { get; set; }
+    public string? ProxyHost { get; set; }
+    public int ProxyPort { get; set; } = 1080;
+    /// <summary>When the file is already there, send only the 4 MB blocks that changed (SSH servers with a shell).</summary>
+    public bool SendChangedBlocks { get; set; }
+    /// <summary>A command run on the server after a verified delivery, e.g. "systemctl reload app"; {path} and {name} are filled in, quoted.</summary>
+    public string? AfterCommand { get; set; }
+    /// <summary>Run AfterCommand without asking first (for watch folders and recipes). Off: VeraXfer asks each time.</summary>
+    public bool AfterCommandNoAsk { get; set; }
     /// <summary>Favourite folders on this server, for the Explorer's star menu.</summary>
     public List<string> Bookmarks { get; set; } = new();
 
@@ -327,6 +343,10 @@ public sealed class DeliveryRun
     public long BytesSent { get; set; }
     /// <summary>Set while a file goes up in pieces over several connections (for the live view).</summary>
     public UploadProgress? Parallel { get; set; }
+    /// <summary>Run the destination's after-delivery command once verified and published (approved for this job).</summary>
+    public bool RunAfterCommand { get; init; }
+    /// <summary>What the after-delivery command answered (first 4 KB) and its exit code.</summary>
+    public string? AfterOutput { get; set; }
     public bool Skipped { get; set; }
     /// <summary>The server's SSH host key fingerprint as checked at connect (empty for FTP).</summary>
     public string HostKey { get; set; } = "";
@@ -438,7 +458,8 @@ public sealed class DeliveryCoordinator
         run.HostKey = caps.HostKeyFingerprint ?? "";
         if (caps.FreeBytes is { } free && free < size)
             throw new InvalidOperationException($"Not enough space at {run.Destination.Name}: {free / 1_048_576:N0} MB free.");
-        var possible = caps.HashMethod != RemoteHashMethod.None ? RemoteCheckLevel.Verified : RemoteCheckLevel.SizeOnly;
+        var deviceCheck = !string.IsNullOrWhiteSpace(run.Destination.DeviceCheckCommand) && target is IDeviceCheck ? (IDeviceCheck)target : null;
+        var possible = caps.HashMethod != RemoteHashMethod.None || deviceCheck != null ? RemoteCheckLevel.Verified : RemoteCheckLevel.SizeOnly;
         if (possible < run.Destination.MinimumCheck)
             throw new InvalidOperationException($"{run.Destination.Name} cannot reach the minimum check ({run.Destination.MinimumCheck}).");
 
@@ -511,7 +532,19 @@ public sealed class DeliveryCoordinator
             /* A destination that cannot report a size is not a mismatch: the hash check decides. */
             if (remoteSize is { } got && got != size) throw new IOException($"Size mismatch at destination ({got:N0} vs {size:N0} bytes).");
             if (remoteSize != null) run.Check = RemoteCheckLevel.SizeOnly;
-            if (caps.HashMethod != RemoteHashMethod.None)
+            if (deviceCheck != null)
+            {
+                /* The device's own command, over SSH: the answer is untrusted text, only a hex run of the right length counts. */
+                Step(DeliveryStep.VerifyRemote, "Checking on the device with its own command");
+                var kind = run.Destination.DeviceCheckHash;
+                var local = kind == DeviceHash.Sha256 ? localSha256.ToLowerInvariant() : await DeviceCheck.LocalAsync(localPath, kind, ct).ConfigureAwait(false);
+                var answer = await deviceCheck.RunCheckAsync(DeviceCheck.Command(run.Destination.DeviceCheckCommand!, staged), ct).ConfigureAwait(false);
+                var remote = DeviceCheck.Extract(answer, kind)
+                    ?? throw new PermanentDeliveryException($"{run.Destination.Name}'s check command gave no {kind.ToString().ToUpperInvariant()} hash.");
+                if (remote != local) throw new IOException("Verification failed at the destination: hashes differ.");
+                run.Check = RemoteCheckLevel.Verified;
+            }
+            else if (caps.HashMethod != RemoteHashMethod.None)
             {
                 var remoteHash = await target.RemoteSha256Async(staged, ct).ConfigureAwait(false);
                 if (remoteHash == null && run.Destination.MinimumCheck == RemoteCheckLevel.Verified)

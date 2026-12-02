@@ -216,7 +216,7 @@ internal sealed class SshSession : IDisposable
 }
 
 /// <summary>SFTP (and the SCP variant): stage, sha256sum over SSH exec, posix-rename publish.</summary>
-public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload
+public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, IDeviceCheck
 {
     private readonly ISecretStore _secrets;
     private readonly HostKeyStore _hostKeys;
@@ -346,6 +346,9 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload
         sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
         return Convert.ToHexString(sha.Hash!).ToLowerInvariant();
     }, ct);
+
+    /// <summary>A device's own check command over SSH exec; null when the device refuses or the command fails.</summary>
+    public Task<string?> RunCheckAsync(string command, CancellationToken ct) => Io(() => Session.Run(command), ct);
 
     // ---- several connections into one file ------------------------------------------------
 
