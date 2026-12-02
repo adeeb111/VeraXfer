@@ -2,7 +2,7 @@
 
 VeraXfer runs on your PC. It has no accounts, no analytics and no telemetry. It sends nothing about you to its author.
 
-Last updated: 1 December 2026.
+Last updated: 2 December 2026.
 
 ## What stays on your PC
 
@@ -17,6 +17,10 @@ Everything VeraXfer keeps is in `%LOCALAPPDATA%\VeraXfer` and never leaves your 
 | `known_hosts.json` | The SSH server keys you approved | Delete the file |
 | `signing.key` | The key that signs your File Passports, encrypted by Windows | Delete the file (old passports stay checkable) |
 | `crash.log` | Errors, if VeraXfer ever crashes | Delete the file |
+| `uploads\*.json` | For big uploads not yet finished: which pieces already reached the server, so a retry sends only the rest | Removed when the upload finishes; ones untouched for 30 days are removed at start |
+
+An unfinished upload leaves a hidden `.vx-….part` file on the server until it finishes. Explorer offers to remove ones
+older than a day (right-click in that folder).
 
 An unfinished download keeps a `.part` file and a `.vxstate` file (which holds the download's address) next to it, so it can resume. Removing the download from the list deletes both.
 
@@ -37,7 +41,27 @@ While VeraXfer runs, it looks at text you copy to see whether it is a download l
 | The release watcher (off unless you turn it on) | Same as Check for update | Same, every few days |
 | You use Microsoft Store / winget | Microsoft, through Windows' own winget | The package you asked for |
 
-The browser extension passes a site's cookies only to the VeraXfer app on your PC, over a local connection, for the download you started. They are not stored.
+## Browser extension
+
+The extension reads nothing on the pages you visit. It sees a download when the browser starts one, and passes
+its address to the VeraXfer app on your PC.
+
+Cookies are sent only for sites you allowed, one at a time, with **Allow sign-in for this site** in the extension.
+Your browser asks you first. They go only to VeraXfer on your PC, for the download you started, and are not stored.
+You can take the permission back from the same button.
+
+The "download all links" bookmark copies the page's links to your clipboard, then opens VeraXfer. Nothing else is read.
+
+## Polite network mode
+
+When it is on, VeraXfer reads Windows' traffic counters for your network adapters once a second to see how much other
+programs are using. Only totals are read, on your PC; nothing is stored or sent.
+
+## Lab server
+
+Off until you press Start. While it runs, devices on your network can fetch the files you added, and nothing else,
+over TFTP or HTTP. It listens on the one adapter you choose and stops by itself (after 8 hours at most) or when you
+close its window. It accepts no uploads. The list of fetches (address, file, bytes) is shown in the window and not saved.
 
 ## Diagnostic reports
 

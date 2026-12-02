@@ -61,3 +61,25 @@ public class ChangedBlocksTests : IDisposable
         Assert.Null(ChangedBlocks.ParseHashes(null, 1));
     }
 }
+
+public class StagedUploadsTests
+{
+    [Fact]
+    public void Only_old_staged_files_count_as_abandoned()
+    {
+        var now = new DateTime(2026, 12, 1, 12, 0, 0);
+        var key = new string('a', 24);
+        var list = new[]
+        {
+            new RemoteEntry($".vx-{key}.part", $"/w/.vx-{key}.part", false, 100, now.AddDays(-3)),
+            new RemoteEntry($".vx-{new string('b', 24)}.part", "/w/b", false, 100, now.AddHours(-2)),
+            new RemoteEntry(".vx-notakey.part", "/w/c", false, 100, now.AddDays(-9)),
+            new RemoteEntry("report.part", "/w/d", false, 100, now.AddDays(-9)),
+            new RemoteEntry($".vx-{key}.part", "/w/dir", true, 0, now.AddDays(-9)),
+        };
+        var old = StagedUploads.Abandoned(list, now, TimeSpan.FromDays(1));
+        Assert.Equal($"/w/.vx-{key}.part", Assert.Single(old).FullPath);
+        Assert.Equal(key, StagedUploads.KeyOf($".vx-{key}.part"));
+        Assert.Null(StagedUploads.KeyOf(".vx-../x.part"));
+    }
+}

@@ -290,3 +290,42 @@ public static class ChangedBlocks
         return hashes.Count == expected ? hashes : null;
     }
 }
+
+/// <summary>
+/// Staged uploads left behind (".vx-&lt;key&gt;.part" on a server, a record on this PC) by an upload that was never
+/// finished. They are kept on purpose so a retry sends only what's missing; these find the old ones to clear.
+/// </summary>
+public static class StagedUploads
+{
+    public static string? KeyOf(string name)
+    {
+        if (!name.StartsWith(".vx-", StringComparison.Ordinal) || !name.EndsWith(".part", StringComparison.Ordinal)) return null;
+        var key = name[4..^5];
+        return key.Length is 24 or 32 && key.All(Uri.IsHexDigit) ? key : null;
+    }
+
+    /// <summary>Staged files in a listing not touched for longer than <paramref name="olderThan"/>.</summary>
+    public static List<RemoteEntry> Abandoned(IEnumerable<RemoteEntry> listing, DateTime now, TimeSpan olderThan) =>
+        listing.Where(e => !e.IsDirectory && !e.IsLink && KeyOf(e.Name) != null && e.Modified != default && now - e.Modified > olderThan).ToList();
+
+    /// <summary>Forgets this PC's record for a staged file that was removed.</summary>
+    public static void Forget(string name)
+    {
+        if (KeyOf(name) is { Length: 24 } key) new UploadRecord { Key = key }.Delete();
+    }
+
+    /// <summary>Removes this PC's records of uploads not touched for <paramref name="olderThan"/>. Returns how many.</summary>
+    public static int CleanLocalRecords(TimeSpan olderThan)
+    {
+        var folder = Path.Combine(AppPaths.Root, "uploads");
+        if (!Directory.Exists(folder)) return 0;
+        var removed = 0;
+        foreach (var f in new DirectoryInfo(folder).EnumerateFiles("*.json"))
+        {
+            if (DateTime.UtcNow - f.LastWriteTimeUtc <= olderThan) continue;
+            try { f.Delete(); removed++; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return removed;
+    }
+}

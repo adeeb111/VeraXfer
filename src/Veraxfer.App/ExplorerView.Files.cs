@@ -208,6 +208,28 @@ internal sealed partial class ExplorerView
         menu.Items.Add(Item("Refresh", "F5", async () => await LoadRemoteAsync(_remotePath.Text)));
         menu.Items.Add(HiddenToggle());
         menu.Items.Add("Clean up backups here…", null, (_, _) => { using var dlg = new CleanupDialog(_target, _remotePath.Text); dlg.ShowDialog(this); });
+        var abandoned = StagedUploads.Abandoned(_remoteItems, DateTime.Now, TimeSpan.FromDays(1));
+        if (abandoned.Count > 0)
+            menu.Items.Add($"Remove {abandoned.Count} unfinished upload{(abandoned.Count == 1 ? "" : "s")} here…", null, async (_, _) => await RemoveAbandonedAsync(abandoned));
+    }
+
+    private async Task RemoveAbandonedAsync(List<RemoteEntry> abandoned)
+    {
+        if (_target == null) return;
+        var bytes = abandoned.Sum(e => e.Size);
+        if (MessageBox.Show(this, $"Delete {abandoned.Count} unfinished upload{(abandoned.Count == 1 ? "" : "s")} ({TransferRow.Format(bytes)}) left by VeraXfer in this folder?\n\n" +
+                "They are temporary files from uploads that never finished. Sending those files again starts from the beginning.",
+                "Unfinished uploads", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+        var target = _target;
+        await RunRemoteAsync(async () =>
+        {
+            foreach (var e in abandoned)
+            {
+                await target.DeleteAsync(e.FullPath, CancellationToken.None);
+                StagedUploads.Forget(e.Name);
+            }
+            return $"Removed {abandoned.Count} unfinished upload{(abandoned.Count == 1 ? "" : "s")}.";
+        });
     }
 
     private async Task RenameRemoteAsync()
