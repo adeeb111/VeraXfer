@@ -234,14 +234,10 @@ internal sealed class LogoMark : Control
         g.Clear(BackColor);
         using (var path = Theme.Rounded(new RectangleF(0, 0, Width - 1, Height - 1), 7))
         using (var b = new SolidBrush(Theme.Accent)) g.FillPath(b, path);
+        /* Logo B: a check whose long stroke becomes an arrow (verified, and moving). Same shape as veraxfer.svg. */
         var s = Width / 28f;
-        for (var i = 0; i < 3; i++)
-        {
-            using var lane = new Pen(i == 1 ? Color.White : Color.FromArgb(i == 0 ? 190 : 150, 255, 255, 255), 2.4f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-            var x = (8 + i * 6) * s;
-            g.DrawLine(lane, x, 6 * s, x, (i == 1 ? 18 : 14) * s);
-        }
-        using var arrow = new Pen(Color.White, 2.4f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-        g.DrawLines(arrow, new[] { new PointF(8 * s, 16 * s), new PointF(14 * s, 22 * s), new PointF(20 * s, 16 * s) });
+        using var pen = new Pen(Color.White, (Width < 24 ? 3.2f : 2.6f) * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        g.DrawLines(pen, new[] { new PointF(6.5f * s, 13.5f * s), new PointF(12f * s, 20.5f * s), new PointF(21.5f * s, 7.5f * s) });
+        g.DrawLines(pen, new[] { new PointF(16.5f * s, 7.2f * s), new PointF(21.8f * s, 7.2f * s), new PointF(21.8f * s, 12.5f * s) });
     }
 }

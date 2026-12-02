@@ -390,12 +390,51 @@ public sealed class JobManager : IDisposable
         job.Pause();
     }
 
+    /// <summary>
+    /// Takes a job off the list. An unfinished download's partial file and its resume data (which holds the
+    /// source address) are deleted too, once the job has stopped writing; a finished file is never touched.
+    /// </summary>
     public void Remove(TransferJob job)
     {
         job.Removed = true;
         job.Pause();
         lock (_lock) _jobs.Remove(job);
         SaveQueueSoon();
+        var leftovers = Leftovers(job);
+        if (leftovers.Count == 0) return;
+        _ = Task.Run(async () =>
+        {
+            /* Wait for the job to let go of the file, at most a short while. */
+            if (job.Running is { } running) await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(15))).ConfigureAwait(false);
+            foreach (var path in leftovers)
+            {
+                for (var attempt = 0; attempt < 5; attempt++)
+                {
+                    try { if (File.Exists(path) && !LocalFiles.IsLink(path)) File.Delete(path); break; }
+                    catch (IOException) { await Task.Delay(500).ConfigureAwait(false); }
+                    catch (UnauthorizedAccessException) { break; }
+                }
+            }
+        });
+    }
+
+    /// <summary>The partial file and its resume data of an unfinished download or server fetch; empty otherwise.</summary>
+    public static List<string> Leftovers(TransferJob job)
+    {
+        var list = new List<string>();
+        if (job.State == JobState.Completed || job.State == JobState.PartlyDelivered) return list;
+        if (job.Kind == JobKind.Download && job.Downloader?.PartPath is { } part
+            && part.EndsWith(".part", StringComparison.OrdinalIgnoreCase))
+        {
+            list.Add(part);
+            list.Add(Checkpoint.PathFor(part));
+        }
+        else if (job.Kind == JobKind.RemoteFetch && job.LocalPath is { } local)
+        {
+            list.Add(local + ".part");
+            list.Add(local + ".part.vxfetch");
+        }
+        return list;
     }
 
     private void Pump()

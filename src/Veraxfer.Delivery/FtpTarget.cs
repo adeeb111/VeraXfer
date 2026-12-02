@@ -11,7 +11,7 @@ namespace Veraxfer.Delivery;
 /// otherwise read-back compare. FTP rename over an existing file is not atomic on most
 /// servers, so publish reports non-atomic. Plain FTP is flagged as unencrypted.
 /// </summary>
-public sealed class FtpTarget : IDeliveryTarget
+public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
 {
     private readonly ISecretStore _secrets;
     private readonly HostKeyStore _hostKeys;
@@ -201,10 +201,28 @@ public sealed class FtpTarget : IDeliveryTarget
             await Client.CreateDirectory(remotePath, false, ct).ConfigureAwait(false);
     }
 
+    /// <summary>RMD, which servers refuse for a folder that is not empty (FluentFTP's own delete is recursive, so it is not used).</summary>
+    public async Task DeleteEmptyFolderAsync(string remotePath, CancellationToken ct)
+    {
+        if (remotePath.Any(char.IsControl)) throw new ArgumentException("That folder name can't be used.");
+        var reply = await Client.Execute("RMD " + remotePath, ct).ConfigureAwait(false);
+        if (!reply.Success) throw new IOException($"The server didn't remove {remotePath}: {reply.Message}");
+    }
+
+    /// <summary>SITE CHMOD; servers without it (most Windows FTP servers) answer with an error that is shown as it is.</summary>
+    public async Task SetModeAsync(string remotePath, int mode, CancellationToken ct)
+    {
+        var digits = int.Parse(Convert.ToString(mode & 0x1FF, 8), System.Globalization.CultureInfo.InvariantCulture);
+        await Client.Chmod(remotePath, digits, ct).ConfigureAwait(false);
+    }
+
+    private static int? ModeOf(FtpListItem i) =>
+        i.Chmod > 0 ? Convert.ToInt32(i.Chmod.ToString(System.Globalization.CultureInfo.InvariantCulture), 8) : null;
+
     public async Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct)
     {
         var items = await Client.GetListing(folder, ct).ConfigureAwait(false);
-        return items.Select(i => new RemoteEntry(i.Name, i.FullName, i.Type == FtpObjectType.Directory, i.Size, i.Modified))
+        return items.Select(i => new RemoteEntry(i.Name, i.FullName, i.Type == FtpObjectType.Directory, i.Size, i.Modified, ModeOf(i), i.Type == FtpObjectType.Link))
             .OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
             .Take(RemoteLimits.MaxListing).ToList();
     }

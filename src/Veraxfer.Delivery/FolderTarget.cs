@@ -85,6 +85,14 @@ public sealed class FolderTarget : IDeliveryTarget
         if (File.Exists(Os(remotePath)) && !LocalFiles.IsLink(Os(remotePath))) File.Delete(Os(remotePath));
     }, ct);
 
+    /// <summary>Not recursive: Windows refuses a folder that still has anything in it. Links are never followed or removed.</summary>
+    public Task DeleteEmptyFolderAsync(string remotePath, CancellationToken ct) => Task.Run(() =>
+    {
+        var dir = new DirectoryInfo(Os(remotePath));
+        if (!dir.Exists || dir.LinkTarget != null || dir.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
+        dir.Delete();
+    }, ct);
+
     public Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct) => Task.Run<IReadOnlyList<RemoteEntry>>(() =>
     {
         var dir = new DirectoryInfo(Os(folder));

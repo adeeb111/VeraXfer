@@ -30,6 +30,7 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\VeraXfer.exe
+SetupIconFile=..\src\Veraxfer.App\assets\veraxfer.ico
 UninstallDisplayName=VeraXfer
 ; Closes a running VeraXfer before replacing it (transfers pause with their checkpoint).
 CloseApplications=yes

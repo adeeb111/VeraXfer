@@ -233,6 +233,9 @@ public sealed class S3Target : IDeliveryTarget
     /// <summary>S3 has no folders: a "folder" exists once something is under it.</summary>
     public Task CreateFolderAsync(string remotePath, CancellationToken ct) => Task.CompletedTask;
 
+    /// <summary>A "folder" disappears by itself once nothing is under it.</summary>
+    public Task DeleteEmptyFolderAsync(string remotePath, CancellationToken ct) => Task.CompletedTask;
+
     public async Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct)
     {
         var (bucket, prefix) = Split(folder);

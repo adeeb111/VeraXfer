@@ -1,0 +1,162 @@
+using System.Globalization;
+
+namespace Veraxfer.Engine.Delivery;
+
+/// <summary>
+/// File-manager actions on a server: rename, delete (moved aside, never erased), new folder and
+/// permissions. Every name goes through <see cref="RemotePath.Combine"/>; nothing is overwritten.
+/// </summary>
+public static class RemoteFiles
+{
+    /// <summary>Renames in the same folder. Refused when the new name is taken, so nothing is overwritten.</summary>
+    public static async Task<string> RenameAsync(IDeliveryTarget target, RemoteEntry entry, string newName, CancellationToken ct)
+    {
+        var to = RemotePath.Combine(RemotePath.Folder(entry.FullPath), newName.Trim());
+        if (to == entry.FullPath) return to;
+        if (await target.ExistsAsync(to, ct).ConfigureAwait(false)) throw new IOException($"{newName} already exists there.");
+        await target.PublishAsync(entry.FullPath, to, ct).ConfigureAwait(false);
+        return to;
+    }
+
+    /// <summary>A new, empty folder. Refused when the name is taken.</summary>
+    public static async Task<string> NewFolderAsync(IDeliveryTarget target, string folder, string name, CancellationToken ct)
+    {
+        var path = RemotePath.Combine(folder, name.Trim());
+        if (await target.ExistsAsync(path, ct).ConfigureAwait(false)) throw new IOException($"{name} already exists there.");
+        await target.CreateFolderAsync(path, ct).ConfigureAwait(false);
+        return path;
+    }
+
+    /// <summary>
+    /// "Delete" in the file manager: the items are moved into <c>.veraxfer-removed/&lt;time&gt;/</c> in their own
+    /// folder, the same place sync uses, so they can be moved back. Sync's Clean up empties it for good.
+    /// </summary>
+    public static async Task<string> MoveAsideAsync(IDeliveryTarget target, string folder, IReadOnlyList<RemoteEntry> items, DateTime nowUtc, CancellationToken ct)
+    {
+        var top = RemotePath.Combine(folder, FolderSync.RemovedFolder);
+        var batch = RemotePath.Combine(top, nowUtc.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
+        if (items.Any(i => i.Name == FolderSync.RemovedFolder)) throw new IOException("The backup folder itself can't be deleted here; use Sync › Clean up backups.");
+        await target.CreateFolderAsync(top, ct).ConfigureAwait(false);
+        await target.CreateFolderAsync(batch, ct).ConfigureAwait(false);
+        foreach (var i in items)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (RemotePath.Folder(i.FullPath).TrimEnd('/') != folder.TrimEnd('/')) throw new ArgumentException($"{i.Name} isn't in {folder}.");
+            await target.PublishAsync(i.FullPath, RemotePath.Combine(batch, i.Name), ct).ConfigureAwait(false);
+        }
+        return batch;
+    }
+
+    /// <summary>
+    /// Sets permissions. With <paramref name="intoFolder"/>, the folder's contents get them too: files get
+    /// <paramref name="mode"/> without execute unless they already had it, folders keep execute so they stay openable.
+    /// Links are never followed.
+    /// </summary>
+    public static async Task<int> SetModeAsync(IDeliveryTarget target, RemoteEntry entry, int mode, bool intoFolder, CancellationToken ct, int depth = 0)
+    {
+        if (target is not IRemotePermissions perms) throw new NotSupportedException("This server type has no Unix permissions.");
+        if (depth > FolderSync.MaxDepth) throw new IOException($"{entry.FullPath} is nested too deeply.");
+        var changed = 0;
+        await perms.SetModeAsync(entry.FullPath, entry.IsDirectory ? FolderMode(mode) : mode, ct).ConfigureAwait(false);
+        changed++;
+        if (!intoFolder || !entry.IsDirectory || entry.IsLink) return changed;
+        foreach (var child in await target.ListAsync(entry.FullPath, ct).ConfigureAwait(false))
+        {
+            if (child.Name is "." or ".." || child.IsLink) continue;
+            var childMode = child.IsDirectory ? mode : FileMode(mode, child.Mode);
+            changed += await SetModeAsync(target, child, childMode, true, ct, depth + 1).ConfigureAwait(false);
+        }
+        return changed;
+    }
+
+    /// <summary>A folder needs execute wherever it has read, or nobody can open it.</summary>
+    public static int FolderMode(int mode) => (mode & 0x1FF) | ((mode & 0x124) >> 2);
+
+    /// <summary>Files keep execute only where they already had it (a script stays runnable; a text file isn't made runnable).</summary>
+    public static int FileMode(int mode, int? current) => (mode & 0x1B6) | (mode & (current ?? 0) & 0x49);
+
+    /// <summary>"rwxr-xr-x" for 0755.</summary>
+    public static string FormatMode(int mode)
+    {
+        var c = new char[9];
+        for (var i = 0; i < 9; i++) c[i] = (mode & (0x100 >> i)) != 0 ? "rwx"[i % 3] : '-';
+        return new string(c);
+    }
+
+    /// <summary>Reads "755", "0755" or "rwxr-xr-x"; null when it is neither.</summary>
+    public static int? ParseMode(string text)
+    {
+        var t = text.Trim();
+        if (t.Length is 3 or 4 && t.All(ch => ch is >= '0' and <= '7'))
+            return Convert.ToInt32(t, 8) & 0x1FF;
+        if (t.Length == 9)
+        {
+            var mode = 0;
+            for (var i = 0; i < 9; i++)
+            {
+                if (t[i] == "rwx"[i % 3]) mode |= 0x100 >> i;
+                else if (t[i] != '-') return null;
+            }
+            return mode;
+        }
+        return null;
+    }
+
+    /// <summary>Dot-files: hidden by default, like Linux shells and most servers show them.</summary>
+    public static bool IsHidden(string name) => name.StartsWith('.') && name is not "." and not "..";
+}
+
+/// <summary>Sort order for file lists: folders first, then the chosen column, then name.</summary>
+public enum SortColumn { Name, Size, Modified, Type }
+
+public static class FileSort
+{
+    public static IEnumerable<T> Sort<T>(IEnumerable<T> items, SortColumn by, bool descending,
+        Func<T, bool> isFolder, Func<T, string> name, Func<T, long> size, Func<T, DateTime> modified)
+    {
+        string Type(T x) => isFolder(x) ? "" : Path.GetExtension(name(x)).ToLowerInvariant();
+        var folders = items.OrderByDescending(isFolder);
+        IOrderedEnumerable<T> ordered = by switch
+        {
+            SortColumn.Size => descending ? folders.ThenByDescending(size) : folders.ThenBy(size),
+            SortColumn.Modified => descending ? folders.ThenByDescending(modified) : folders.ThenBy(modified),
+            SortColumn.Type => descending ? folders.ThenByDescending(Type, StringComparer.OrdinalIgnoreCase) : folders.ThenBy(Type, StringComparer.OrdinalIgnoreCase),
+            _ => descending ? folders.ThenByDescending(name, NaturalComparer.Instance) : folders.ThenBy(name, NaturalComparer.Instance),
+        };
+        return by == SortColumn.Name ? ordered : ordered.ThenBy(name, NaturalComparer.Instance);
+    }
+}
+
+/// <summary>"file2" before "file10", ignoring case, like Explorer.</summary>
+public sealed class NaturalComparer : IComparer<string>
+{
+    public static readonly NaturalComparer Instance = new();
+
+    public int Compare(string? a, string? b)
+    {
+        if (a == null || b == null) return string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
+        int i = 0, j = 0;
+        while (i < a.Length && j < b.Length)
+        {
+            if (char.IsAsciiDigit(a[i]) && char.IsAsciiDigit(b[j]))
+            {
+                int si = i, sj = j;
+                while (i < a.Length && char.IsAsciiDigit(a[i])) i++;
+                while (j < b.Length && char.IsAsciiDigit(b[j])) j++;
+                var na = a[si..i].TrimStart('0');
+                var nb = b[sj..j].TrimStart('0');
+                if (na.Length != nb.Length) return na.Length.CompareTo(nb.Length);
+                var c = string.CompareOrdinal(na, nb);
+                if (c != 0) return c;
+            }
+            else
+            {
+                var c = char.ToLowerInvariant(a[i]).CompareTo(char.ToLowerInvariant(b[j]));
+                if (c != 0) return c;
+                i++;
+                j++;
+            }
+        }
+        return (a.Length - i).CompareTo(b.Length - j);
+    }
+}

@@ -185,6 +185,8 @@ public sealed class Settings
     public int? ClearFinishedAfterHours { get; set; } = 24;
     /// <summary>Recipe for downloads sent from the browser; null = none.</summary>
     public string? BrowserRecipe { get; set; }
+    /// <summary>Explorer shows dot-files and hidden files.</summary>
+    public bool ShowHiddenFiles { get; set; }
     /// <summary>Folders whose new files are delivered with a recipe.</summary>
     public List<Jobs.WatchFolder> WatchFolders { get; set; } = new();
     /// <summary>Off by default: look for newer releases of downloaded software now and then, and say so (never downloads).</summary>
@@ -349,6 +351,36 @@ public sealed class HistoryStore
             }
         }
         Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Deletes these records from History for good. Files on disk are not touched.</summary>
+    public int Remove(IEnumerable<Guid> ids)
+    {
+        var drop = ids.ToHashSet();
+        int removed;
+        lock (_lock)
+        {
+            var before = _records.ToList();
+            removed = _records.RemoveAll(r => drop.Contains(r.Id));
+            if (removed == 0) return 0;
+            try { JsonFile.Save(AppPaths.History, _records); }
+            catch
+            {
+                _records.Clear();
+                _records.AddRange(before);
+                throw;
+            }
+        }
+        Changed?.Invoke(this, EventArgs.Empty);
+        return removed;
+    }
+
+    /// <summary>Empties History. Files on disk are not touched.</summary>
+    public int Clear()
+    {
+        List<Guid> all;
+        lock (_lock) all = _records.Select(r => r.Id).ToList();
+        return Remove(all);
     }
 
     public static string Receipt(TransferRecord r) => JsonSerializer.Serialize(new

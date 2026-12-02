@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; script-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Privacy · VeraXfer</title>
+<meta name="description" content="What VeraXfer keeps on your PC and what it sends, and when.">
+<meta name="theme-color" content="#0B1220">
+<link rel="canonical" href="https://veraxfer.com/privacy.html">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='7' fill='%235B5BF7'/%3E%3Cg fill='none' stroke='white' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6.5 13.5L12 20.5L21.5 7.5'/%3E%3Cpath d='M16.5 7.2H21.8V12.5'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+@font-face{font-family:"Barlow";font-weight:500;font-display:swap;src:url(fonts/barlow-latin-500-normal.woff2) format("woff2")}
+@font-face{font-family:"Barlow";font-weight:700;font-display:swap;src:url(fonts/barlow-latin-700-normal.woff2) format("woff2")}
+@font-face{font-family:"Barlow Semi Condensed";font-weight:700;font-display:swap;src:url(fonts/barlow-semi-condensed-latin-700-normal.woff2) format("woff2")}
+:root{--ink:#0B1220;--bg:#F4F6FB;--surface:#fff;--line:#E4E7F0;--text:#0F172A;--muted:#5B6B82;--accent:#5B5BF7;--accent-tint:#EEEEFF;--ok:#15803D}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:500 17px/1.6 "Barlow",system-ui,sans-serif;-webkit-font-smoothing:antialiased;caret-color:var(--accent)}
+::selection{background:#C7C7FF;color:var(--ink)}
+a{color:var(--accent);text-underline-offset:3px;text-decoration-thickness:1.5px}
+:focus-visible{outline:2.5px solid var(--accent);outline-offset:3px;border-radius:6px}
+header{background:var(--ink);color:#E2E8F0}
+.wrap{max-width:860px;margin:0 auto;padding:0 24px}
+header .wrap{display:flex;align-items:center;gap:10px;height:64px}
+header a{color:#E2E8F0;text-decoration:none;display:flex;align-items:center;gap:10px;font:700 20px "Barlow Semi Condensed","Barlow",sans-serif}
+h1{font:700 clamp(2.2rem,5vw,3rem)/1.05 "Barlow Semi Condensed","Barlow",sans-serif;margin:48px 0 10px;letter-spacing:-.01em}
+h2{font:700 1.45rem/1.2 "Barlow Semi Condensed","Barlow",sans-serif;margin:40px 0 14px}
+.lede{color:var(--muted);font-size:1.15rem;margin:0 0 8px;max-width:60ch}
+.pills{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 0}
+.pill{display:inline-flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:15px}
+.pill svg{color:var(--ok)}
+.list{background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.row{display:grid;grid-template-columns:36px minmax(0,1fr);gap:12px;padding:14px 18px;border-top:1px solid var(--line);align-items:start}
+.row:first-child{border-top:0}
+.ic{width:32px;height:32px;border-radius:9px;background:var(--accent-tint);color:var(--accent);display:grid;place-items:center}
+.row b{display:block;font-weight:700}
+.row span{color:var(--muted);font-size:15.5px}
+code{font:14px ui-monospace,Consolas,monospace;background:#EEF1F7;border-radius:5px;padding:1px 5px}
+footer{color:var(--muted);font-size:15px;padding:40px 0 56px}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <a href="/" aria-label="VeraXfer home"><svg width="30" height="30" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#5B5BF7"/><g fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 13.5L12 20.5L21.5 7.5"/><path d="M16.5 7.2H21.8V12.5"/></g></svg>VeraXfer</a>
+</div></header>
+
+<main class="wrap">
+<h1>Privacy</h1>
+<p class="lede">VeraXfer runs on your PC and sends nothing about you to anyone.</p>
+<div class="pills">
+  <span class="pill"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>No account</span>
+  <span class="pill"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>No analytics</span>
+  <span class="pill"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>No telemetry</span>
+  <span class="pill"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>No files uploaded for checks</span>
+</div>
+
+<h2>Kept on your PC</h2>
+<div class="list">
+  <div class="row"><div class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7v5l3 2"/><circle cx="12" cy="12" r="8"/></svg></div><div><b>History</b><span>File, where from (passwords and link tokens removed), where to, size, SHA-256. Delete any row, or clear it all.</span></div></div>
+  <div class="row"><div class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg></div><div><b>Passwords</b><span>Only ones you tick Remember for, encrypted by Windows for your account.</span></div></div>
+  <div class="row"><div class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="4" width="10" height="13" rx="2"/><path d="M6 8v11a1 1 0 001 1h9"/></svg></div><div><b>Copied links</b><span>Copied text is checked on your PC for a download link. Never stored, never sent. Can be turned off.</span></div></div>
+  <div class="row"><div class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h7l4 4v12H7z"/><path d="M14 4v4h4"/></svg></div><div><b>Unfinished downloads</b><span>A <code>.part</code> file and its resume data. Removing the download deletes both.</span></div></div>
+</div>
+<p style="color:var(--muted);font-size:15px;margin-top:10px">All in <code>%LOCALAPPDATA%\VeraXfer</code>.</p>
+
+<h2>Sent only when you ask</h2>
+<div class="list">
+  <div class="row"><div class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></div><div><b>Downloads and uploads</b><span>To the address or server you chose.</span></div></div>
+  <div class="row"><div class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg></div><div><b>Check online</b><span>After you press Start: the SHA-256 to CIRCL (and MalwareBazaar or VirusTotal with your own key); product and version to NVD.</span></div></div>
+  <div class="row"><div class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 5v6h-6"/></svg></div><div><b>Check for update</b><span>Project and release tag to GitHub and OSV.dev; the download address again. The automatic check is off unless you turn it on.</span></div></div>
+  <div class="row"><div class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4a12 12 0 010 16M12 4a12 12 0 000 16"/></svg></div><div><b>Browser extension</b><span>A site's cookies go only to VeraXfer on your PC, for the download you started. Not stored.</span></div></div>
+</div>
+
+<p style="margin-top:32px">Full details: <a href="https://github.com/adeeb111/VeraXfer/blob/main/PRIVACY.md">PRIVACY.md</a> · Questions: <a href="https://github.com/adeeb111/VeraXfer/issues">open an issue</a></p>
+</main>
+<footer><div class="wrap">Updated 1 December 2026 · © 2026 Ahasanul Adeeb Khan · VeraXfer</div></footer>
+</body>
+</html>
