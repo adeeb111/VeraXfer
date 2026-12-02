@@ -202,4 +202,32 @@ public class QueueRestoreTests : IDisposable
         Assert.Null(withSession.Request!.CookieHeader);
         Assert.Equal(new string('a', 64), second.Jobs.Single(j => j.Request!.FileName == "a.bin").Request!.ExpectedSha256);
     }
+
+    [Fact]
+    public void Upload_settings_and_approvals_come_back_after_a_restart()
+    {
+        var file = Path.Combine(_data, "img.bin");
+        File.WriteAllBytes(file, new byte[] { 1 });
+        Veraxfer.Engine.Store.Settings Make() => new()
+        {
+            Destinations =
+            {
+                new Veraxfer.Engine.Delivery.DestinationProfile { Name = "r1", Host = "10.0.0.1", AfterCommand = "install {path}" },
+                new Veraxfer.Engine.Delivery.DestinationProfile { Name = "r2", Host = "10.0.0.2", AfterCommand = "install {path}" },
+            },
+        };
+        var batch = Guid.NewGuid();
+        var settings = Make();
+        using (var first = new Veraxfer.Engine.Jobs.JobManager(settings) { KeepQueue = true })
+        {
+            var job = first.AddUpload(file, settings.Destinations, maxAtOnce: 2, tryFirst: 1, runAfterCommands: true, batch: batch, batchName: "configs");
+            first.Pause(job);
+            first.SaveQueue();
+        }
+        using var second = new Veraxfer.Engine.Jobs.JobManager(Make()) { KeepQueue = true };
+        Assert.Equal(1, second.RestoreQueue());
+        var back = second.Jobs.Single();
+        Assert.Equal((2, 1, batch, "configs"), (back.MaxAtOnce, back.TryFirst, back.Batch, back.BatchName));
+        Assert.All(back.Deliveries, d => Assert.True(d.RunAfterCommand));
+    }
 }

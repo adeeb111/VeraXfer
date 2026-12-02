@@ -592,7 +592,7 @@ public sealed class DeliveryCoordinator
             {
                 /* Only now: the file is verified and in place. A failing command doesn't undo the delivery; it's reported. */
                 Step(DeliveryStep.Publish, "Running the after-delivery command");
-                run.AfterOutput = await AfterDelivery.RunAsync(target as IDeviceCheck, run.Destination.AfterCommand!, final, ct).ConfigureAwait(false);
+                run.AfterOutput = await AfterDelivery.RunAsync(target, run.Destination.AfterCommand!, final, ct).ConfigureAwait(false);
             }
             Step(DeliveryStep.Done, run.AtomicPublish ? "Delivered and verified" : "Delivered (non-atomic publish)");
         }

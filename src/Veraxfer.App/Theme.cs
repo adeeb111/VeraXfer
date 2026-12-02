@@ -113,7 +113,7 @@ internal static class Theme
     private static readonly bool _loaded = LoadBrand();
     public static readonly string IconFamily = Family("Segoe Fluent Icons", "Segoe MDL2 Assets");
     /// <summary>True when Barlow came from the exe (the smoke test reports it).</summary>
-    public static bool BrandFontsLoaded => _loaded && _uiFam.StartsWith("Barlow");
+    public static bool BrandFontsLoaded => _loaded && _uiFam.StartsWith("Barlow", StringComparison.Ordinal);
 
     // Barlow is narrower than Segoe UI, so sizes sit half a point up to keep the same reading size.
     public static readonly Font Body = Ui(_uiFam, 10.25f, _uiFamStyle);
@@ -183,11 +183,12 @@ internal static class Theme
             try
             {
                 var round = 2; /* DWMWCP_ROUND */
-                DwmSetWindowAttribute(form.Handle, 33, ref round, sizeof(int));
+                /* Best effort: older Windows simply ignores these. */
+                _ = DwmSetWindowAttribute(form.Handle, 33, ref round, sizeof(int));
                 var c = caption.R | (caption.G << 8) | (caption.B << 16);
-                DwmSetWindowAttribute(form.Handle, 35, ref c, sizeof(int)); /* DWMWA_CAPTION_COLOR (Windows 11) */
+                _ = DwmSetWindowAttribute(form.Handle, 35, ref c, sizeof(int)); /* DWMWA_CAPTION_COLOR (Windows 11) */
                 var text = Text.R | (Text.G << 8) | (Text.B << 16);
-                DwmSetWindowAttribute(form.Handle, 36, ref text, sizeof(int)); /* DWMWA_TEXT_COLOR */
+                _ = DwmSetWindowAttribute(form.Handle, 36, ref text, sizeof(int)); /* DWMWA_TEXT_COLOR */
             }
             catch (Exception) { /* older Windows: square corners, default caption */ }
         };

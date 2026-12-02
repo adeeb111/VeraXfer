@@ -42,6 +42,12 @@ public sealed class SavedJob
     /// <summary>Name and folder on the server for Explorer uploads ("keep both", a subfolder).</summary>
     public string? RemoteName { get; set; }
     public string? RemoteFolder { get; set; }
+    /// <summary>Servers whose after-delivery command was approved for this job (asked once, kept across a restart).</summary>
+    public List<string>? RunAfter { get; set; }
+    public int MaxAtOnce { get; set; }
+    public int TryFirst { get; set; }
+    public Guid? Batch { get; set; }
+    public string? BatchName { get; set; }
 }
 
 public static class QueueStore

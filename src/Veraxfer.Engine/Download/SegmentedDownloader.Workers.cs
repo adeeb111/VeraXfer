@@ -37,7 +37,7 @@ public sealed partial class SegmentedDownloader
                 var source = SourceFor(key);
                 using var msg = new HttpRequestMessage(HttpMethod.Get, source);
                 msg.Headers.Range = new RangeHeaderValue(seg.Next, seg.End - 1);
-                msg.Headers.IfRange = _probe.IfRange;
+                msg.Headers.IfRange = _probe?.IfRange;
                 RangeProbe.ApplyHeaders(msg, _request, RangeProbe.SameOrigin(_request.Url, source));
 
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);

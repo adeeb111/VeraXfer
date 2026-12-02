@@ -168,7 +168,8 @@ public static class ParallelUploader
             {
                 var w = await target.OpenWriterAsync(stop.Token).ConfigureAwait(false);
                 var id = Interlocked.Increment(ref live.Connections) - 1;
-                lock (gate) workers.Add(Task.Run(() => Worker(w, id)));
+                /* Each worker watches the shared stop token itself. */
+                lock (gate) workers.Add(Task.Run(() => Worker(w, id), CancellationToken.None));
                 return true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
