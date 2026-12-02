@@ -147,10 +147,6 @@ internal sealed partial class ExplorerView
             }
             if (plan.Count >= MaxFiles) _status.Text = $"Only the first {MaxFiles:N0} files are fetched in one go.";
 
-            if (AfterCommands.Ask(this, new[] { p }) is not { } runAfter) return;
-            /* Several files sent in one go show as one grid in the live view. */
-            Guid? batch = plan.Count > 1 ? Guid.NewGuid() : null;
-            var batchName = items.Count == 1 ? items[0].Name : $"{plan.Count} files";
             Conflict? forAll = null;
             var added = 0;
             var skipped = 0;
