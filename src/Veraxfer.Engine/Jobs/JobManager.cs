@@ -354,14 +354,21 @@ public sealed class JobManager : IDisposable
         return true;
     }
 
-    public bool UseNewLink(TransferJob job, Uri url)
+    /// <summary>
+    /// Continues a paused or failed download from a fresh address. Cookies and sign-ins stay only when the site
+    /// is the same; a link to another site gets the fresh link's own cookie (from the browser) or none.
+    /// </summary>
+    public bool UseNewLink(TransferJob job, Uri url, string? cookie = null)
     {
         if (job.Kind != JobKind.Download || job.Request == null) return false;
         if (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps) return false;
         lock (_lock)
         {
             if (job.Active || job.State is not (JobState.Failed or JobState.Paused)) return false;
-            job.Request = job.Request with { Url = url };
+            var sameSite = string.Equals(job.Request.Url.GetLeftPart(UriPartial.Authority), url.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
+            job.Request = sameSite
+                ? job.Request with { Url = url, CookieHeader = cookie ?? job.Request.CookieHeader }
+                : job.Request with { Url = url, CookieHeader = cookie, Authorization = null, SignIn = null };
         }
         Resume(job);
         return true;

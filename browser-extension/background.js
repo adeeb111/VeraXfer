@@ -73,9 +73,13 @@ api.downloads.onCreated.addListener(async item => {
   if (!s.capture) return;
   const url = item.finalUrl || item.url;
   if (!/^https?:/i.test(url)) return;
-  const until = keepInBrowser.get(url);
-  if (until && until > Date.now()) { keepInBrowser.delete(url); return; }
-  if (item.fileSize > 0 && item.fileSize < s.minMb * 1024 * 1024) return;
+  /* "Download with the browser": the link may have been redirected by now, so both addresses count. */
+  for (const key of [item.url, item.finalUrl]) {
+    const until = key && keepInBrowser.get(key);
+    if (until && until > Date.now()) { keepInBrowser.delete(key); return; }
+  }
+  const size = item.fileSize > 0 ? item.fileSize : item.totalBytes;
+  if (size > 0 && size < s.minMb * 1024 * 1024) return;
   if (!typeWanted(fileName(item), s.types)) return;
   if (browserObjects(item)) return;
   /* Pause at once so the browser does not race the app, then look again: a verdict that arrived meanwhile

@@ -22,6 +22,8 @@ internal sealed partial class ExplorerView
     private readonly List<ServerTab> _tabs = new() { new ServerTab() };
     private int _tab;
     private readonly FlowLayoutPanel _tabStrip = new() { Dock = DockStyle.Top, AutoSize = true, WrapContents = false, Padding = new Padding(0, 0, 0, 4) };
+    /* One tooltip for the tab strip, reused: a new one per redraw would pile up. */
+    private readonly ToolTip _tabTips = new();
     private readonly TextBox _localFilter = new() { Width = 130, PlaceholderText = "Filter" };
     private readonly TextBox _remoteFilter = new() { Width = 130, PlaceholderText = "Filter" };
 
@@ -73,7 +75,8 @@ internal sealed partial class ExplorerView
 
     private async Task CloseTabAsync(int index)
     {
-        if (index == _tab) SaveTab();
+        /* Whichever tab closes, the open one's folder and listing are kept first. */
+        SaveTab();
         var t = _tabs[index];
         if (t.Target != null) await t.Target.DisposeAsync();
         _tabs.RemoveAt(index);
@@ -104,17 +107,17 @@ internal sealed partial class ExplorerView
             var tab = Ui.Button(name, primary: i == _tab, width: 90, icon: t.Target != null ? Glyph.Globe : null);
             tab.Click += (_, _) => SwitchTab(index);
             tab.MouseUp += async (_, e) => { if (e.Button == MouseButtons.Middle) await CloseTabAsync(index); };
-            new ToolTip().SetToolTip(tab, t.Target != null ? $"{name} · {t.Folder}\nMiddle-click to close" : "Middle-click to close");
+            _tabTips.SetToolTip(tab, t.Target != null ? $"{name} · {t.Folder}\nMiddle-click to close" : "Middle-click to close");
             _tabStrip.Controls.Add(tab);
         }
         var add = Ui.Button("", width: 36, icon: Glyph.Add);
-        new ToolTip().SetToolTip(add, "Open another server");
+        _tabTips.SetToolTip(add, "Open another server");
         add.Click += (_, _) => NewTab();
         _tabStrip.Controls.Add(add);
         if (_tabs.Count > 1)
         {
             var close = Ui.Button("", width: 36, icon: Glyph.Cancel);
-            new ToolTip().SetToolTip(close, "Close this tab");
+            _tabTips.SetToolTip(close, "Close this tab");
             close.Click += async (_, _) => await CloseTabAsync(_tab);
             _tabStrip.Controls.Add(close);
         }

@@ -42,7 +42,10 @@ public static class RemoteFiles
         {
             ct.ThrowIfCancellationRequested();
             if (RemotePath.Folder(i.FullPath).TrimEnd('/') != folder.TrimEnd('/')) throw new ArgumentException($"{i.Name} isn't in {folder}.");
-            await target.PublishAsync(i.FullPath, RemotePath.Combine(batch, i.Name), ct).ConfigureAwait(false);
+            var aside = RemotePath.Combine(batch, i.Name);
+            /* Two deletes of the same name within one second would share a batch folder: never overwrite the first. */
+            if (await target.ExistsAsync(aside, ct).ConfigureAwait(false)) throw new IOException($"{i.Name} was just moved aside; try again in a second.");
+            await target.PublishAsync(i.FullPath, aside, ct).ConfigureAwait(false);
         }
         return batch;
     }
