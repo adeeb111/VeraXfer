@@ -12,6 +12,8 @@ public sealed class Segment
     public long End { get; internal set; }
     public string? LinkId { get; internal set; }
     public bool Active { get; internal set; }
+    /// <summary>Changes each time the segment is handed out: only the worker holding the current lease can give it back.</summary>
+    public int Lease { get; internal set; }
     public bool Done => Next >= End;
     public long Remaining => Math.Max(0, End - Next);
 }
@@ -58,6 +60,15 @@ public sealed class SegmentPlan
     public Segment? Acquire(string linkId)
     {
         lock (_lock)
+        {
+            var s = AcquireLocked(linkId);
+            if (s != null) s.Lease++;
+            return s;
+        }
+    }
+
+    private Segment? AcquireLocked(string linkId)
+    {
         {
             // 1. An idle unfinished segment (e.g. from resume, or one whose link dropped).
             var idle = _segments.FirstOrDefault(s => !s.Active && !s.Done);
@@ -117,9 +128,13 @@ public sealed class SegmentPlan
         lock (_lock) return s.End - s.Next;
     }
 
-    public void Release(Segment s)
+    /// <summary>
+    /// Gives a segment back, only for the worker that holds this lease. A worker that already gave it back (and whose
+    /// segment another worker has since taken) changes nothing: two workers never end up owning one range.
+    /// </summary>
+    public void Release(Segment s, int lease)
     {
-        lock (_lock) s.Active = false;
+        lock (_lock) if (s.Lease == lease) s.Active = false;
     }
 
     /// <summary>Snapshot for the checkpoint file and the segment map.</summary>

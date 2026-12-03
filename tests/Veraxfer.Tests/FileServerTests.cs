@@ -21,7 +21,7 @@ public sealed class FileServerTests : IDisposable
         _file = SharedFile.From(Path.Combine(_dir, "image.bin"));
     }
 
-    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
 
     private FileServer Start(TimeSpan? duration = null) => FileServer.Start(new[] { _file }, new ServeOptions
     {
@@ -40,6 +40,41 @@ public sealed class FileServerTests : IDisposable
     }
 
     [Fact]
+    public void Ranges_are_read_the_way_people_write_them()
+    {
+        Assert.Equal(IPNetwork.Parse("192.168.50.0/24"), ServeOptions.ParseClients("192.168.50.1/24")[0]);
+        Assert.Equal(IPNetwork.Parse("10.0.0.7/32"), ServeOptions.ParseClients("::ffff:10.0.0.7")[0]);
+        Assert.Equal(IPNetwork.Parse("fe80::1/128"), ServeOptions.ParseClients("fe80::1%5")[0]);
+    }
+
+    [Fact]
+    public void A_file_changed_after_it_was_added_is_not_served()
+    {
+        var path = Path.Combine(_dir, "changing.bin");
+        File.WriteAllBytes(path, new byte[] { 1, 2, 3 });
+        var shared = SharedFile.From(path);
+        File.WriteAllBytes(path, new byte[] { 1, 2, 3, 4 });
+        Assert.Throws<ArgumentException>(() => FileServer.Start(new[] { shared }, new ServeOptions { Address = IPAddress.Loopback, TftpPort = 0, HttpPort = 0 }));
+    }
+
+    [Fact]
+    public async Task Only_allowed_devices_can_fetch()
+    {
+        Assert.Equal(2, ServeOptions.ParseClients("192.168.50.21, 10.0.0.0/8").Count);
+        Assert.Throws<ArgumentException>(() => ServeOptions.ParseClients("10.0.0.300"));
+        await using var server = FileServer.Start(new[] { _file }, new ServeOptions
+        {
+            Address = IPAddress.Loopback, Tftp = false, HttpPort = 0, AllowedClients = ServeOptions.ParseClients("10.9.9.9"),
+        });
+        var log = new List<ServedFetch>();
+        server.Fetched += f => { lock (log) log.Add(f); };
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => http.GetByteArrayAsync($"http://127.0.0.1:{server.HttpPort}/image.bin"));
+        await Until(() => { lock (log) return log.Any(f => f.Problem == "Not on the allowed list"); });
+        lock (log) Assert.Contains(log, f => f.Problem == "Not on the allowed list");
+    }
+
+    [Fact]
     public async Task Http_serves_shared_files_only_and_logs_the_hash()
     {
         await using var server = Start();
@@ -51,13 +86,25 @@ public sealed class FileServerTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync("..%2Fsecret.txt")).StatusCode);
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await http.PostAsync("image.bin", new ByteArrayContent(new byte[] { 1 }))).StatusCode);
         Assert.Contains(_file.Sha256, await http.GetStringAsync(""));
-        await Task.Delay(200);
+        await Until(() => { lock (log) return log.Any(f => f.Complete); });
         lock (log)
         {
             var ok = Assert.Single(log, f => f.Complete);
             Assert.Equal(_data.Length, ok.Bytes);
             Assert.Equal(_file.Sha256, ok.Sha256);
         }
+    }
+
+    [Fact]
+    public async Task Head_gives_the_size_without_the_file()
+    {
+        await using var server = Start();
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.HttpPort}/"), Timeout = TimeSpan.FromSeconds(20) };
+        using var head = await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, "image.bin"));
+        Assert.Equal(HttpStatusCode.OK, head.StatusCode);
+        Assert.Equal(_data.Length, head.Content.Headers.ContentLength);
+        Assert.Empty(await head.Content.ReadAsByteArrayAsync());
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await http.PutAsync("image.bin", new ByteArrayContent(new byte[64 * 1024]))).StatusCode);
     }
 
     [Fact]
@@ -78,23 +125,36 @@ public sealed class FileServerTests : IDisposable
         await udp.SendAsync(Ack(0), peer);
 
         using var got = new MemoryStream();
+        ushort expected = 1;
         while (true)
         {
             var d = await udp.ReceiveAsync(cts.Token);
             Assert.Equal(3, BinaryPrimitives.ReadUInt16BigEndian(d.Buffer));
             var block = BinaryPrimitives.ReadUInt16BigEndian(d.Buffer.AsSpan(2));
+            /* A slow runner can get a block resent (the server waits 2 s for each answer): counted once. */
+            if (block != expected) { await udp.SendAsync(Ack(block), peer); continue; }
+            expected++;
             got.Write(d.Buffer, 4, d.Buffer.Length - 4);
             await udp.SendAsync(Ack(block), peer);
             if (d.Buffer.Length - 4 < 1428) break;
         }
         Assert.Equal(_data, got.ToArray());
 
+        /* The next answers come from the server's own port; a late resend from the transfer's port is not one of them. */
+        async Task<UdpReceiveResult> FromServer()
+        {
+            while (true)
+            {
+                var m = await udp.ReceiveAsync(cts.Token);
+                if (m.RemoteEndPoint.Port == server.TftpPort) return m;
+            }
+        }
         await udp.SendAsync(Request(2, "image.bin"), target);
-        var refused = await udp.ReceiveAsync(cts.Token);
+        var refused = await FromServer();
         Assert.Equal(5, BinaryPrimitives.ReadUInt16BigEndian(refused.Buffer));
 
         await udp.SendAsync(Request(1, "../secret.txt"), target);
-        var missing = await udp.ReceiveAsync(cts.Token);
+        var missing = await FromServer();
         Assert.Equal(5, BinaryPrimitives.ReadUInt16BigEndian(missing.Buffer));
         Assert.Equal(1, BinaryPrimitives.ReadUInt16BigEndian(missing.Buffer.AsSpan(2)));
     }
@@ -103,10 +163,18 @@ public sealed class FileServerTests : IDisposable
     public async Task Stops_by_itself()
     {
         await using var server = Start(TimeSpan.FromSeconds(1));
-        await Task.Delay(1800);
+        /* Polled, not a fixed wait: a slow runner gets up to 15 seconds. */
+        for (var i = 0; i < 150 && server.Running; i++) await Task.Delay(100);
         Assert.False(server.Running);
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-        await Assert.ThrowsAnyAsync<Exception>(() => http.GetAsync($"http://127.0.0.1:{server.HttpPort}/image.bin"));
+        /* Nothing listens any more: the connection is refused, not answered. */
+        await Assert.ThrowsAsync<HttpRequestException>(() => http.GetAsync($"http://127.0.0.1:{server.HttpPort}/image.bin"));
+    }
+
+    /// <summary>Waits for something the server logs from its own thread, up to 10 seconds, instead of a fixed pause.</summary>
+    private static async Task Until(Func<bool> done)
+    {
+        for (var i = 0; i < 100 && !done(); i++) await Task.Delay(100);
     }
 
     private static byte[] Request(ushort op, string name, params (string, string)[] options)

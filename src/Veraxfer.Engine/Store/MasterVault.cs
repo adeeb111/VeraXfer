@@ -25,6 +25,8 @@ public static class MasterVault
         public string Nonce { get; set; } = "";
         public string Tag { get; set; } = "";
         public string Data { get; set; } = "";
+        /// <summary>Which names have a saved secret (names only, never values), so a locked vault isn't opened just to find nothing.</summary>
+        public List<string>? Keys { get; set; }
     }
 
     public static byte[] NewSalt() => RandomNumberGenerator.GetBytes(SaltBytes);
@@ -46,6 +48,7 @@ public static class MasterVault
         CryptographicOperations.ZeroMemory(plain);
         return new Envelope
         {
+            Keys = secrets.Keys.ToList(),
             Salt = Convert.ToBase64String(salt),
             Nonce = Convert.ToBase64String(nonce),
             Tag = Convert.ToBase64String(tag),

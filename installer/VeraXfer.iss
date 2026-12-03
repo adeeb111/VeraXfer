@@ -51,6 +51,8 @@ Name: "{userdesktop}\VeraXfer"; Filename: "{app}\VeraXfer.exe"; Tasks: desktopic
 ; Your settings, history and saved passwords (in %LOCALAPPDATA%\VeraXfer) are left in place.
 Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.veraxfer.host"; Flags: uninsdeletekey dontcreatekey
 Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\com.veraxfer.host"; Flags: uninsdeletekey dontcreatekey
+Root: HKCU; Subkey: "Software\Mozilla\NativeMessagingHosts\com.veraxfer.host"; Flags: uninsdeletekey dontcreatekey
+Root: HKCU; Subkey: "Software\Classes\veraxfer"; Flags: uninsdeletekey dontcreatekey
 
 [Run]
 Filename: "{app}\VeraXfer.exe"; Description: "Start VeraXfer"; Flags: nowait postinstall skipifsilent

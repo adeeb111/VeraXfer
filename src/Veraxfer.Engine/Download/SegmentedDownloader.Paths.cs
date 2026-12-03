@@ -37,10 +37,11 @@ public sealed partial class SegmentedDownloader
         var invalid = new HashSet<char>(Path.GetInvalidFileNameChars()) { '<', '>', ':', '"', '|', '?', '*' };
         name = new string(name.Select(c => c < 32 || c == 127 || invalid.Contains(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format ? '_' : c).ToArray());
         name = name.Trim().TrimEnd('.', ' ');
-        if (name.Length > 200)
+        /* 180, not 255: " (12)", ".part.vxstate" and a temporary suffix still have to fit in Windows' 255-character name. */
+        if (name.Length > 180)
         {
             /* Never cut between the two halves of a surrogate pair (an emoji, say). */
-            var cut = char.IsHighSurrogate(name[159]) ? 159 : 160;
+            var cut = char.IsHighSurrogate(name[139]) ? 139 : 140;
             name = name[..cut] + Path.GetExtension(name)[..Math.Min(40, Path.GetExtension(name).Length)];
         }
         var stem = name.Split('.')[0].TrimEnd(' ');
@@ -68,9 +69,10 @@ public sealed partial class SegmentedDownloader
     /// (even a dangling one) or another running download. A leftover .part of the same name is
     /// not "taken": it is resumed or replaced, never a finished file.
     /// </summary>
-    public static string UniquePath(string path, bool reserve = false)
+    public static string UniquePath(string path, bool reserve = false, string? ownerUrl = null)
     {
-        bool Taken(string p) => File.Exists(p) || Directory.Exists(p) || LocalFiles.IsLink(p) || PathsInUse.Contains(p);
+        bool Taken(string p) => File.Exists(p) || Directory.Exists(p) || LocalFiles.IsLink(p) || PathsInUse.Contains(p)
+                                || PartOfAnother(p, ownerUrl);
         lock (PathsInUse)
         {
             var chosen = path;
@@ -90,7 +92,14 @@ public sealed partial class SegmentedDownloader
         }
     }
 
-    private static void ReleasePath(string? path)
+    /// <summary>
+    /// A paused or stopped download of a different address left its resumable .part at this name:
+    /// that name is taken, so the two never write into (or reset) the same partial file.
+    /// </summary>
+    private static bool PartOfAnother(string finalPath, string? ownerUrl) =>
+        ownerUrl != null && Checkpoint.TryLoad(finalPath + ".part") is { } cp && !string.Equals(cp.Url, ownerUrl, StringComparison.Ordinal);
+
+    internal static void ReleasePath(string? path)
     {
         if (path == null) return;
         lock (PathsInUse) PathsInUse.Remove(path);

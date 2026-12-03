@@ -39,13 +39,32 @@ internal sealed partial class ExplorerView
         RenderTabs();
     }
 
+    /* Connections an operation is using right now (upload, download, listing, compare, sync, edit, folder size):
+       closing a tab or reconnecting waits for them to finish before the connection is closed under them. */
+    private readonly Dictionary<IDeliveryTarget, int> _inUse = new();
+
+    private sealed class Lease(Action done) : IDisposable { public void Dispose() => done(); }
+
+    private IDisposable InUse(IDeliveryTarget t)
+    {
+        _inUse[t] = _inUse.GetValueOrDefault(t) + 1;
+        return new Lease(() => { if (_inUse.TryGetValue(t, out var n)) { if (n <= 1) _inUse.Remove(t); else _inUse[t] = n - 1; } });
+    }
+
+    /// <summary>Closes a connection once nothing uses it any more (10 minutes at most).</summary>
+    private async Task DisposeWhenFreeAsync(IDeliveryTarget t)
+    {
+        for (var i = 0; i < 1200 && _inUse.ContainsKey(t); i++) await Task.Delay(500);
+        await t.DisposeAsync();
+    }
+
     /// <summary>Writes what's on screen into the open tab.</summary>
     private void SaveTab()
     {
         var t = _tabs[_tab];
         t.Target = _target;
         t.Profile = _profile ?? t.Profile;
-        t.Folder = _remotePath.Text;
+        t.Folder = _remoteShown ?? _remotePath.Text;
         t.Items = _remoteItems;
     }
 
@@ -55,6 +74,7 @@ internal sealed partial class ExplorerView
         _target = t.Target;
         _profile = t.Profile;
         _remotePath.Text = t.Folder;
+        _remoteShown = t.Folder;
         _remoteItems = t.Items;
         _remoteName.Text = t.Profile?.Name ?? "Server";
         FillQuickConnect(t.Profile);
@@ -84,10 +104,12 @@ internal sealed partial class ExplorerView
 
     private async Task CloseTabAsync(int index)
     {
+        /* A second click on a cross that is already gone, or a stale index, does nothing. */
+        if (index < 0 || index >= _tabs.Count) return;
         /* Whichever tab closes, the open one's folder and listing are kept first. */
         SaveTab();
         var t = _tabs[index];
-        if (t.Target != null) await t.Target.DisposeAsync();
+        /* Out of the list and off the screen first, then closed: nothing can use it while it closes. */
         _tabs.RemoveAt(index);
         if (_tabs.Count == 0) _tabs.Add(new ServerTab());
         var next = Math.Min(index == _tab ? index : (index < _tab ? _tab - 1 : _tab), _tabs.Count - 1);
@@ -95,6 +117,7 @@ internal sealed partial class ExplorerView
         _tab = next;
         LoadTab(_tabs[next]);
         RenderTabs();
+        if (t.Target != null) await DisposeWhenFreeAsync(t.Target);
     }
 
     /// <summary>Called after connecting or changing folder so the tab's name follows.</summary>
@@ -128,10 +151,11 @@ internal sealed partial class ExplorerView
 
     private async Task RemoteFolderSizeAsync(RemoteEntry d)
     {
-        if (_target == null) return;
+        if (_target is not { } target) return;
+        using var use = InUse(target);
         _status.Text = $"Counting {d.Name}…";
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        try { _status.Text = Describe(d.Name, await FolderSize.RemoteAsync(_target, d.FullPath, cts.Token)); }
+        try { _status.Text = Describe(d.Name, await FolderSize.RemoteAsync(target, d.FullPath, cts.Token)); }
         catch (OperationCanceledException) { _status.Text = $"{d.Name}: still counting after 2 minutes, stopped."; }
         /* Any server error (SSH, FTP, network) is shown, like the folder listing does. */
         catch (Exception ex) { _status.Text = ex.Message; }

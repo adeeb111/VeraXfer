@@ -313,6 +313,20 @@ internal sealed class RoundedInput : Panel
         Click += (_, _) => box.Focus();
     }
 
+    /// <summary>Never shorter than the text box plus its border (a layout that asks for less, at 150%, gets enough).</summary>
+    protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified)
+    {
+        if (Box != null) height = Math.Max(height, Box.PreferredHeight + 8);
+        base.SetBoundsCore(x, y, width, height, specified);
+    }
+
+    /* The text stays centred in whatever height the layout gives, inside the rounded border. */
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (Box != null) Padding = new Padding(14, Math.Max(3, (Height - Box.PreferredHeight) / 2), 14, 0);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;

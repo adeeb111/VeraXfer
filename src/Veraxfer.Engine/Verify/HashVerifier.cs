@@ -117,7 +117,8 @@ public static class HashVerifier
                 {
                     var parts = line.Trim().Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
                     if (parts.Length == 0 || parts[0].Length != 64 || !parts[0].All(Uri.IsHexDigit)) continue;
-                    if (parts.Length == 1) return parts[0]; /* single-hash .sha256 file */
+                    /* A bare hash names no file: it counts only in this file's own .sha256, never in a folder-wide SHA256SUMS. */
+                    if (parts.Length == 1) { if (candidate.AbsolutePath.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase)) return parts[0].ToLowerInvariant(); continue; }
                     /* "hash *name", "hash  name" and "hash  ./name" all name the same file. */
                     var listed = parts[1].TrimStart('*').Trim();
                     if (listed.StartsWith("./", StringComparison.Ordinal)) listed = listed[2..];

@@ -35,6 +35,39 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
 
     private AsyncFtpClient Client => _client ?? throw new InvalidOperationException("Not connected.");
 
+    /* One FTP connection answers one command at a time: Explorer can ask for a listing while a folder size
+       or a refresh is still running, so every operation waits its turn instead of mixing up the replies. */
+    private readonly SemaphoreSlim _one = new(1, 1);
+
+    private async Task<T> One<T>(Func<Task<T>> work, CancellationToken ct)
+    {
+        await _one.WaitAsync(ct).ConfigureAwait(false);
+        try { return await work().ConfigureAwait(false); }
+        finally { _one.Release(); }
+    }
+
+    private async Task One(Func<Task> work, CancellationToken ct)
+    {
+        await _one.WaitAsync(ct).ConfigureAwait(false);
+        try { await work().ConfigureAwait(false); }
+        finally { _one.Release(); }
+    }
+
+    public Task<bool> ExistsAsync(string remotePath, CancellationToken ct) => One(() => ExistsCore(remotePath, ct), ct);
+    public Task<long?> RemoteSizeAsync(string remotePath, CancellationToken ct) => One(() => RemoteSizeCore(remotePath, ct), ct);
+    public Task<string?> RemoteSha256Async(string remotePath, CancellationToken ct) => One(() => RemoteSha256Core(remotePath, ct), ct);
+    public Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct) => One(() => UploadCore(localPath, remotePath, progress, ct), ct);
+    public Task CopyAsync(string from, string to, CancellationToken ct) => One(() => CopyCore(from, to, ct), ct);
+    public Task<bool> PublishAsync(string stagedPath, string finalPath, CancellationToken ct) => One(() => PublishCore(stagedPath, finalPath, ct), ct);
+    public Task DeleteAsync(string remotePath, CancellationToken ct) => One(() => DeleteCore(remotePath, ct), ct);
+    public Task CreateFolderAsync(string remotePath, CancellationToken ct) => One(() => CreateFolderCore(remotePath, ct), ct);
+    public Task DeleteEmptyFolderAsync(string remotePath, CancellationToken ct) => One(() => DeleteEmptyFolderCore(remotePath, ct), ct);
+    public Task SetModeAsync(string remotePath, int mode, CancellationToken ct) => One(() => SetModeCore(remotePath, mode, ct), ct);
+    public Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct) => One(() => ListCore(folder, ct), ct);
+    public Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct, long resumeFrom = 0) => One(() => DownloadCore(remotePath, localPath, progress, ct, resumeFrom), ct);
+    public Task<DateTime?> RemoteModifiedAsync(string remotePath, CancellationToken ct) => One(() => RemoteModifiedCore(remotePath, ct), ct);
+
+
     private string _certFingerprint = "";
 
     private AsyncFtpClient NewClient(string password)
@@ -153,15 +186,15 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
             Security: Encrypted ? "TLS 1.2 or 1.3 (older versions refused)" : "none: plain FTP sends the password and the file readable");
     }
 
-    public Task<bool> ExistsAsync(string remotePath, CancellationToken ct) => Client.FileExists(remotePath, ct);
+    private Task<bool> ExistsCore(string remotePath, CancellationToken ct) => Client.FileExists(remotePath, ct);
 
-    public async Task<long?> RemoteSizeAsync(string remotePath, CancellationToken ct)
+    private async Task<long?> RemoteSizeCore(string remotePath, CancellationToken ct)
     {
         var size = await Client.GetFileSize(remotePath, -1, ct).ConfigureAwait(false);
         return size < 0 ? null : size;
     }
 
-    public async Task<string?> RemoteSha256Async(string remotePath, CancellationToken ct)
+    private async Task<string?> RemoteSha256Core(string remotePath, CancellationToken ct)
     {
         if (_serverHash)
         {
@@ -181,7 +214,7 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
         return Convert.ToHexString(sha.Hash!).ToLowerInvariant();
     }
 
-    public async Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct)
+    private async Task UploadCore(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct)
     {
         var p = progress == null ? null : new Progress<FtpProgress>(x => progress.Report(x.TransferredBytes));
         await using var source = ThrottledStream.Wrap(File.OpenRead(localPath), UploadLimiter, ct);
@@ -189,7 +222,7 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
         if (status == FtpStatus.Failed) throw new IOException($"Upload to {Profile.Name} failed.");
     }
 
-    public async Task CopyAsync(string from, string to, CancellationToken ct)
+    private async Task CopyCore(string from, string to, CancellationToken ct)
     {
         // FTP has no server-side copy: copy through this PC.
         var tmp = Path.GetTempFileName();
@@ -208,25 +241,65 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
         }
     }
 
-    public async Task<bool> PublishAsync(string stagedPath, string finalPath, CancellationToken ct)
+    /// <summary>
+    /// FTP has no atomic replace. The current file is renamed aside first and put back if the new one can't take its
+    /// name, so the destination is never left with no file (an overwrite-move deletes first, then renames).
+    /// </summary>
+    private async Task<bool> PublishCore(string stagedPath, string finalPath, CancellationToken ct)
     {
-        await Client.MoveFile(stagedPath, finalPath, FtpRemoteExists.Overwrite, ct).ConfigureAwait(false);
+        string? aside = null;
+        if (await Client.FileExists(finalPath, ct).ConfigureAwait(false))
+        {
+            aside = finalPath + ".vx-old-" + Guid.NewGuid().ToString("N")[..8];
+            if (!await Client.MoveFile(finalPath, aside, FtpRemoteExists.NoCheck, ct).ConfigureAwait(false))
+                throw new IOException($"Could not move the current {finalPath} aside on {Profile.Name}; nothing was replaced.");
+        }
+        try
+        {
+            /* Not cut off by a pause: a rename stopped half-way leaves the connection out of step with the server. */
+            if (!await Client.MoveFile(stagedPath, finalPath, FtpRemoteExists.NoCheck, CancellationToken.None).ConfigureAwait(false))
+                throw new IOException($"Could not put the new file in place on {Profile.Name}.");
+        }
+        catch
+        {
+            if (aside != null)
+            {
+                /* The rename may have worked even though its answer was lost: then the new file is in place, and the
+                   old one is not put back over it. Otherwise the original goes back under its name. */
+                var landed = false;
+                try { landed = !await Client.FileExists(stagedPath, CancellationToken.None).ConfigureAwait(false) && await Client.FileExists(finalPath, CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception) { }
+                if (landed)
+                {
+                    try { await Client.DeleteFile(aside, CancellationToken.None).ConfigureAwait(false); } catch (Exception) { }
+                    return false;
+                }
+                try { await Client.MoveFile(aside, finalPath, FtpRemoteExists.NoCheck, CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception restore) { throw new IOException($"The new file couldn't take its place and the old one couldn't be put back: it is at {aside} on {Profile.Name}. ({restore.Message})"); }
+            }
+            throw;
+        }
+        if (aside != null)
+        {
+            try { await Client.DeleteFile(aside, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception) { }
+        }
         return false;
     }
 
-    public async Task DeleteAsync(string remotePath, CancellationToken ct)
+    private async Task DeleteCore(string remotePath, CancellationToken ct)
     {
         if (await Client.FileExists(remotePath, ct).ConfigureAwait(false)) await Client.DeleteFile(remotePath, ct).ConfigureAwait(false);
     }
 
-    public async Task CreateFolderAsync(string remotePath, CancellationToken ct)
+    private async Task CreateFolderCore(string remotePath, CancellationToken ct)
     {
         if (!await Client.DirectoryExists(remotePath, ct).ConfigureAwait(false))
             await Client.CreateDirectory(remotePath, false, ct).ConfigureAwait(false);
     }
 
     /// <summary>RMD, which servers refuse for a folder that is not empty (FluentFTP's own delete is recursive, so it is not used).</summary>
-    public async Task DeleteEmptyFolderAsync(string remotePath, CancellationToken ct)
+    private async Task DeleteEmptyFolderCore(string remotePath, CancellationToken ct)
     {
         if (remotePath.Any(char.IsControl)) throw new ArgumentException("That folder name can't be used.");
         var reply = await Client.Execute("RMD " + remotePath, ct).ConfigureAwait(false);
@@ -234,7 +307,7 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
     }
 
     /// <summary>SITE CHMOD; servers without it (most Windows FTP servers) answer with an error that is shown as it is.</summary>
-    public async Task SetModeAsync(string remotePath, int mode, CancellationToken ct)
+    private async Task SetModeCore(string remotePath, int mode, CancellationToken ct)
     {
         var digits = int.Parse(Convert.ToString(mode & 0x1FF, 8), System.Globalization.CultureInfo.InvariantCulture);
         await Client.Chmod(remotePath, digits, ct).ConfigureAwait(false);
@@ -243,7 +316,7 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
     private static int? ModeOf(FtpListItem i) =>
         i.Chmod > 0 ? Convert.ToInt32(i.Chmod.ToString(System.Globalization.CultureInfo.InvariantCulture), 8) : null;
 
-    public async Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct)
+    private async Task<IReadOnlyList<RemoteEntry>> ListCore(string folder, CancellationToken ct)
     {
         var items = await Client.GetListing(folder, ct).ConfigureAwait(false);
         return items.Select(i => new RemoteEntry(i.Name, i.FullName, i.Type == FtpObjectType.Directory, i.Size, i.Modified, ModeOf(i), i.Type == FtpObjectType.Link))
@@ -251,7 +324,7 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
             .Take(RemoteLimits.MaxListing).ToList();
     }
 
-    public async Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct, long resumeFrom = 0)
+    private async Task DownloadCore(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct, long resumeFrom = 0)
     {
         var p = progress == null ? null : new Progress<FtpProgress>(x => progress.Report(resumeFrom + x.TransferredBytes));
         var file = new FileStream(localPath, resumeFrom > 0 ? FileMode.Open : FileMode.Create, FileAccess.Write);
@@ -265,7 +338,7 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
         }
     }
 
-    public async Task<DateTime?> RemoteModifiedAsync(string remotePath, CancellationToken ct)
+    private async Task<DateTime?> RemoteModifiedCore(string remotePath, CancellationToken ct)
     {
         try
         {
@@ -276,6 +349,17 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
     }
 
     public async ValueTask DisposeAsync()
+    {
+        if (_client != null)
+        {
+            /* Lets an operation still running finish its reply first (a few seconds at most). */
+            var mine = await _one.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            try { await Goodbye().ConfigureAwait(false); }
+            finally { if (mine) _one.Release(); }
+        }
+    }
+
+    private async Task Goodbye()
     {
         if (_client != null)
         {

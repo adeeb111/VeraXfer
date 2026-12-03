@@ -170,10 +170,16 @@ public class OnlineCheckTests
     }
 }
 
+/* In the shared-data collection: it uses the queue's static settings and the data folder, which other tests set too. */
+[Collection(AppDataCollection.Name)]
 public class QueueRestoreTests : IDisposable
 {
     private readonly string _data = Directory.CreateTempSubdirectory("vxqueue").FullName;
-    public QueueRestoreTests() => Veraxfer.Engine.Store.QueueStore.PathOverride = Path.Combine(_data, "queue.json");
+    public QueueRestoreTests()
+    {
+        Environment.SetEnvironmentVariable("VERAXFER_DATA", Path.Combine(_data, "data"));
+        Veraxfer.Engine.Store.QueueStore.PathOverride = Path.Combine(_data, "queue.json");
+    }
     public void Dispose()
     {
         Veraxfer.Engine.Store.QueueStore.PathOverride = null;

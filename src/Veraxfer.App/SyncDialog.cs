@@ -14,7 +14,8 @@ internal sealed class SyncDialog : Form
     private readonly ListView _list = Ui.List(("File", 360), ("Action", 150), ("Size", 100));
     private readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Top, Height = 26, ForeColor = Theme.Muted, BackColor = Theme.Surface, AutoEllipsis = true };
     private readonly CheckBox _remove = new() { Text = "Also remove server files that aren't on this PC (moved to a backup folder, never deleted)", AutoSize = true, ForeColor = Theme.Text };
-    private readonly CheckBox _contents = new() { Text = "Compare same-size files by SHA-256 (slower)", AutoSize = true, ForeColor = Theme.Text };
+    /* On by default: a same-size edit (1.2.3 to 1.2.4) is a different file, and size alone would leave the old one on the server. */
+    private readonly CheckBox _contents = new() { Text = "Compare same-size files by SHA-256 (slower)", AutoSize = true, ForeColor = Theme.Text, Checked = true };
     private readonly CheckBox _showSame = new() { Text = "Show unchanged", AutoSize = true, ForeColor = Theme.Muted };
     private readonly Button _preview = Ui.Button("Preview", primary: true, width: 110, icon: Glyph.Eye);
     private readonly Button _run = Ui.Button("Run", width: 110, icon: Glyph.Sync);
@@ -36,6 +37,8 @@ internal sealed class SyncDialog : Form
 
         /* Any option change makes the preview stale: Run waits for a new one. */
         void Stale(object? s, EventArgs e) { _plan = null; _run.Enabled = false; _status.Text = "Click Preview to see what will happen."; }
+        /* Closing stops a preview or run that is still going, so nothing keeps using the server's connection. */
+        FormClosing += (_, _) => _busy?.Cancel();
         _remove.CheckedChanged += Stale;
         _contents.CheckedChanged += Stale;
         _showSame.CheckedChanged += (_, _) => { if (_plan != null) Show(_plan); };
@@ -94,7 +97,7 @@ internal sealed class SyncDialog : Form
         options.Controls.AddRange(new Control[] { _remove, _contents, _showSame });
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 10, 0, 0), BackColor = Theme.Surface };
         var cleanup = Ui.Button("Clean up backups…", width: 160, icon: Glyph.Delete);
-        new ToolTip().SetToolTip(cleanup, "Delete old backup folders that sync left in .veraxfer-removed on the server.");
+        Ui.Tip(cleanup, "Delete old backup folders that sync left in .veraxfer-removed on the server.");
         cleanup.Click += (_, _) => { using var dlg = new CleanupDialog(target, remoteFolder); dlg.ShowDialog(this); };
         bottom.Controls.AddRange(new Control[] { _run, _preview, cleanup });
         Controls.Add(Ui.Card(_list));

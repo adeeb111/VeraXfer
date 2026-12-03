@@ -84,6 +84,6 @@ public class NewLinkTests
             Assert.Null(job.Request!.CookieHeader);
             m.Pause(job);
         }
-        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+        finally { try { Directory.Delete(dir, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
     }
 }

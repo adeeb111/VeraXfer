@@ -28,13 +28,21 @@ internal sealed partial class MainForm
             try
             {
                 var watch = wf;
-                _folderWatches.Add(new FolderWatch(wf.Folder, path => BeginInvoke(new Action(() => Deliver(watch, path)))));
+                _folderWatches.Add(new FolderWatch(wf.Folder, path => PostToWindow(() => Deliver(watch, path))));
             }
             catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException) { problems.Add($"{wf.Folder}: {ex.Message}"); }
         }
         if (problems.Count > 0)
             BeginInvoke(new Action(() => MessageBox.Show(this, "Some watch folders aren't running:\n\n" + string.Join("\n", problems), "VeraXfer",
                 MessageBoxButtons.OK, MessageBoxIcon.Information)));
+    }
+
+    /// <summary>Runs on the window's thread; dropped quietly once the window is closing (a timer may still fire).</summary>
+    private void PostToWindow(Action action)
+    {
+        if (IsDisposed || Disposing || !IsHandleCreated) return;
+        try { BeginInvoke(action); }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { }
     }
 
     private void Deliver(WatchFolder wf, string path)
@@ -87,6 +95,7 @@ internal sealed partial class MainForm
             _manager.SaveSettings();
             if (news.Count == 0 || IsDisposed) return;
             var icon = new NotifyIcon { Icon = Icon ?? SystemIcons.Information, Visible = true, Text = "VeraXfer" };
+            _balloons.Add(icon);
             icon.BalloonTipClicked += (_, _) => { ShowSection("History"); Activate(); };
             icon.BalloonTipClosed += (_, _) => icon.Dispose();
             icon.ShowBalloonTip(10_000, news.Count == 1 ? "A newer version is out" : $"{news.Count} newer versions are out",

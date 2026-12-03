@@ -23,10 +23,14 @@ public sealed class FolderTarget : IDeliveryTarget
     public static string Normal(string path) => path.Replace('\\', '/');
     private static string Os(string path) => path.Replace('/', Path.DirectorySeparatorChar);
 
-    private static void NotALink(string path)
+    /// <summary>Neither the file nor any folder between it and the destination folder is a link or junction.</summary>
+    private void NotALink(string path)
     {
         if (LocalFiles.IsLink(Os(path))) throw new UnauthorizedAccessException($"{path} is a link; VeraXfer never writes through one.");
+        LocalFiles.EnsureNotLink(Os(path), Os(Profile.RemoteFolder));
     }
+
+    private static bool IsLinked(FileSystemInfo i) => i.LinkTarget != null || i.Attributes.HasFlag(FileAttributes.ReparsePoint);
 
     public Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct) => Task.Run(() =>
     {
@@ -62,8 +66,13 @@ public sealed class FolderTarget : IDeliveryTarget
     {
         NotALink(remotePath);
         await using var source = ThrottledStream.Wrap(File.OpenRead(localPath), UploadLimiter, ct);
-        await using var target = new FileStream(Os(remotePath), FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 20, true);
+        /* Write-through: on a share, each write is on the server before it counts, so the read-back check that
+           follows is not just answered from this PC's cache of what was sent. */
+        await using var target = new FileStream(Os(remotePath), FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 20,
+            FileOptions.Asynchronous | FileOptions.WriteThrough);
         await Copy(source, target, progress, 0, ct).ConfigureAwait(false);
+        /* On the disk before the rename that publishes it: after a power cut the name never points at missing data. */
+        target.Flush(flushToDisk: true);
     }
 
     public Task CopyAsync(string from, string to, CancellationToken ct) => Task.Run(() =>
@@ -82,14 +91,18 @@ public sealed class FolderTarget : IDeliveryTarget
 
     public Task DeleteAsync(string remotePath, CancellationToken ct) => Task.Run(() =>
     {
-        if (File.Exists(Os(remotePath)) && !LocalFiles.IsLink(Os(remotePath))) File.Delete(Os(remotePath));
+        if (!File.Exists(Os(remotePath)) || LocalFiles.IsLink(Os(remotePath))) return;
+        /* Never through a linked folder: that would delete a file somewhere else. */
+        LocalFiles.EnsureNotLink(Os(remotePath), Os(Profile.RemoteFolder));
+        File.Delete(Os(remotePath));
     }, ct);
 
     /// <summary>Not recursive: Windows refuses a folder that still has anything in it. Links are never followed or removed.</summary>
     public Task DeleteEmptyFolderAsync(string remotePath, CancellationToken ct) => Task.Run(() =>
     {
         var dir = new DirectoryInfo(Os(remotePath));
-        if (!dir.Exists || dir.LinkTarget != null || dir.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
+        if (!dir.Exists || IsLinked(dir)) return;
+        LocalFiles.EnsureNotLink(Os(remotePath), Os(Profile.RemoteFolder));
         dir.Delete();
     }, ct);
 
@@ -97,7 +110,8 @@ public sealed class FolderTarget : IDeliveryTarget
     {
         var dir = new DirectoryInfo(Os(folder));
         return dir.EnumerateFileSystemInfos().Take(RemoteLimits.MaxListing)
-            .Select(i => new RemoteEntry(i.Name, Normal(i.FullName), i is DirectoryInfo, i is FileInfo f ? f.Length : 0, i.LastWriteTime))
+            /* Links and junctions are marked, so folder walks (sync, clean-up) never go through them. */
+            .Select(i => new RemoteEntry(i.Name, Normal(i.FullName), i is DirectoryInfo, i is FileInfo f ? f.Length : 0, i.LastWriteTime, IsLink: IsLinked(i)))
             .ToList();
     }, ct);
 

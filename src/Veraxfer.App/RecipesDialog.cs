@@ -43,7 +43,7 @@ internal sealed class RecipesDialog : Form
         };
         var export = Ui.Button("Export…", width: 90, icon: Glyph.Upload);
         var import = Ui.Button("Import…", width: 90, icon: Glyph.Import);
-        new ToolTip().SetToolTip(export, "Save the selected recipe (or all) with the servers they use. No passwords or keys are included.");
+        Ui.Tip(export, "Save the selected recipe (or all) with the servers they use. No passwords or keys are included.");
         export.Click += (_, _) => Export();
         import.Click += (_, _) => Import();
         var buttons = Ui.Row();
@@ -141,7 +141,7 @@ internal sealed class RecipeDialog : FormDialog
         _folder = FolderField("Save to", existing?.Folder ?? "");
         _folder.PlaceholderText = "Empty: the folder chosen when adding";
         _requireHash = Field("", new CheckBox { Text = "Deliver only if it matches a SHA-256", Checked = existing?.RequireSha256 ?? false, AutoSize = true });
-        new ToolTip().SetToolTip(_requireHash, "The SHA-256 can come from the publisher's .sha256 file, an imported list, or one you paste.");
+        Ui.Tip(_requireHash, "The SHA-256 can come from the publisher's .sha256 file, an imported list, or one you paste.");
         _deliver = Field("Deliver to", new CheckedListBox { Height = 110, CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle });
         foreach (var d in manager.Settings.Destinations)
             _deliver.Items.Add(d.Name, existing?.Destinations.Contains(d.Name, StringComparer.OrdinalIgnoreCase) == true);
@@ -151,7 +151,7 @@ internal sealed class RecipeDialog : FormDialog
         _defaultFor = Field("Use by default for", new CheckedListBox { Height = 96, CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle });
         foreach (var c in Enum.GetNames<Veraxfer.Engine.Download.FileCategory>())
             _defaultFor.Items.Add(c, existing != null && manager.Settings.CategoryRecipes.TryGetValue(c, out var n) && string.Equals(n, existing.Name, StringComparison.OrdinalIgnoreCase));
-        new ToolTip().SetToolTip(_defaultFor, "New downloads of these kinds use this recipe when none is picked.");
+        Ui.Tip(_defaultFor, "New downloads of these kinds use this recipe when none is picked.");
     }
 
     protected override bool Validate(out string message)

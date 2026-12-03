@@ -9,7 +9,7 @@ public class ChangedBlocksTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("vxblocks").FullName;
     public ChangedBlocksTests() => Environment.SetEnvironmentVariable("VERAXFER_DATA", Path.Combine(_dir, "data"));
-    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
 
     private static string Hex(ReadOnlySpan<byte> b) => Convert.ToHexString(SHA256.HashData(b)).ToLowerInvariant();
 

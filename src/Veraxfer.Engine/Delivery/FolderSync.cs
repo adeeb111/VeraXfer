@@ -95,6 +95,8 @@ public static class FolderSync
                 /* Half-finished uploads of ours are not files of the user's. */
                 if (e.Name.StartsWith(".vx-", StringComparison.Ordinal) && e.Name.EndsWith(".part", StringComparison.Ordinal)) continue;
                 if (!IsPlainName(e.Name)) { skipped++; continue; }
+                /* A link or junction is never walked into: what is behind it is not in this folder, so it is never moved or removed. */
+                if (e.IsLink) { skipped++; continue; }
                 var child = Join(rel, e.Name);
                 if (e.IsDirectory)
                 {

@@ -30,17 +30,20 @@ internal sealed partial class ExplorerView
         _remote.AllowDrop = true;
         _remote.DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(LocalFormat) == true || e.Data?.GetDataPresent(DataFormats.FileDrop) == true
             ? DragDropEffects.Copy : DragDropEffects.None;
-        _remote.DragDrop += async (_, e) =>
+        /* The drop only copies the list out; the work (and any question it asks) starts after the drop has returned,
+           so Windows Explorer, which waits for the drop, is never frozen behind a message box. */
+        _remote.DragDrop += (_, e) =>
         {
-            var paths = e.Data?.GetData(LocalFormat) as string[] ?? e.Data?.GetData(DataFormats.FileDrop) as string[] ?? Array.Empty<string>();
-            await UploadAsync(paths.Select(p => Directory.Exists(p) ? (FileSystemInfo)new DirectoryInfo(p) : new FileInfo(p)).Where(f => f.Exists).ToList());
+            var paths = (e.Data?.GetData(LocalFormat) as string[] ?? e.Data?.GetData(DataFormats.FileDrop) as string[] ?? Array.Empty<string>()).ToArray();
+            BeginInvoke(new Action(async () =>
+                await UploadAsync(paths.Select(p => Directory.Exists(p) ? (FileSystemInfo)new DirectoryInfo(p) : new FileInfo(p)).Where(f => f.Exists).ToList())));
         };
         /* Onto this PC: from the right pane. */
         _local.AllowDrop = true;
         _local.DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(RemoteFormat) == true ? DragDropEffects.Copy : DragDropEffects.None;
-        _local.DragDrop += async (_, e) =>
+        _local.DragDrop += (_, e) =>
         {
-            if (e.Data?.GetData(RemoteFormat) is RemoteEntry[] entries) await DownloadAsync(entries);
+            if (e.Data?.GetData(RemoteFormat) is RemoteEntry[] entries) BeginInvoke(new Action(async () => await DownloadAsync(entries.ToArray())));
         };
     }
 
@@ -51,7 +54,9 @@ internal sealed partial class ExplorerView
     private async Task UploadAsync(IReadOnlyList<FileSystemInfo> items)
     {
         if (_profile is not { } p) { _status.Text = "Open a server first: type it above and press Enter."; return; }
-        if (_target == null) { _status.Text = "Connect to the server first (Enter in quick connect)."; return; }
+        /* This server, for the whole operation: switching tabs part-way never sends anything to another server. */
+        if (_target is not { } target) { _status.Text = "Connect to the server first (Enter in quick connect)."; return; }
+        using var use = InUse(target);
         if (items.Count == 0) { _status.Text = "Select files or folders on the left, or drag them onto the server."; return; }
         var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
         try
@@ -75,14 +80,14 @@ internal sealed partial class ExplorerView
             /* Folders first, parents before children; each name is a single checked segment. */
             _status.Text = "Preparing folders on the server…";
             foreach (var dir in plan.Select(x => x.RemoteDir).Where(d => d != folder).Distinct().OrderBy(d => d.Count(c => c == '/')))
-                await _target.CreateFolderAsync(dir, CancellationToken.None);
+                await target.CreateFolderAsync(dir, CancellationToken.None);
 
             /* Names already on the server, per folder, for the conflict question. */
             var existing = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             async Task<HashSet<string>> Names(string dir)
             {
                 if (existing.TryGetValue(dir, out var known)) return known;
-                var list = await _target.ListAsync(dir, CancellationToken.None);
+                var list = await target.ListAsync(dir, CancellationToken.None);
                 return existing[dir] = list.Where(e => !e.IsDirectory).Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
             }
 
@@ -109,7 +114,7 @@ internal sealed partial class ExplorerView
                 added++;
             }
             _status.Text = $"{added} upload{(added == 1 ? "" : "s")} added to Transfers{(skipped > 0 ? $", {skipped} skipped" : "")}.";
-            RefreshWhenDone(folder);
+            RefreshWhenDone(folder, target);
         }
         /* Any server error (SSH, FTP, network) or a refused name is shown, like the folder listing does. */
         catch (Exception ex) { _status.Text = ex.Message; }
@@ -120,7 +125,9 @@ internal sealed partial class ExplorerView
     private async Task DownloadAsync(IReadOnlyList<RemoteEntry> entries)
     {
         if (_profile is not { } p) { _status.Text = "Open a server first: type it above and press Enter."; return; }
-        if (_target == null) { _status.Text = "Connect to the server first (Enter in quick connect)."; return; }
+        /* This server, for the whole operation: switching tabs part-way never sends anything to another server. */
+        if (_target is not { } target) { _status.Text = "Connect to the server first (Enter in quick connect)."; return; }
+        using var use2 = InUse(target);
         if (entries.Count == 0) { _status.Text = "Select files or folders on the right, or drag them here."; return; }
         var root = _localPath.Text;
         try
@@ -132,7 +139,7 @@ internal sealed partial class ExplorerView
                 if (depth > MaxDepth || plan.Count >= MaxFiles) return;
                 var here = SegmentedDownloader.PathInside(localDir, dir.Name);
                 Directory.CreateDirectory(here);
-                foreach (var e in await _target.ListAsync(dir.FullPath, CancellationToken.None))
+                foreach (var e in await target.ListAsync(dir.FullPath, CancellationToken.None))
                 {
                     if (plan.Count >= MaxFiles) return;
                     if (e.IsDirectory) await Walk(e, here, depth + 1);
@@ -180,14 +187,18 @@ internal sealed partial class ExplorerView
         }
     }
 
-    private void RefreshWhenDone(string folder)
+    /// <summary>Lists the folder again once these uploads finish, only if the same server is still the open tab.</summary>
+    private void RefreshWhenDone(string folder, IDeliveryTarget target, IReadOnlyCollection<TransferJob>? only = null)
     {
-        var jobs = _manager.Jobs.Where(j => j.Kind == JobKind.Upload && j.State is JobState.Queued or JobState.Running or JobState.Delivering).ToList();
+        var jobs = (only ?? _manager.Jobs.Where(j => j.Kind == JobKind.Upload && j.State is JobState.Queued or JobState.Running or JobState.Delivering).ToList()).ToList();
         _ = Task.Run(async () =>
         {
             var deadline = DateTime.UtcNow.AddHours(6);
             while (jobs.Any(j => j.State is JobState.Queued or JobState.Running or JobState.Delivering) && DateTime.UtcNow < deadline) await Task.Delay(1000);
-            if (IsHandleCreated) BeginInvoke(new Action(async () => await LoadRemoteAsync(folder)));
+            if (IsHandleCreated) BeginInvoke(new Action(async () =>
+            {
+                if (_target == target && _remotePath.Text == folder) await LoadRemoteAsync(folder);
+            }));
         });
     }
 

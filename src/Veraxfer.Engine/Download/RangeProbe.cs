@@ -55,17 +55,25 @@ public static class RangeProbe
 
             if (IsRedirect(resp.StatusCode) && resp.Headers.Location is { } loc)
             {
-                current = loc.IsAbsoluteUri ? loc : new Uri(current, loc);
+                var next = loc.IsAbsoluteUri ? loc : new Uri(current, loc);
+                /* A secure link is never quietly turned into an unencrypted one, where the file could be swapped on the way. */
+                if (current.Scheme == Uri.UriSchemeHttps && next.Scheme == Uri.UriSchemeHttp)
+                    throw new InvalidOperationException($"The site moved this download from a secure (https) address to an unencrypted one ({next.Host}). It wasn't followed; paste the http address yourself if you trust it.");
+                current = next;
                 continue;
             }
             /* A sign-in request is answered by the person, not retried: say what the site accepts. */
             if (resp.StatusCode == HttpStatusCode.Unauthorized && resp.Headers.WwwAuthenticate.Count > 0)
                 throw WebSignIn.FromResponse(resp, current, hadCredentials: request.SignIn != null && SameOrigin(uri, current));
-            resp.EnsureSuccessStatusCode();
+            /* An empty file has no byte 0 to send: servers that follow the standard answer 416 with a total of 0.
+               That is a file of nothing, not an error; it is fetched with a plain request. */
+            var empty = resp.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && resp.Content.Headers.ContentRange is { Length: 0 };
+            if (!empty) resp.EnsureSuccessStatusCode();
 
             long? length = null;
             var accepts = false;
-            if (resp.StatusCode == HttpStatusCode.PartialContent && resp.Content.Headers.ContentRange is { Length: { } total })
+            if (empty) { }
+            else if (resp.StatusCode == HttpStatusCode.PartialContent && resp.Content.Headers.ContentRange is { Length: { } total })
             {
                 length = total;
                 accepts = true;

@@ -26,18 +26,55 @@ internal sealed class DpapiSecretStore : ISecretStore
 
     public static readonly TimeSpan IdleLock = TimeSpan.FromMinutes(15);
 
+    /// <summary>
+    /// True when secrets.bin exists but could not be opened (locked by another program). Nothing is
+    /// written over it this run: passwords saved now are kept in memory until VeraXfer closes.
+    /// </summary>
+    private bool _heldBack;
+
+    /// <summary>When set, says whether the caller is the window's thread, which must never wait on another prompt.</summary>
+    public Func<bool>? OnWindowThread { get; set; }
+
     public DpapiSecretStore()
     {
+        if (!File.Exists(AppPaths.Secrets)) return;
+        byte[] raw;
+        try { raw = ReadWithRetry(AppPaths.Secrets); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _heldBack = true;
+            StoreNotices.Add($"Saved passwords could not be read ({ex.Message}). The file is left as it is; passwords you save now last until VeraXfer closes.");
+            return;
+        }
         try
         {
-            if (!File.Exists(AppPaths.Secrets)) return;
-            var plain = ProtectedData.Unprotect(File.ReadAllBytes(AppPaths.Secrets), Entropy, DataProtectionScope.CurrentUser);
+            var plain = ProtectedData.Unprotect(raw, Entropy, DataProtectionScope.CurrentUser);
             if (MasterVault.TryRead(plain, out var envelope)) _envelope = envelope;
             else _values = JsonSerializer.Deserialize<Dictionary<string, string>>(plain) ?? new();
         }
-        catch (Exception ex) when (ex is CryptographicException or JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is CryptographicException or JsonException)
         {
-            StoreNotices.Add("Saved passwords could not be read, so you will be asked for them again. The previous file is kept as secrets.bin.bak.");
+            /* Damaged or from another Windows account: kept aside under its own name before anything new is saved. */
+            var kept = AppPaths.Secrets + ".broken-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+            try
+            {
+                File.Copy(AppPaths.Secrets, kept, overwrite: false);
+                StoreNotices.Add($"Saved passwords could not be opened, so you will be asked for them again. The old file is kept as {Path.GetFileName(kept)}.");
+            }
+            catch (Exception copy) when (copy is IOException or UnauthorizedAccessException)
+            {
+                _heldBack = true;
+                StoreNotices.Add("Saved passwords could not be opened or copied aside. The file is left as it is; passwords you save now last until VeraXfer closes.");
+            }
+        }
+    }
+
+    private static byte[] ReadWithRetry(string path)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try { return File.ReadAllBytes(path); }
+            catch (IOException) when (attempt < 5) { Thread.Sleep(200); }
         }
     }
 
@@ -46,8 +83,18 @@ internal sealed class DpapiSecretStore : ISecretStore
     public bool HasMasterPassword { get { lock (_lock) return _envelope != null; } }
     public bool IsLocked { get { lock (_lock) return _envelope != null && _key == null; } }
 
+    /// <summary>True when a locked vault is known not to hold this name: nothing to unlock for.</summary>
+    private bool KnownAbsent(string key)
+    {
+        lock (_lock) return _envelope?.Keys is { } keys && _key == null && !keys.Contains(key);
+    }
+
+    /* Removals asked for while the vault was locked and the person didn't unlock: done at the next unlock. */
+    private readonly HashSet<string> _removeLater = new();
+
     public string? Get(string key)
     {
+        if (KnownAbsent(key)) return null;
         if (IsLocked && !TryUnlockByAsking()) return null;
         lock (_lock)
         {
@@ -58,8 +105,14 @@ internal sealed class DpapiSecretStore : ISecretStore
 
     public void Set(string key, string? value)
     {
-        /* Saving needs the vault open; if it stays locked the password is simply not saved. */
-        if (IsLocked && !TryUnlockByAsking()) return;
+        /* Removing a name the vault doesn't have needs no master password. */
+        if (string.IsNullOrEmpty(value) && KnownAbsent(key)) return;
+        /* Saving needs the vault open; if it stays locked the password is simply not saved, and a removal waits for the next unlock. */
+        if (IsLocked && !TryUnlockByAsking())
+        {
+            if (string.IsNullOrEmpty(value)) lock (_lock) _removeLater.Add(key);
+            return;
+        }
         lock (_lock)
         {
             if (string.IsNullOrEmpty(value)) _values.Remove(key); else _values[key] = value;
@@ -73,7 +126,13 @@ internal sealed class DpapiSecretStore : ISecretStore
     private bool TryUnlockByAsking()
     {
         if (AskMasterPassword == null) return false;
-        _asking.Wait();
+        /* The window's thread never waits for a prompt another thread has open: that prompt runs
+           on the window's thread, so waiting would freeze both for good. */
+        if (!_asking.Wait(0))
+        {
+            if (OnWindowThread?.Invoke() == true) return false;
+            _asking.Wait();
+        }
         try
         {
             for (var attempt = 0; attempt < 3 && IsLocked; attempt++)
@@ -100,6 +159,12 @@ internal sealed class DpapiSecretStore : ISecretStore
             _key = key;
             _values = opened;
             _lastUse = DateTime.UtcNow;
+            if (_removeLater.Count > 0)
+            {
+                foreach (var gone in _removeLater) _values.Remove(gone);
+                _removeLater.Clear();
+                Persist();
+            }
             return true;
         }
     }
@@ -153,6 +218,7 @@ internal sealed class DpapiSecretStore : ISecretStore
 
     private void Persist()
     {
+        if (_heldBack) return;
         byte[] plain;
         if (_envelope != null && _key != null)
         {

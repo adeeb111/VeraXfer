@@ -44,7 +44,7 @@ public class ParallelUploadTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("vxpar").FullName;
     public ParallelUploadTests() => Environment.SetEnvironmentVariable("VERAXFER_DATA", Path.Combine(_dir, "data"));
-    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
 
     private (string Path, byte[] Bytes) MakeFile(int size)
     {

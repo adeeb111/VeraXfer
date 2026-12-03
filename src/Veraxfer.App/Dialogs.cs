@@ -24,9 +24,10 @@ internal abstract class FormDialog : Form
         StartPosition = FormStartPosition.CenterParent;
         /* Never taller than the screen; the fields scroll inside. */
         var screen = Screen.PrimaryScreen?.WorkingArea.Height ?? 900;
-        ClientSize = new Size(width, Math.Min(height + 40, screen - 80));
+        /* Sized for this screen's scale: labels and fields grow with the text at 125% and 150%. */
+        ClientSize = new Size(LogicalToDeviceUnits(width), Math.Min(LogicalToDeviceUnits(height + 40), screen - 80));
         Theme.ApplyChrome(this, Theme.Surface);
-        Grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
+        Grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, LabelWidth));
         Grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
         var cancel = Ui.Button("Cancel", width: 90);
@@ -55,7 +56,8 @@ internal abstract class FormDialog : Form
     }
 
     /// <summary>Room for a field: dialog width minus padding, the label column and a scrollbar.</summary>
-    protected int FieldWidth => ClientSize.Width - Grid.Padding.Horizontal - 150 - SystemInformation.VerticalScrollBarWidth;
+    protected int LabelWidth => LogicalToDeviceUnits(150);
+    protected int FieldWidth => ClientSize.Width - Grid.Padding.Horizontal - LabelWidth - SystemInformation.VerticalScrollBarWidth;
 
     /// <summary>A folder box with a Browse button, so nobody has to type a path.</summary>
     protected TextBox FolderField(string label, string text)
@@ -66,7 +68,8 @@ internal abstract class FormDialog : Form
         row.Controls.Add(new RoundedInput(tb) { Width = tb.Width + 28, Margin = new Padding(0, 3, 4, 5) });
         var browse = Ui.Button("", width: 36, icon: Glyph.Folder);
         browse.Margin = new Padding(0, 5, 0, 0);
-        new ToolTip().SetToolTip(browse, "Choose a folder");
+        browse.AccessibleName = $"Choose a folder for {label}";
+        Ui.Tip(browse, "Choose a folder");
         browse.Click += (_, _) =>
         {
             using var pick = new FolderBrowserDialog { SelectedPath = Directory.Exists(tb.Text) ? tb.Text : "", UseDescriptionForTitle = true, Description = label };
@@ -257,6 +260,15 @@ internal sealed class DestinationDialog : FormDialog
             ftpAccepted = true;
         }
 
+        /* Every question is asked before anything changes: Cancel after a "No" leaves the server exactly as it was. */
+        if (_legacySsh.Checked && _existing?.AllowLegacySsh != true && proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp)
+        {
+            var ok = MessageBox.Show(this,
+                "Older SSH algorithms (SHA-1 key exchange, CBC ciphers, SHA-1 signatures) are weaker and can be attacked.\n\n" +
+                "Allow them for this server only, because it offers nothing newer?",
+                "Weaker SSH for this server", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            if (!ok) { message = "Older SSH algorithms were not allowed."; return false; }
+        }
         var p = _existing ?? new DestinationProfile();
         var oldKeys = (p.SecretKey, p.JumpSecretKey);
         p.Name = _name.Text.Trim();
@@ -290,14 +302,6 @@ internal sealed class DestinationDialog : FormDialog
         p.AfterCommand = sshProto && !string.IsNullOrWhiteSpace(_afterCommand.Text) ? _afterCommand.Text.Trim() : null;
         p.AfterCommandNoAsk = p.AfterCommand != null && _afterNoAsk.Checked;
         p.AllowRemoteHashCommand = _remoteHash.Checked;
-        if (_legacySsh.Checked && !p.AllowLegacySsh && proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp)
-        {
-            var ok = MessageBox.Show(this,
-                "Older SSH algorithms (SHA-1 key exchange, CBC ciphers, SHA-1 signatures) are weaker and can be attacked.\n\n" +
-                "Allow them for this server only, because it offers nothing newer?",
-                "Weaker SSH for this server", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
-            if (!ok) { message = "Older SSH algorithms were not allowed."; return false; }
-        }
         p.AllowLegacySsh = _legacySsh.Checked && proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp;
         p.RememberSecret = auth != AuthMethod.Agent && _remember.Checked;
         if (_manager.Secrets is SecretBroker broker)
@@ -432,27 +436,27 @@ internal sealed class SettingsDialog : FormDialog
         _store = store;
         var s = manager.Settings;
         _folder = FolderField("Default folder", s.DefaultFolder);
-        _jobs = Field("Transfers at once", new NumericUpDown { Minimum = 1, Maximum = 10, Value = s.MaxConcurrentJobs, Width = 80 });
+        _jobs = Field("Transfers at once", new NumericUpDown { Minimum = 1, Maximum = 10, Value = Math.Clamp(s.MaxConcurrentJobs, 1, 10), Width = 80 });
         _clipboard = Field("", new CheckBox { Text = "Offer to download links I copy (read on this PC only, never sent)", Checked = s.WatchClipboard, AutoSize = true });
-        new ToolTip().SetToolTip(_clipboard, "While VeraXfer runs, copied text is checked here for a download link. It is not stored or sent anywhere.");
+        Ui.Tip(_clipboard, "While VeraXfer runs, copied text is checked here for a download link. It is not stored or sent anywhere.");
         _hashes = Field("", new CheckBox { Text = "Look for a .sha256 file next to each download", Checked = s.AutoFindHashes, AutoSize = true });
         _wired = Field("When", new CheckBox { Text = "A cable is plugged in: don't use Wi-Fi or mobile", Checked = s.PreferWired, AutoSize = true });
         _polite = Field("", new CheckBox { Text = "Polite: make room when other apps use the network", Checked = s.PoliteNetwork, AutoSize = true });
-        new ToolTip().SetToolTip(_polite, "VeraXfer slows down during your calls and browsing, then speeds back up. Your own limit still applies.");
+        Ui.Tip(_polite, "VeraXfer slows down during your calls and browsing, then speeds back up. Your own limit still applies.");
         _battery = Field("", new CheckBox { Text = "On battery: pause transfers, continue on power", Checked = s.PauseOnBattery, AutoSize = true });
         _online = Field("", new CheckBox { Text = "The network comes back: continue stopped downloads", Checked = s.ResumeWhenOnline, AutoSize = true });
-        new ToolTip().SetToolTip(_online, $"Up to {JobManager.MaxAutoRetries} times in a row, only for downloads that stopped because the network went away.");
+        Ui.Tip(_online, $"Up to {JobManager.MaxAutoRetries} times in a row, only for downloads that stopped because the network went away.");
         var scheduleRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Surface, Margin = new Padding(0, 3, 0, 3) };
         _scheduleOn = new CheckBox { Text = "From", AutoSize = true, Checked = s.ScheduleFrom != null, Margin = new Padding(0, 6, 4, 0) };
         _from = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true, Width = 70, Value = DateTime.Today + (s.ScheduleFrom ?? TimeSpan.FromHours(1)) };
         _to = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true, Width = 70, Value = DateTime.Today + (s.ScheduleTo ?? TimeSpan.FromHours(7)) };
         scheduleRow.Controls.AddRange(new Control[] { _scheduleOn, _from, new Label { Text = "to", AutoSize = true, Margin = new Padding(6, 6, 6, 0) }, _to });
         Field("Scheduled hours", scheduleRow);
-        new ToolTip().SetToolTip(_scheduleOn, "Downloads you mark \"scheduled hours only\" wait for these hours, pause when they end and continue the next time.");
+        Ui.Tip(_scheduleOn, "Downloads you mark \"scheduled hours only\" wait for these hours, pause when they end and continue the next time.");
         _clearAfter = Field("Finished transfers", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 });
         _clearAfter.Items.AddRange(ClearChoices.Select(c => (object)c.Label).ToArray());
         _clearAfter.SelectedIndex = Math.Max(0, Array.FindIndex(ClearChoices, c => c.Hours == s.ClearFinishedAfterHours));
-        new ToolTip().SetToolTip(_clearAfter, "When finished transfers leave the Transfers list. History keeps them either way.");
+        Ui.Tip(_clearAfter, "When finished transfers leave the Transfers list. History keeps them either way.");
         _units = Field("Show speeds in", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 });
         _units.Items.AddRange(new object[] { "MB/s - megabytes, how file sizes are measured", "Mbps - megabits, how internet plans are sold" });
         _units.SelectedIndex = s.SpeedInBits ? 1 : 0;
@@ -462,7 +466,7 @@ internal sealed class SettingsDialog : FormDialog
         _proxyAddress = Field("", new TextBox { Text = s.ProxyAddress ?? "", PlaceholderText = "http://proxy.example.com:8080" });
         _proxyAddress.Enabled = s.Proxy == Veraxfer.Engine.Links.ProxyMode.Manual;
         _proxy.SelectedIndexChanged += (_, _) => _proxyAddress.Enabled = _proxy.SelectedIndex == (int)Veraxfer.Engine.Links.ProxyMode.Manual;
-        new ToolTip().SetToolTip(_proxy, "For web downloads. Proxies that ask for a sign-in get your Windows account, like your browser.");
+        Ui.Tip(_proxy, "For web downloads. Proxies that ask for a sign-in get your Windows account, like your browser.");
         var masterRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Surface, Margin = new Padding(0, 3, 0, 3) };
         var setUp = Ui.Button("Set up", width: 90, icon: Glyph.Lock);
         var turnOff = Ui.Button("Turn off", width: 90);
@@ -510,13 +514,13 @@ internal sealed class SettingsDialog : FormDialog
         _browserRecipe.Items.Add("No recipe");
         foreach (var r in s.Recipes) _browserRecipe.Items.Add(r);
         _browserRecipe.SelectedIndex = Math.Max(0, s.Recipes.FindIndex(r => string.Equals(r.Name, s.BrowserRecipe, StringComparison.OrdinalIgnoreCase)) + 1);
-        new ToolTip().SetToolTip(_browserRecipe, "Recipe used for downloads sent from the browser. Make recipes under Destinations › Recipes.");
+        Ui.Tip(_browserRecipe, "Recipe used for downloads sent from the browser. Make recipes under Destinations › Recipes.");
         var releaseRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Surface, Margin = new Padding(0, 3, 0, 3) };
         _releases = new CheckBox { Text = "Look for newer versions every", AutoSize = true, Checked = s.WatchReleases, Margin = new Padding(0, 6, 4, 0) };
         _releaseDays = new NumericUpDown { Minimum = 1, Maximum = 90, Value = Math.Clamp(s.ReleaseCheckDays, 1, 90), Width = 56 };
         releaseRow.Controls.AddRange(new Control[] { _releases, _releaseDays, new Label { Text = "days", AutoSize = true, Margin = new Padding(6, 6, 0, 0) } });
         Field("Software updates", releaseRow);
-        new ToolTip().SetToolTip(_releases, "Checks software you downloaded (GitHub releases and program files) and tells you what's new. It never downloads anything.");
+        Ui.Tip(_releases, "Checks software you downloaded (GitHub releases and program files) and tells you what's new. It never downloads anything.");
         var watch = Field("Watch folders", Ui.Button("Watch folders…", width: 150, icon: Glyph.Folder));
         watch.Click += (_, _) =>
         {
@@ -530,7 +534,7 @@ internal sealed class SettingsDialog : FormDialog
         _browser = Field("", new Label { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) });
         UpdateBrowserText();
         var bookmark = Field("Links on a page", Ui.Button("Copy bookmark", width: 150, icon: Glyph.Copy));
-        new ToolTip().SetToolTip(bookmark, "Add it as a bookmark. Click it on any page to pick links to download. Works without the extension.");
+        Ui.Tip(bookmark, "Add it as a bookmark. Click it on any page to pick links to download. Works without the extension.");
         bookmark.Click += (_, _) =>
         {
             try
@@ -643,6 +647,13 @@ internal sealed class SettingsDialog : FormDialog
             message = "The scheduled hours need different start and end times.";
             return false;
         }
+        /* Every check before any change: Cancel after a refused proxy address leaves the settings as they were. */
+        var mode = (Veraxfer.Engine.Links.ProxyMode)_proxy.SelectedIndex;
+        if (mode == Veraxfer.Engine.Links.ProxyMode.Manual && !Veraxfer.Engine.Links.NetworkProxy.TryParse(_proxyAddress.Text, out _, out var problem))
+        {
+            message = problem;
+            return false;
+        }
         var s = _manager.Settings;
         s.DefaultFolder = _folder.Text;
         s.MaxConcurrentJobs = (int)_jobs.Value;
@@ -659,12 +670,6 @@ internal sealed class SettingsDialog : FormDialog
         s.BrowserRecipe = _browserRecipe.SelectedItem is Recipe recipe ? recipe.Name : null;
         s.WatchReleases = _releases.Checked;
         s.ReleaseCheckDays = (int)_releaseDays.Value;
-        var mode = (Veraxfer.Engine.Links.ProxyMode)_proxy.SelectedIndex;
-        if (mode == Veraxfer.Engine.Links.ProxyMode.Manual && !Veraxfer.Engine.Links.NetworkProxy.TryParse(_proxyAddress.Text, out _, out var problem))
-        {
-            message = problem;
-            return false;
-        }
         s.Proxy = mode;
         s.ProxyAddress = string.IsNullOrWhiteSpace(_proxyAddress.Text) ? null : _proxyAddress.Text.Trim();
         /* New connections use it straight away. */
@@ -822,7 +827,9 @@ internal sealed class SparklineControl : Control
 internal sealed class SecretPrompt : Form
 {
     private readonly TextBox _box = new() { UseSystemPasswordChar = true, Width = 360, Font = Theme.Body };
-    public string Secret => _box.Text;
+    /* Taken from the box as the dialog closes with OK; the box itself is emptied straight after. */
+    private string _secret = "";
+    public string Secret => _secret;
 
     public SecretPrompt(string prompt, string title = "VeraXfer needs a password",
         string note = "Used for this session only. To keep it, edit the server and tick Remember.", string okText = "Connect")
@@ -850,6 +857,7 @@ internal sealed class SecretPrompt : Form
         AcceptButton = ok;
         CancelButton = cancel;
         Shown += (_, _) => _box.Focus();
-        FormClosed += (_, _) => _box.Clear();
+        /* FormClosing runs before ShowDialog returns and before FormClosed: the answer is kept, then the box emptied. */
+        FormClosing += (_, _) => { _secret = DialogResult == DialogResult.OK ? _box.Text : ""; _box.Clear(); };
     }
 }

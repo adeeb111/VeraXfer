@@ -11,6 +11,25 @@ namespace Veraxfer.Engine.Download;
 public sealed class Checkpoint
 {
     public string Url { get; set; } = "";
+    /// <summary>
+    /// Which file the address's query picked (?id=A vs ?id=B), as a short hash that reveals nothing. Signing
+    /// parameters are left out, so a fresh signed link to the same file still resumes. Null in older checkpoints.
+    /// </summary>
+    public string? QueryKey { get; set; }
+
+    private static readonly string[] SigningPrefixes = { "x-amz-", "x-goog-", "awsaccesskeyid", "signature", "sig", "expires", "token", "policy", "key-pair-id", "se", "sp", "sv", "sr", "st", "skoid", "sktid", "skt", "ske", "sks", "skv", "spr" };
+
+    public static string QueryKeyOf(Uri uri)
+    {
+        var kept = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Where(p =>
+            {
+                var name = Uri.UnescapeDataString(p.Split('=')[0]).ToLowerInvariant();
+                return !SigningPrefixes.Any(s => s.EndsWith('-') ? name.StartsWith(s, StringComparison.Ordinal) : name == s);
+            })
+            .OrderBy(p => p, StringComparer.Ordinal);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("&", kept))))[..16];
+    }
     public long Length { get; set; }
     public string? StrongETag { get; set; }
     public DateTimeOffset? SafeLastModified { get; set; }

@@ -58,7 +58,7 @@ public class ConfigBackupTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("vxbackup").FullName;
     public ConfigBackupTests() => Environment.SetEnvironmentVariable("VERAXFER_DATA", Path.Combine(_dir, "data"));
-    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
 
     [Fact]
     public void Keeps_a_copy_only_when_the_config_changed_and_prunes_old_ones()
@@ -80,8 +80,38 @@ public class ConfigBackupTests : IDisposable
     {
         Assert.Equal("a_b_c", ConfigBackup.SafeName("a/b\\c"));
         Assert.Equal("_.._x", ConfigBackup.SafeName("/../x"));
-        Assert.Equal(Path.Combine(_dir, "data", "backups", "_.._evil"), ConfigBackup.Folder("../../evil"));
+        var evil = ConfigBackup.Folder("../../evil");
+        Assert.Equal(Path.Combine(_dir, "data", "backups"), Path.GetDirectoryName(evil));
+        Assert.StartsWith("_.._evil-", Path.GetFileName(evil));
+        /* Names that reduce to the same folder name still get their own folders. */
+        Assert.NotEqual(ConfigBackup.Folder("pe/1"), ConfigBackup.Folder("pe:1"));
+        Assert.Equal(Path.Combine(_dir, "data", "backups", "pe1"), ConfigBackup.Folder("pe1"));
+        Assert.NotEqual(ConfigBackup.Folder("R1").ToLowerInvariant(), ConfigBackup.Folder("r1").ToLowerInvariant());
+        Assert.Equal("_NUL", ConfigBackup.SafeName("NUL"));
+        Assert.Equal("_con.txt", ConfigBackup.SafeName("con.txt"));
         Assert.Throws<ArgumentException>(() => ConfigBackup.CheckCommand("show run\nreload"));
+    }
+
+    [Fact]
+    public void Copies_saved_in_the_same_second_keep_their_order()
+    {
+        var now = new DateTime(2026, 12, 2, 10, 0, 0);
+        for (var i = 1; i <= 11; i++) ConfigBackup.Store("pe9", $"hostname pe9\nversion {i}\n", 30, now);
+        var newest = ConfigBackup.List("pe9")[0];
+        Assert.Contains("version 11", File.ReadAllText(newest.Path));
+        /* Pruning keeps the newest. */
+        ConfigBackup.Store("pe9", "hostname pe9\nversion 12\n", 3, now);
+        Assert.Equal(new[] { "version 12", "version 11", "version 10" }, ConfigBackup.List("pe9").Select(b => File.ReadAllText(b.Path).Split('\n')[1]));
+    }
+
+    [Fact]
+    public void Copies_kept_before_the_name_tag_move_with_the_device()
+    {
+        var legacy = Path.Combine(_dir, "data", "backups", "PE7");
+        Directory.CreateDirectory(legacy);
+        File.WriteAllText(Path.Combine(legacy, "20261101-080000.txt"), "hostname PE7\n");
+        Assert.Single(ConfigBackup.List("PE7"));
+        Assert.False(Directory.Exists(legacy));
     }
 }
 

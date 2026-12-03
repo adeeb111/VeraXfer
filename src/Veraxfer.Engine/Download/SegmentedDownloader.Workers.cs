@@ -31,13 +31,18 @@ public sealed partial class SegmentedDownloader
         {
             var seg = _plan!.Acquire(key);
             if (seg == null) return;
+            var lease = seg.Lease;
             var startedAt = seg.Next;
             try
             {
                 var source = SourceFor(key);
+                /* A mirror has its own ETag and date: the main server's If-Range would always fail there. Mirrors are
+                   held to the same size instead, and the file's SHA-256 at the end. */
+                /* Decided by the lane, not the host: a mirror on the main server's host at another path is still a mirror. */
+                var mirror = _sources.ContainsKey(key);
                 using var msg = new HttpRequestMessage(HttpMethod.Get, source);
                 msg.Headers.Range = new RangeHeaderValue(seg.Next, seg.End - 1);
-                msg.Headers.IfRange = _probe?.IfRange;
+                if (!mirror) msg.Headers.IfRange = _probe.IfRange;
                 RangeProbe.ApplyHeaders(msg, _request, RangeProbe.SameOrigin(_request.Url, source));
 
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -46,7 +51,11 @@ public sealed partial class SegmentedDownloader
                 /* 200 to a ranged request (If-Range failed), 412 (validator no longer matches) and
                    416 (the file shrank) all mean the file on the server is not the one being resumed. */
                 if (resp.StatusCode is HttpStatusCode.OK or HttpStatusCode.PreconditionFailed or HttpStatusCode.RequestedRangeNotSatisfiable)
+                {
+                    /* A mirror that won't serve the range drops out; the main server's file changing stops the download. */
+                    if (mirror) { DropLink(key); return; }
                     throw new SourceChangedException();
+                }
                 if (resp.StatusCode == HttpStatusCode.Forbidden && link != null && key != _primaryKey)
                 {
                     DropLink(key); /* IP-bound URL: drop this link for this job only */
@@ -55,6 +64,15 @@ public sealed partial class SegmentedDownloader
                 resp.EnsureSuccessStatusCode();
                 if (resp.Content.Headers.ContentRange is not { From: { } from } || from != seg.Next)
                     throw new IOException("Server returned a different byte range than requested.");
+                /* Every piece must come from the same file: the same total size, and (on the main server) the same ETag.
+                   A server that ignores If-Range would otherwise mix pieces of an old and a new file. */
+                if (resp.Content.Headers.ContentRange.Length is { } total && _probe.Length is { } expected && total != expected)
+                {
+                    if (mirror) { DropLink(key); return; }
+                    throw new SourceChangedException();
+                }
+                if (!mirror && _probe.StrongETag is { } etag && resp.Headers.ETag is { IsWeak: false } got && got.Tag != etag)
+                    throw new SourceChangedException();
 
                 await using var body = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                 var offset = seg.Next;
@@ -66,13 +84,17 @@ public sealed partial class SegmentedDownloader
                     var allowance = _plan.Allowance(seg);
                     if (allowance <= 0) break; /* another worker took the rest of this range */
                     var want = (int)Math.Min(buffer.Length, allowance);
+                    var waitStart = Stopwatch.GetTimestamp();
                     await _limiter.WaitAsync(want, ct).ConfigureAwait(false);
                     /* A mirror lane ("link|mirrorN") counts against its link's own limit. */
                     var linkLimit = LinkLimiter?.Invoke(key.Split('|')[0]);
                     if (linkLimit != null) await linkLimit.WaitAsync(want, ct).ConfigureAwait(false);
+                    trickle.Waited(Stopwatch.GetElapsedTime(waitStart));
 
                     idle.CancelAfter(TimeSpan.FromSeconds(30)); /* a stalled connection gives its range back */
                     var read = await body.ReadAsync(buffer.AsMemory(0, want), idle.Token).ConfigureAwait(false);
+                    /* Only the read itself is timed: a long wait for the speed limit is not a stalled connection. */
+                    idle.CancelAfter(Timeout.InfiniteTimeSpan);
                     if (read < want) { _limiter.Refund(want - read); linkLimit?.Refund(want - read); }
                     /* The body ended before the range did: an error (retried with a pause), never a
                        silent re-request in a tight loop. */
@@ -126,13 +148,14 @@ public sealed partial class SegmentedDownloader
                     return;
                 }
                 /* Give the range back before pausing, so another link can carry on with it. */
-                _plan.Release(seg);
+                _plan.Release(seg, lease);
                 Tell($"{LinkName(link)} hit a network error ({ex.Message}); trying again.", StoryKind.Problem);
                 await Task.Delay(TimeSpan.FromSeconds(Math.Min(8, 1 << (errors - 1))), ct).ConfigureAwait(false);
             }
             finally
             {
-                _plan.Release(seg);
+                /* A no-op when the range was already given back above and another worker holds it now. */
+                _plan.Release(seg, lease);
             }
         }
     }
@@ -182,9 +205,14 @@ public sealed partial class SegmentedDownloader
         long offset = 0;
         int read;
         var trickle = new TrickleGuard();
+        /* This link's own limit applies here too, like on the segmented path. */
+        var singleLimit = LinkLimiter?.Invoke(key);
         while (true)
         {
+            var waitStart = Stopwatch.GetTimestamp();
             await _limiter.WaitAsync(buffer.Length, ct).ConfigureAwait(false);
+            if (singleLimit != null) await singleLimit.WaitAsync(buffer.Length, ct).ConfigureAwait(false);
+            trickle.Waited(Stopwatch.GetElapsedTime(waitStart));
             using (var idle = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 idle.CancelAfter(SingleIdleTimeout);
@@ -201,7 +229,7 @@ public sealed partial class SegmentedDownloader
             /* Size unknown: keep checking there is room as the file grows. */
             if (length == 0 && (offset + read) / UnknownSizeCheckEvery != offset / UnknownSizeCheckEvery)
                 EnsureDiskSpace(_request.OutputFolder, UnknownSizeCheckEvery);
-            if (read < buffer.Length) _limiter.Refund(buffer.Length - read);
+            if (read < buffer.Length) { _limiter.Refund(buffer.Length - read); singleLimit?.Refund(buffer.Length - read); }
             /* Timed like the segmented path, so the Doctor's disk rule works here too. */
             var t0 = Stopwatch.GetTimestamp();
             await RandomAccess.WriteAsync(_file.SafeFileHandle, buffer.AsMemory(0, read), offset, ct).ConfigureAwait(false);
@@ -214,7 +242,17 @@ public sealed partial class SegmentedDownloader
             Speed.Add(read);
             linkSpeed.Add(read);
         }
-        if (length == 0) _probe = _probe with { Length = offset };
+        /* The server said how big the file is: anything shorter (a cut connection, an error page instead of the file)
+           is a failed download, never a finished one. */
+        if (length > 0 && offset != length)
+            throw new IOException($"The server sent {offset:N0} of {length:N0} bytes. Try again.");
+        if (length == 0)
+        {
+            _probe = _probe with { Length = offset };
+            /* Without a size or a hash nothing can tell a cut connection from the real end: said, not hidden. */
+            if (string.IsNullOrEmpty(_request.ExpectedSha256))
+                Tell($"The server never said how big this file is, so the end of its connection was taken as the end of the file ({offset:N0} bytes). Add a SHA-256 to be sure it is complete.", StoryKind.Problem);
+        }
         lock (_fileLock) _file.Flush(flushToDisk: true);
     }
 

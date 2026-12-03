@@ -8,7 +8,7 @@ using Veraxfer.Engine.Links;
    Exit codes: 0 done, 1 failed, 2 wrong usage, 3 hash mismatch, 4 paused (Ctrl+C), 5 partly delivered.
    Progress goes to stderr; the result goes to stdout, so a script can capture just the result. */
 
-const int Ok = 0, Failed = 1, Usage = 2, Mismatch = 3, Paused = 4, Partly = 5;
+const int Ok = 0, Failed = 1, Usage = 2, Mismatch = 3, Paused = 4, Partly = 5, Unconfirmed = 6, WeakOnly = 7, Waiting = 8;
 
 var version = typeof(JobManager).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev";
 var commands = new Dictionary<string, (string[] Values, string[] Flags, string Help)>(StringComparer.OrdinalIgnoreCase)
@@ -30,14 +30,15 @@ var commands = new Dictionary<string, (string[] Values, string[] Flags, string H
         "  vxcli get <address> then checks that SHA-256 by itself."),
     ["verify-receipt"] = (new[] { "--key" }, new[] { "--quiet" },
         "vxcli verify-receipt <receipt.json> [--key <public key or key ID>]\n" +
-        "  Check a signed receipt. Exit 0 if the signature is good (and from --key, when given), 1 if not."),
+        "  Check a signed receipt. Exit 0 only if the signature is good and from --key; 6 if it is good but no --key\n" +
+        "  says whose it should be (anyone can sign their own receipt); 1 if it is not good."),
 };
 
 void PrintHelp()
 {
     Console.WriteLine($"vxcli {version}");
     foreach (var c in commands.Values) Console.WriteLine(c.Help);
-    Console.WriteLine("Options can go before or after the URL. Exit codes: 0 done, 1 failed, 2 wrong usage, 3 hash mismatch, 4 paused, 5 partly delivered.");
+    Console.WriteLine("Options can go before or after the URL. Exit codes: 0 done, 1 failed, 2 wrong usage, 3 hash mismatch, 4 stopped (Ctrl+C), 5 partly delivered, 6 signer not confirmed, 7 only a weaker MD5/SHA-1 check, 8 paused by a rule (battery, schedule).");
 }
 
 int Fail(string message)
@@ -103,7 +104,8 @@ if (command == "sums")
         foreach (var p in problems) Console.Error.WriteLine("vxcli: skipped " + p);
         var bad = results.Count(r => r.State != Veraxfer.Engine.Verify.SumState.Match);
         Console.Error.WriteLine(bad == 0 ? $"All {results.Count} files match." : $"{bad} of {results.Count} files do not match.");
-        return bad == 0 && problems.Count == 0 && results.Count > 0 ? Ok : Mismatch;
+        /* 3 only when a file really doesn't match; files that couldn't be read, or an empty list, are 1. */
+        return bad > 0 ? Mismatch : problems.Count == 0 && results.Count > 0 ? Ok : Failed;
     }
     catch (OperationCanceledException) { return Paused; }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -147,14 +149,17 @@ if (command == "verify-receipt")
     {
         return Fail($"Cannot read {positional[0]}: {ex.Message}");
     }
-    var check = Veraxfer.Engine.Store.Receipts.Verify(text, Last("--key"));
-    Console.WriteLine((check.Valid ? "Valid: " : "Not valid: ") + check.Message);
+    var key = Last("--key");
+    var check = Veraxfer.Engine.Store.Receipts.Verify(text, key);
+    /* Without --key the receipt only proves it was not changed after signing, not who signed it. */
+    var unconfirmed = check.Valid && string.IsNullOrWhiteSpace(key);
+    Console.WriteLine((unconfirmed ? "Signer not confirmed: " : check.Valid ? "Valid: " : "Not valid: ") + check.Message);
     if (!quiet)
     {
         if (check.FileName != null) Console.WriteLine($"File: {check.FileName}");
         if (check.Sha256 != null) Console.WriteLine($"SHA-256: {check.Sha256}");
     }
-    return check.Valid ? Ok : Failed;
+    return unconfirmed ? Unconfirmed : check.Valid ? Ok : Failed;
 }
 
 /* The same saved settings as the app: allowed metered links, default folder, speed limit. */
@@ -228,7 +233,8 @@ if (Last("--sha256") is { } sha)
 {
     sha = sha.Trim();
     /* SHA-256 (64 hex), or a weaker MD5 (32) / SHA-1 (40), reported as a weaker match. */
-    if (sha.Length is not (64 or 40 or 32) || !sha.All(Uri.IsHexDigit)) return Fail("--sha256 must be 64 hexadecimal characters.");
+    if (sha.Length is not (64 or 40 or 32) || !sha.All(Uri.IsHexDigit))
+        return Fail("--sha256 must be a SHA-256 (64 hexadecimal characters); an MD5 (32) or SHA-1 (40) is accepted as a weaker check (exit 7).");
     expected = sha;
 }
 if (Last("--limit") is { } lim)
@@ -257,9 +263,12 @@ var job = manager.AddDownload(request);
 stop.Token.Register(job.Pause);
 
 var started = DateTime.Now;
+Task? running = null;
 while (job.State is JobState.Queued or JobState.Running or JobState.Delivering)
 {
+    running = job.Running ?? running;
     await Task.Delay(500);
+    running = job.Running ?? running;
     if (quiet || job.Downloader is not { } d) continue;
     var done = d.Length is > 0
         ? $"{d.BytesDone * 100.0 / d.Length.Value,5:0.0}%  {Size(d.BytesDone)} of {Size(d.Length.Value)}"
@@ -269,6 +278,13 @@ while (job.State is JobState.Queued or JobState.Running or JobState.Delivering)
     Console.Error.Write("\r" + (width > 0 && line.Length > width ? line[..width] : line.PadRight(Math.Max(width, line.Length))));
 }
 if (!quiet) Console.Error.WriteLine();
+/* The state changes before History is written: wait for the job to finish completely (30 s at most), so the record and
+   its file are never cut off by vxcli exiting. */
+if (running != null)
+{
+    try { await running.WaitAsync(TimeSpan.FromSeconds(30)); }
+    catch (Exception ex) when (ex is TimeoutException or OperationCanceledException) { }
+}
 
 var elapsed = DateTime.Now - started;
 Console.WriteLine($"State: {job.State}");
@@ -285,8 +301,11 @@ else if (job.LocalPath != null && File.Exists(job.LocalPath)) Console.WriteLine(
 
 return job.State switch
 {
+    JobState.Completed when job.Downloader?.Verification?.State == Veraxfer.Engine.Verify.VerificationState.WeakMatch => WeakOnly,
     JobState.Completed => Ok,
     JobState.VerificationFailed => Mismatch,
+    /* Ctrl+C is 4; a rule that paused it (battery, scheduled hours) is 8. */
+    JobState.Paused when !stop.IsCancellationRequested => Waiting,
     JobState.Paused => Paused,
     JobState.PartlyDelivered => Partly,
     _ => Failed,

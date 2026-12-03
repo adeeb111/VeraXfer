@@ -44,12 +44,20 @@ public static class RecipeBundle
         if (bundle?.Format != Format) throw new InvalidDataException("Not a VeraXfer recipe file.");
 
         var servers = 0;
+        /* Names that mean a different machine here than in the file: recipes from the file never send there. */
+        var elsewhere = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var s in bundle.Servers)
         {
             if (!Valid(s, out var problem)) { notes.Add($"Server skipped: {problem}"); continue; }
-            if (settings.Destinations.Any(d => string.Equals(d.Name, s.Name, StringComparison.OrdinalIgnoreCase)))
+            if (settings.Destinations.FirstOrDefault(d => string.Equals(d.Name, s.Name, StringComparison.OrdinalIgnoreCase)) is { } mine)
             {
-                notes.Add($"Server {s.Name} already exists here, kept as it is.");
+                if (!string.Equals(mine.Host.Trim(), s.Host.Trim(), StringComparison.OrdinalIgnoreCase) || mine.Port != s.Port
+                    || !string.Equals(mine.Username, s.Username, StringComparison.Ordinal))
+                {
+                    elsewhere.Add(s.Name);
+                    notes.Add($"Server {s.Name} here is a different machine ({mine.Host}) from the one in the file ({s.Host}): kept as it is, and the imported recipes won't send to it.");
+                }
+                else notes.Add($"Server {s.Name} already exists here, kept as it is.");
                 continue;
             }
             var clean = Clean(s);
@@ -70,15 +78,35 @@ public static class RecipeBundle
             /* A folder from another PC may not exist here: then the folder chosen when adding is used. */
             var folder = string.IsNullOrWhiteSpace(r.Folder) || !Directory.Exists(r.Folder) ? null : r.Folder;
             if (folder == null && !string.IsNullOrWhiteSpace(r.Folder)) notes.Add($"Recipe {name}: the folder {r.Folder} does not exist here, so it uses the folder chosen when adding.");
+            /* A file from someone else never points downloads at a place where Windows runs or loads what it finds. */
+            if (folder != null && SystemFolder(folder))
+            {
+                notes.Add($"Recipe {name}: the folder {folder} is a Windows or startup folder, so it uses the folder chosen when adding.");
+                folder = null;
+            }
+            var dropped = (r.Destinations ?? new()).Where(elsewhere.Contains).ToList();
+            if (dropped.Count > 0) notes.Add($"Recipe {name}: won't send to {string.Join(", ", dropped)} (a different machine here).");
             settings.Recipes.Add(new Recipe
             {
                 Name = name, Folder = folder, RequireSha256 = r.RequireSha256, KeepBackup = r.KeepBackup,
-                Destinations = (r.Destinations ?? new()).Where(n => !string.IsNullOrWhiteSpace(n) && !n.Any(char.IsControl))
+                Destinations = (r.Destinations ?? new()).Where(n => !string.IsNullOrWhiteSpace(n) && !n.Any(char.IsControl) && !elsewhere.Contains(n))
                     .Distinct(StringComparer.OrdinalIgnoreCase).Take(50).ToList(),
             });
             recipes++;
         }
         return (recipes, servers);
+    }
+
+    private static bool SystemFolder(string folder)
+    {
+        var full = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        foreach (var special in new[] { Environment.SpecialFolder.Startup, Environment.SpecialFolder.CommonStartup, Environment.SpecialFolder.Windows,
+                     Environment.SpecialFolder.System, Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 })
+        {
+            var root = Environment.GetFolderPath(special);
+            if (root.Length > 0 && full.StartsWith(root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
     }
 
     /// <summary>A copy with nothing PC-specific and no risky opt-in.</summary>

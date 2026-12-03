@@ -12,7 +12,13 @@ namespace Veraxfer.App;
 
 internal static class Program
 {
-    public const string PipeName = "VeraXfer.Handoff.v1";
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(int processId);
+
+    /// <summary>Per Windows session, like the single-instance lock: a link is never handed to your VeraXfer in another session (RDP).</summary>
+    public static readonly string PipeName = "VeraXfer.Handoff.v1." + System.Diagnostics.Process.GetCurrentProcess().SessionId.ToString(System.Globalization.CultureInfo.InvariantCulture);
     private const string MutexName = "Local\\VeraXfer.SingleInstance";
 
     [STAThread]
@@ -38,7 +44,17 @@ internal static class Program
             /* The first copy may still be starting: keep trying for about 10 seconds, and say so
                if the link could not be handed over, instead of losing it silently. */
             var message = links ? "links" : url != null ? $"url\n{url}" : "show";
-            for (var attempt = 0; attempt < 6 && !TrySend(message, 1500); attempt++) Thread.Sleep(250);
+            /* Lets the running window come to the front (Windows only allows that when the starting program agrees). */
+            AllowSetForegroundWindow(-1);
+            var sent = false;
+            for (var attempt = 0; attempt < 6 && !(sent = TrySend(message, 1500)); attempt++) Thread.Sleep(250);
+            if (!sent && url != null)
+            {
+                ApplicationConfiguration.Initialize();
+                MessageBox.Show($"VeraXfer is open but didn't take this link:\n\n{url}\n\nCopy it and paste it into VeraXfer.", "VeraXfer",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return 1;
+            }
             return 0;
         }
 

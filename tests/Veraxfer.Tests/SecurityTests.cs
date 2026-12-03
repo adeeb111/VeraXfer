@@ -624,7 +624,7 @@ public sealed class ServerSecurityTests
         return p;
     }
 
-    [Fact]
+    [ServerFact("VX_SFTP_HOST")]
     public async Task Unknown_ssh_server_is_refused_when_nobody_can_approve()
     {
         var secrets = new MemorySecretStore();
@@ -634,7 +634,7 @@ public sealed class ServerSecurityTests
         await Assert.ThrowsAsync<HostKeyRejectedException>(() => target.PreflightAsync(1, CancellationToken.None));
     }
 
-    [Fact]
+    [ServerFact("VX_SFTP_HOST")]
     public async Task Wrong_ssh_password_is_refused_and_forgotten()
     {
         var store = new MemorySecretStore();
@@ -648,7 +648,7 @@ public sealed class ServerSecurityTests
         Assert.Null(broker.Get(p.SecretKey));
     }
 
-    [Fact]
+    [ServerFact("VX_SFTPONLY_HOST")]
     public async Task Sftp_only_server_without_shell_still_delivers_verified()
     {
         if (Env("VX_SFTPONLY_HOST") is not { } host) return;
@@ -674,7 +674,7 @@ public sealed class ServerSecurityTests
         Directory.Delete(dir, true);
     }
 
-    [Fact]
+    [ServerFact("VX_FTPS_HOST")]
     public async Task Untrusted_tls_certificate_is_refused_until_approved()
     {
         if (Env("VX_FTPS_HOST") is not { } host) return;

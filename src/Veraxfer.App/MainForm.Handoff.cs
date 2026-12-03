@@ -17,7 +17,9 @@ internal sealed partial class MainForm
     // ---- browser handoff pipe ----------------------------------------------------------
 
     /// <summary>Largest hand-off accepted: a URL plus its cookies fits easily.</summary>
-    private const int MaxHandoffBytes = 64 * 1024;
+    /* Room for the largest message the browser helper sends (every field at its limit, JSON-escaped), so nothing it was
+       told "ok" for is dropped here. */
+    internal const int MaxHandoffBytes = 256 * 1024;
 
     /// <summary>
     /// Accepts hand-offs from the browser connector and from a second VeraXfer start. Several
@@ -39,11 +41,11 @@ internal sealed partial class MainForm
                 _ = Task.Run(() => ServeHandoffAsync(connected, ct), ct);
             }
             catch (OperationCanceledException) { server?.Dispose(); return; }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
-                /* All instances busy: wait for one to finish. */
+                /* All instances busy, or the pipe name was briefly not ours: wait and listen again, never give up for good. */
                 server?.Dispose();
-                try { await Task.Delay(500, ct); } catch (OperationCanceledException) { return; }
+                try { await Task.Delay(ex is IOException ? 500 : 5000, ct); } catch (OperationCanceledException) { return; }
             }
         }
     }

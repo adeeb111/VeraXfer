@@ -26,10 +26,18 @@ public sealed class TransferJob
     public string? LocalPath { get; internal set; }
     public string? RemoteSource { get; init; }
     public DestinationProfile? RemoteSourceProfile { get; init; }
-    public List<DeliveryRun> Deliveries { get; } = new();
+    private volatile List<DeliveryRun> _deliveries = new();
+    /// <summary>
+    /// Filled before the job is shown. A transfer thread that adds to it later swaps in a new list, so a
+    /// window drawing the old one never sees it change underneath.
+    /// </summary>
+    public List<DeliveryRun> Deliveries => _deliveries;
+    internal void AddDeliveriesLater(IEnumerable<DeliveryRun> more) => _deliveries = _deliveries.Concat(more).ToList();
     public JobState State { get; internal set; } = JobState.Queued;
     public string? Error { get; internal set; }
     public string? LocalSha256 { get; internal set; }
+    /// <summary>For a file brought back after a restart: what it hashed to when it was checked, so a file changed since is never sent.</summary>
+    public string? ExpectedLocalSha256 { get; internal set; }
     public VerificationResult? Verification { get; internal set; }
     public DateTime Added { get; } = DateTime.Now;
     public Task? Running { get; internal set; }
@@ -151,12 +159,45 @@ public sealed class JobManager : IDisposable
     private readonly Timer _scheduleTimer;
     private readonly HashSet<Guid> _pausedForSchedule = new();
 
+    /// <summary>Set when the app closes: nothing new starts after this, whatever finishes.</summary>
+    private volatile bool _closing;
+    /// <summary>Set while the PC goes to sleep: queued jobs wait instead of starting into a network that is going away.</summary>
+    private volatile bool _holding;
+
+    /// <summary>Stops queued jobs from starting (sleep) or lets them start again (wake).</summary>
+    public void Hold(bool hold)
+    {
+        _holding = hold;
+        if (!hold) Pump();
+    }
+
+    /// <summary>
+    /// After waking: continues what sleep paused, unless the PC is now on battery with "pause on
+    /// battery" on, in which case they wait for power like anything else.
+    /// </summary>
+    public void ResumeAfterSleep(IEnumerable<TransferJob> jobs, bool onBattery)
+    {
+        foreach (var job in jobs)
+        {
+            if (onBattery && Settings.PauseOnBattery)
+            {
+                lock (_lock) _pausedForBattery.Add(job.Id);
+                job.PausedFor = "Paused on battery · continues on power";
+                if (job.State == JobState.Queued) Pause(job);
+                Changed(job);
+            }
+            else Resume(job);
+        }
+        Hold(false);
+    }
+
     /// <summary>
     /// Twice a minute: scheduled transfers start when their hours begin, pause (checkpoint saved)
     /// when they end, and continue at the next start.
     /// </summary>
     internal void ScheduleTick()
     {
+        if (_closing) return;
         var inHours = Settings.InScheduledHours(DateTime.Now);
         if (inHours)
         {
@@ -197,7 +238,7 @@ public sealed class JobManager : IDisposable
         _ = Task.Run(async () =>
         {
             await Task.Delay(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-            if (mine != Volatile.Read(ref _networkChange) || !System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable()) return;
+            if (_closing || mine != Volatile.Read(ref _networkChange) || !System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable()) return;
             foreach (var job in Jobs.Where(j => j.State == JobState.Failed && j.Downloader?.FailedOnNetwork == true && j.AutoRetries < MaxAutoRetries))
             {
                 job.AutoRetries++;
@@ -272,6 +313,10 @@ public sealed class JobManager : IDisposable
                 request = recipe.ApplyTo(request);
         }
         var job = new TransferJob { Kind = JobKind.Download, Request = request };
+        /* The servers it goes on to are known now: filled before anyone can see the job, never while the window draws it. */
+        if (request.DeliverTo is { Count: > 0 })
+            foreach (var d in request.DeliverTo.Select(Destination).OfType<DestinationProfile>().Distinct())
+                job.Deliveries.Add(new DeliveryRun { Destination = d, KeepBackup = request.KeepBackup, RunAfterCommand = d.AfterCommand != null && d.AfterCommandNoAsk });
         Track(job);
         return job;
     }
@@ -302,7 +347,8 @@ public sealed class JobManager : IDisposable
     {
         var job = new TransferJob { Kind = JobKind.RemoteFetch, RemoteSource = remotePath, RemoteSourceProfile = from };
         // The remote name is untrusted: cleaned, kept inside the folder, never overwriting a file already there.
-        job.LocalPath = SegmentedDownloader.UniquePath(SegmentedDownloader.PathInside(localFolder, remotePath));
+        /* Held for this job until it ends, so a second fetch of the same name into the same folder gets its own .part. */
+        job.LocalPath = SegmentedDownloader.UniquePath(SegmentedDownloader.PathInside(localFolder, remotePath), reserve: true);
         Track(job);
         return job;
     }
@@ -326,6 +372,7 @@ public sealed class JobManager : IDisposable
 
     private void ResumeCore(TransferJob job)
     {
+        if (_closing) return;
         if (job.State is not (JobState.Paused or JobState.Failed or JobState.PartlyDelivered
             or JobState.VerificationFailed)) return;
         job.State = JobState.Queued;
@@ -441,11 +488,20 @@ public sealed class JobManager : IDisposable
     /// </summary>
     public void Remove(TransferJob job)
     {
-        job.Removed = true;
+        /* Under the queue's lock: the job can't be started between being marked removed and leaving the list. */
+        lock (_lock)
+        {
+            job.Removed = true;
+            _jobs.Remove(job);
+        }
         job.Pause();
-        lock (_lock) _jobs.Remove(job);
         SaveQueueSoon();
-        var leftovers = Leftovers(job);
+        if (job.Kind == JobKind.RemoteFetch) SegmentedDownloader.ReleasePath(job.LocalPath);
+        /* A partial file another job on the list is using now is that job's, not this one's. */
+        var leftovers = Leftovers(job).Where(p => !Jobs.Any(o => o != job && !o.Removed
+            && (string.Equals(o.Downloader?.PartPath, p, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(o.Downloader?.PartPath is { } op ? Checkpoint.PathFor(op) : null, p, StringComparison.OrdinalIgnoreCase)
+                || (o.Kind == JobKind.RemoteFetch && o.LocalPath != null && p.StartsWith(o.LocalPath + ".part", StringComparison.OrdinalIgnoreCase))))).ToList();
         if (leftovers.Count == 0) return;
         _ = Task.Run(async () =>
         {
@@ -489,12 +545,13 @@ public sealed class JobManager : IDisposable
 
     private void Pump()
     {
+        if (_closing || _holding) return;
         lock (_lock)
         {
             var running = _jobs.Count(j => j.State is JobState.Running or JobState.Delivering);
             /* A job whose previous run is still finishing waits; its own end calls Pump again. */
             var inHours = Settings.InScheduledHours(DateTime.Now);
-            foreach (var job in _jobs.Where(j => j.State == JobState.Queued && !j.Active))
+            foreach (var job in _jobs.Where(j => j.State == JobState.Queued && !j.Active && !j.Removed))
             {
                 if (job.Request?.WaitForSchedule == true && !inHours) continue;
                 if (running >= Math.Max(1, Settings.MaxConcurrentJobs)) break;
@@ -524,18 +581,35 @@ public sealed class JobManager : IDisposable
     private void SaveQueueSoon()
     {
         if (!KeepQueue || Interlocked.Exchange(ref _saveQueued, 1) == 1) return;
-        _saveTimer ??= new Timer(_ => { Volatile.Write(ref _saveQueued, 0); SaveQueue(); });
+        _saveTimer ??= new Timer(_ => { Volatile.Write(ref _saveQueued, 0); if (!_closing) SaveQueue(); });
         _saveTimer.Change(TimeSpan.FromSeconds(2), Timeout.InfiniteTimeSpan);
     }
 
     /// <summary>Writes every unfinished transfer (no cookies, sign-ins or passwords).</summary>
+    private readonly object _saveLock = new();
+
     public void SaveQueue()
     {
+        /* One save at a time: a late timer save never lands after (and over) the final one at close. */
+        lock (_saveLock) SaveQueueCore();
+    }
+
+    private void SaveQueueCore()
+    {
         if (!KeepQueue) return;
-        var saved = Jobs.Where(j => !j.DryRun && !j.Removed && j.State != JobState.Completed).Select(Snapshot).OfType<SavedJob>().ToList();
+        /* Transfers with a one-off server (quick connect) aren't kept: after a restart its name could point at a saved
+           server, and the file would go somewhere you didn't choose. */
+        var saved = Jobs.Where(j => !j.DryRun && !j.Removed && j.State != JobState.Completed && !OneOff(j)).Select(Snapshot).OfType<SavedJob>().ToList();
         try { QueueStore.Save(saved); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
+
+    /// <summary>The folder a restored delivery goes to: its own saved folder; older saves (one folder for all) only when there was one server.</summary>
+    private static string? FolderFor(SavedJob s, string name) =>
+        s.Folders != null ? s.Folders.GetValueOrDefault(name) : s.DeliverTo.Count == 1 ? s.RemoteFolder : null;
+
+    private static bool OneOff(TransferJob j) =>
+        j.RemoteSourceProfile?.OneOffId != null || j.Deliveries.Any(d => d.Destination.OneOffId != null);
 
     private static SavedJob? Snapshot(TransferJob j)
     {
@@ -547,18 +621,27 @@ public sealed class JobManager : IDisposable
             Delivered = j.Deliveries.Where(d => d.Succeeded).Select(d => d.Destination.Name).ToList(),
             RemoteName = j.Deliveries.Select(d => d.RemoteName).FirstOrDefault(n => n != null),
             RemoteFolder = j.Deliveries.Select(d => d.Destination.RemoteFolder).FirstOrDefault(),
+            /* Each server's own folder: a send to several servers resumes into each one's folder, not the first one's. */
+            Folders = j.Deliveries.GroupBy(d => d.Destination.Name, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().Destination.RemoteFolder, StringComparer.OrdinalIgnoreCase),
             RunAfter = j.Deliveries.Where(d => d.RunAfterCommand).Select(d => d.Destination.Name).ToList() is { Count: > 0 } ra ? ra : null,
             MaxAtOnce = j.MaxAtOnce, TryFirst = j.TryFirst, Batch = j.Batch, BatchName = j.BatchName,
         };
         /* Downloaded but not yet delivered everywhere: comes back as delivering the finished file, never as a second download. */
         if (j.Kind == JobKind.Download && j.Downloader?.State == DownloadState.Completed && j.LocalPath is { } done && File.Exists(done))
         {
+            /* Only a file that passed every check (hash, signer, the recipe's SHA-256 rule) may come back
+               as ready to deliver, and only as the exact bytes that passed. One that was held back stays
+               held back: it is not brought back at all. */
+            if (j.State is JobState.VerificationFailed || j.LocalSha256 == null) return null;
+            if (j.State is JobState.Failed && j.Deliveries.All(d => d.Step == DeliveryStep.Waiting)) return null;
             s.Kind = JobKind.Upload.ToString();
+            s.ExpectedSha256 = j.LocalSha256;
             return s.DeliverTo.Count > s.Delivered.Count ? s : null;
         }
         if (j.Request is { } r)
         {
-            s.Url = r.Url.ToString();
+            s.Url = QueueStore.Hide(r.Url.ToString());
             s.OutputFolder = r.OutputFolder;
             s.FileName = r.FileName ?? (j.Downloader?.FinalPath is { } fp ? Path.GetFileName(fp) : null);
             s.ExpectedSha256 = r.ExpectedSha256;
@@ -569,9 +652,9 @@ public sealed class JobManager : IDisposable
             s.RequireSha256 = r.RequireSha256;
             s.KeepBackup = r.KeepBackup;
             s.Recipe = r.Recipe;
-            s.Mirrors = r.Mirrors?.Select(m => m.ToString()).ToList();
+            s.Mirrors = r.Mirrors?.Select(m => QueueStore.Hide(m.ToString())).ToList();
             s.WaitForSchedule = r.WaitForSchedule;
-            s.Referrer = r.Referrer?.ToString();
+            s.Referrer = r.Referrer is { } referrer ? QueueStore.Hide(referrer.ToString()) : null;
             s.UserAgent = r.UserAgent;
             /* Cookies and sign-ins are never written: note that they were there. */
             s.NeededSession = r.CookieHeader != null || r.Authorization != null || r.SignIn != null;
@@ -610,7 +693,7 @@ public sealed class JobManager : IDisposable
         AllowRemoteHashCommand = p.AllowRemoteHashCommand, RememberSecret = p.RememberSecret,
         DeviceCheckCommand = p.DeviceCheckCommand, DeviceCheckHash = p.DeviceCheckHash, FtpActive = p.FtpActive,
         Proxy = p.Proxy, ProxyHost = p.ProxyHost, ProxyPort = p.ProxyPort, SendChangedBlocks = p.SendChangedBlocks,
-        AfterCommand = p.AfterCommand, AfterCommandNoAsk = p.AfterCommandNoAsk, Bookmarks = p.Bookmarks,
+        AfterCommand = p.AfterCommand, AfterCommandNoAsk = p.AfterCommandNoAsk, Bookmarks = p.Bookmarks, OneOffId = p.OneOffId,
     };
 
     private TransferJob? Restore(SavedJob s)
@@ -620,7 +703,7 @@ public sealed class JobManager : IDisposable
         switch (kind)
         {
             case JobKind.Download:
-                if (!Uri.TryCreate(s.Url, UriKind.Absolute, out var url) || (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps)
+                if (!Uri.TryCreate(QueueStore.Reveal(s.Url), UriKind.Absolute, out var url) || (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps)
                     || string.IsNullOrWhiteSpace(s.OutputFolder)) return null;
                 job = new TransferJob
                 {
@@ -631,14 +714,14 @@ public sealed class JobManager : IDisposable
                         ExpectedSha256Source = Enum.TryParse<HashSource>(s.ExpectedSha256Source, out var hs) ? hs : HashSource.UserPasted,
                         AutoFindHash = s.AutoFindHash, PinnedLinks = s.PinnedLinks, MaxConnectionsPerLink = s.MaxConnectionsPerLink,
                         RequireSha256 = s.RequireSha256, KeepBackup = s.KeepBackup, Recipe = s.Recipe, WaitForSchedule = s.WaitForSchedule,
-                        Mirrors = s.Mirrors?.Select(m => Uri.TryCreate(m, UriKind.Absolute, out var u) ? u : null).OfType<Uri>().ToList(),
-                        Referrer = Uri.TryCreate(s.Referrer, UriKind.Absolute, out var refUri) ? refUri : null, UserAgent = s.UserAgent,
+                        Mirrors = s.Mirrors?.Select(m => Uri.TryCreate(QueueStore.Reveal(m), UriKind.Absolute, out var u) ? u : null).OfType<Uri>().ToList(),
+                        Referrer = Uri.TryCreate(QueueStore.Reveal(s.Referrer), UriKind.Absolute, out var refUri) ? refUri : null, UserAgent = s.UserAgent,
                     },
                 };
                 break;
             case JobKind.Upload:
                 if (s.LocalPath == null || !File.Exists(s.LocalPath)) return null;
-                job = new TransferJob { Kind = kind, LocalPath = s.LocalPath, Batch = s.Batch, BatchName = s.BatchName };
+                job = new TransferJob { Kind = kind, LocalPath = s.LocalPath, Batch = s.Batch, BatchName = s.BatchName, ExpectedLocalSha256 = s.ExpectedSha256 };
                 break;
             case JobKind.RemoteFetch:
                 if (Destination(s.RemoteServer ?? "") is not { } from || s.RemoteSource == null || s.LocalPath == null) return null;
@@ -657,7 +740,7 @@ public sealed class JobManager : IDisposable
                 job.Deliveries.Add(new DeliveryRun
                 {
                     /* Explorer uploads go to the folder that was open, not the server's default folder. */
-                    Destination = s.RemoteFolder != null && s.RemoteFolder != saved.RemoteFolder ? WithFolder(saved, s.RemoteFolder) : saved,
+                    Destination = FolderFor(s, name) is { } folder && folder != saved.RemoteFolder ? WithFolder(saved, folder) : saved,
                     KeepBackup = job.Request?.KeepBackup, RemoteName = s.RemoteName,
                     /* Approved for this job before the restart, or set to run without asking. */
                     RunAfterCommand = saved.AfterCommand != null
@@ -692,6 +775,11 @@ public sealed class JobManager : IDisposable
                     job.TotalBytes = new FileInfo(job.LocalPath!).Length;
                     var hashed = await HashVerifier.VerifyAsync(job.LocalPath!, null, ct).ConfigureAwait(false);
                     job.LocalSha256 = hashed.ActualSha256;
+                    if (job.ExpectedLocalSha256 != null && !string.Equals(job.ExpectedLocalSha256, job.LocalSha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        job.State = JobState.VerificationFailed;
+                        job.Error = "This file changed on this PC after it was checked, so it was not sent. Download it again.";
+                    }
                     break;
                 case JobKind.RemoteFetch:
                     await RunRemoteFetchAsync(job, ct).ConfigureAwait(false);
@@ -738,8 +826,8 @@ public sealed class JobManager : IDisposable
         job.Downloader = downloader;
         downloader.Changed += (_, _) => Changed(job);
         if (request.DeliverTo is { Count: > 0 } && job.Deliveries.Count == 0)
-            foreach (var d in request.DeliverTo.Select(Destination).OfType<DestinationProfile>().Distinct())
-                job.Deliveries.Add(new DeliveryRun { Destination = d, KeepBackup = request.KeepBackup, RunAfterCommand = d.AfterCommand != null && d.AfterCommandNoAsk });
+            job.AddDeliveriesLater(request.DeliverTo.Select(Destination).OfType<DestinationProfile>().Distinct()
+                .Select(d => new DeliveryRun { Destination = d, KeepBackup = request.KeepBackup, RunAfterCommand = d.AfterCommand != null && d.AfterCommandNoAsk }));
 
         await downloader.RunAsync(ct).ConfigureAwait(false);
         /* Every run (each pause and resume) adds to the job's Time Machine record. */
@@ -798,10 +886,22 @@ public sealed class JobManager : IDisposable
             }
         }
         /* A recipe that requires a SHA-256 delivers nothing on a weaker check or none at all. */
-        if (request.RequireSha256 && job.State == JobState.Running && job.Verification?.State != VerificationState.Verified)
+        /* A hash served by the same site as the file proves the copy is whole, not that the site is honest. */
+        var trusted = job.Verification is { State: VerificationState.Verified, FromSameServer: false };
+        if (request.RequireSha256 && job.State == JobState.Running && !trusted)
         {
             job.State = JobState.VerificationFailed;
-            job.Error = "No SHA-256 to check this file against, and its recipe needs one. The file was kept but not delivered.";
+            job.Error = job.Verification?.State == VerificationState.Verified
+                ? "Its only SHA-256 came from the same site as the file, and its recipe needs one you supplied. The file was kept but not delivered."
+                : "No SHA-256 to check this file against, and its recipe needs one. The file was kept but not delivered.";
+        }
+        /* A web download (any site can start one) only runs a server's command unasked when you vouched for the file with a hash. */
+        if (job.State == JobState.Running && !trusted && job.Deliveries.Any(d => d.RunAfterCommand))
+        {
+            foreach (var d in job.Deliveries) d.RunAfterCommand = false;
+            lock (job.TimelineSoFar)
+                job.TimelineSoFar.Add(new TimelineEvent(DateTime.Now, "Problem",
+                    "The after-delivery command won't run by itself: this download has no SHA-256 from you or a recipe. Run it from the server if you trust the file."));
         }
     }
 
@@ -892,6 +992,7 @@ public sealed class JobManager : IDisposable
             return;
         }
         try { File.Delete(marker); } catch (IOException) { }
+        SegmentedDownloader.ReleasePath(job.LocalPath);
         var final = SegmentedDownloader.UniquePath(job.LocalPath!);
         File.Move(part, final);
         job.LocalPath = final;
@@ -1089,6 +1190,8 @@ public sealed class JobManager : IDisposable
 
     public void Dispose()
     {
+        /* First: a job that stops below must not start the next queued one while the app exits. */
+        _closing = true;
         _scheduleTimer.Dispose();
         _saveTimer?.Dispose();
         /* Saved before pausing, so what was running comes back running. */

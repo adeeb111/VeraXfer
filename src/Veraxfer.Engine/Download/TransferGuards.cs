@@ -18,11 +18,15 @@ internal sealed class TrickleGuard
 {
     private readonly long _start = Stopwatch.GetTimestamp();
     private long _bytes;
+    private double _waited;
+
+    /// <summary>Time spent waiting for your own speed limit: the server's not to blame for it.</summary>
+    public void Waited(TimeSpan time) => _waited += time.TotalSeconds;
 
     public void Add(long bytes)
     {
         _bytes += bytes;
-        var seconds = Stopwatch.GetElapsedTime(_start).TotalSeconds;
+        var seconds = Stopwatch.GetElapsedTime(_start).TotalSeconds - _waited;
         if (seconds > 120 && _bytes / seconds < 1024)
             throw new IOException($"The server is sending too slowly ({_bytes / seconds:0} bytes/s for {seconds:0} s).");
     }

@@ -1,6 +1,6 @@
 name: quick-check
-# Development branches: does it build (security analyzers are errors) and does the style rule hold.
-# A few minutes, no test servers. The full CI runs on main, pull requests, releases and on demand.
+# Development branches: does it build (security analyzers are errors), does the style rule hold, and do the
+# tests that need no server pass. A few minutes, no test servers (those tests skip themselves). The full CI runs on main, pull requests, releases and on demand.
 on:
   push:
     branches-ignore: [main, security-status]
@@ -23,3 +23,5 @@ jobs:
         run: python3 tools/ci_checks.py
       - name: Build everything
         run: dotnet build Veraxfer.sln -c Release
+      - name: Tests (no servers)
+        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --no-build --blame-hang-timeout 5m --logger "console;verbosity=normal"

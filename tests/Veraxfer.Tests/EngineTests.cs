@@ -595,7 +595,7 @@ public class StoreTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "vxstore-" + Guid.NewGuid().ToString("N"));
     public StoreTests() => Directory.CreateDirectory(_dir);
-    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
 
     [Fact]
     public void Damaged_file_is_kept_and_the_last_good_copy_restored()

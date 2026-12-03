@@ -27,6 +27,8 @@ public static class SiteImport
             var group = server.Ancestors("Folder").Select(f => f.Nodes().OfType<XText>().FirstOrDefault()?.Value.Trim()).Where(s => !string.IsNullOrEmpty(s)).Reverse().ToList();
             var name = (string?)server.Element("Name") ?? host;
             var proto = (int?)server.Element("Protocol") ?? 0;
+            /* FileZilla's FTP (0, 6), SFTP (1) and FTPS (3, 4) only: its cloud and web kinds are not FTP and are left out. */
+            if (proto is not (0 or 1 or 3 or 4 or 6)) continue;
             var p = new DestinationProfile
             {
                 Name = string.Join(" / ", group.Append(name.Trim())),
@@ -37,7 +39,7 @@ public static class SiteImport
             };
             p.Port = (int?)server.Element("Port") is int port and > 0 and <= 65535 ? port : Default(p.Protocol);
             var keyFile = (string?)server.Element("Keyfile");
-            if ((int?)server.Element("Logontype") == 5 && !string.IsNullOrWhiteSpace(keyFile)) { p.Auth = AuthMethod.PrivateKey; p.KeyPath = keyFile.Trim(); }
+            if ((int?)server.Element("Logontype") == 5 && !string.IsNullOrWhiteSpace(keyFile)) { p.Auth = AuthMethod.PrivateKey; p.KeyPath = LocalKey(keyFile.Trim()); }
             list.Add(p);
         }
         return list;
@@ -131,7 +133,7 @@ public static class SiteImport
         };
         p.Port = int.TryParse(Get("PortNumber"), out var port) && port is > 0 and <= 65535 ? port : Default(p.Protocol);
         var key = Get("PublicKeyFile");
-        if (key.Length > 0) { p.Auth = AuthMethod.PrivateKey; p.KeyPath = key; }
+        if (key.Length > 0) { p.Auth = AuthMethod.PrivateKey; p.KeyPath = LocalKey(key); }
         return p;
     }
 
@@ -154,7 +156,7 @@ public static class SiteImport
             Port = int.TryParse(Get("PortNumber"), out var port) && port is > 0 and <= 65535 ? port : 22,
         };
         var key = Get("PublicKeyFile");
-        if (key.Length > 0) { p.Auth = AuthMethod.PrivateKey; p.KeyPath = key; }
+        if (key.Length > 0) { p.Auth = AuthMethod.PrivateKey; p.KeyPath = LocalKey(key); }
         return p;
     }
 
@@ -192,4 +194,7 @@ public static class SiteImport
         DeliveryProtocol.WebDav or DeliveryProtocol.S3 => 443,
         _ => 22,
     };
+
+    /// <summary>A key file on another computer is not brought in: opening it would sign in there with this Windows account.</summary>
+    private static string? LocalKey(string path) => TerminalCommand.IsNetworkPath(path) ? null : path;
 }

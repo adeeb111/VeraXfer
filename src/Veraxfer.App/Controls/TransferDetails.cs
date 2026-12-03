@@ -13,7 +13,10 @@ namespace Veraxfer.App.Controls;
 /// </summary>
 internal sealed class TransferDetails : Control
 {
-    private const int Pad = 16, GridCols = 24, GridRows = 6;
+    private const int GridCols = 24, GridRows = 6;
+    /* Sizes at 100% display scale, grown with the screen's scale so text never clips at 125% or 150%. */
+    private int P(int px) => (int)Math.Round(px * DeviceDpi / 96f);
+    private int Pad => P(16);
     private readonly JobManager _manager;
     private readonly PillButton _toggle = new() { Kind = PillKind.Secondary, Height = 34, IconGlyph = Glyph.Pause, Text = "Pause" };
     private readonly PillButton _folder = new() { Kind = PillKind.Secondary, Height = 34, IconGlyph = Glyph.Folder, Text = "Folder" };
@@ -52,6 +55,7 @@ internal sealed class TransferDetails : Control
     }
 
     public TransferJob? Job => _job;
+    private (TransferJob?, JobState) _folderCheckedFor;
 
     /// <summary>Show this transfer (or nothing); called on selection and twice a second while it moves.</summary>
     public void Refresh(TransferJob? job)
@@ -64,7 +68,12 @@ internal sealed class TransferDetails : Control
             _toggle.Enabled = toggle != null;
             _toggle.Text = toggle ?? "Done";
             _toggle.IconGlyph = toggle == "Pause" ? Glyph.Pause : toggle == null ? Glyph.Check : Glyph.Play;
-            _folder.Enabled = job.LocalPath is { } p ? File.Exists(p) : job.Request?.OutputFolder is { } f && Directory.Exists(f);
+            /* Asked of the disk only when the transfer or its state changes, not twice a second (a sleeping share can take seconds). */
+            if (_folderCheckedFor != (job, job.State))
+            {
+                _folderCheckedFor = (job, job.State);
+                _folder.Enabled = job.LocalPath is { } p ? File.Exists(p) : job.Request?.OutputFolder is { } f && Directory.Exists(f);
+            }
             ComputeGrid(job);
         }
         Invalidate();
@@ -75,11 +84,11 @@ internal sealed class TransferDetails : Control
     private void LayoutButtons()
     {
         var w = Width - Pad * 2;
-        const int y = Pad + 48, gap = 8, moreW = 42;
+        int y = Pad + P(48), gap = P(8), moreW = P(42), h = P(34);
         var half = (w - moreW - gap * 2) / 2;
-        _toggle.SetBounds(Pad, y, half, 34);
-        _folder.SetBounds(Pad + half + gap, y, half, 34);
-        _more.SetBounds(Pad + w - moreW, y, moreW, 34);
+        _toggle.SetBounds(Pad, y, half, h);
+        _folder.SetBounds(Pad + half + gap, y, half, h);
+        _more.SetBounds(Pad + w - moreW, y, moreW, h);
     }
 
     private int LinkIndex(string? id)
@@ -145,27 +154,27 @@ internal sealed class TransferDetails : Control
         var w = Width - Pad * 2;
         if (_job is not { } job)
         {
-            TextRenderer.DrawText(g, "Select a transfer to see its details.", Theme.Small, new Rectangle(Pad, Pad + 10, w, 40), Theme.Muted, flags | TextFormatFlags.WordBreak);
+            TextRenderer.DrawText(g, "Select a transfer to see its details.", Theme.Small, new Rectangle(Pad, Pad + P(10), w, P(40)), Theme.Muted, flags | TextFormatFlags.WordBreak);
             return;
         }
 
         /* Header: direction tile, name, from → to. */
         var up = job.Kind == JobKind.Upload || job.State == JobState.Delivering;
-        var tile = new RectangleF(Pad, Pad, 36, 36);
-        using (var path = Theme.Rounded(tile, 9))
+        var tile = new RectangleF(Pad, Pad, P(36), P(36));
+        using (var path = Theme.Rounded(tile, P(9)))
         using (var tb = new SolidBrush(up ? Theme.RowLine : Theme.AccentTint)) g.FillPath(tb, path);
         TextRenderer.DrawText(g, up ? "↑" : "↓", Theme.Title, Rectangle.Round(tile), up ? Theme.Muted : Theme.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-        TextRenderer.DrawText(g, job.DisplayName, Theme.Title, new Rectangle(Pad + 46, Pad - 1, w - 46, 22), Theme.Text, flags);
-        TextRenderer.DrawText(g, Route(job), Theme.Small, new Rectangle(Pad + 46, Pad + 20, w - 46, 18), Theme.Muted, flags | TextFormatFlags.PathEllipsis);
+        TextRenderer.DrawText(g, job.DisplayName, Theme.Title, new Rectangle(Pad + P(46), Pad - 1, w - P(46), P(22)), Theme.Text, flags);
+        TextRenderer.DrawText(g, Route(job), Theme.Small, new Rectangle(Pad + P(46), Pad + P(20), w - P(46), P(18)), Theme.Muted, flags | TextFormatFlags.PathEllipsis);
 
-        var y = Pad + 48 + 34 + 18;
+        var y = Pad + P(48) + P(34) + P(18);
 
         /* Pieces */
         var (done, total) = TransferText.Progress(job);
         Label(g, "PIECES", Pad, y);
         var summary = total > 0 ? $"{TransferRow.Format(done)} of {TransferRow.Format(total)}" : "";
-        TextRenderer.DrawText(g, summary, Theme.Small, new Rectangle(Pad, y - 2, w, 16), Theme.Muted, flags | TextFormatFlags.Right);
-        y += 18;
+        TextRenderer.DrawText(g, summary, Theme.Small, new Rectangle(Pad, y - 2, w, P(16)), Theme.Muted, flags | TextFormatFlags.Right);
+        y += P(18);
         var cell = (w - (GridCols - 1) * 2f) / GridCols;
         using (var empty = new SolidBrush(Theme.CellEmpty))
             for (var i = 0; i < _fill.Length; i++)
@@ -176,7 +185,7 @@ internal sealed class TransferDetails : Control
                 using var b = new SolidBrush(_fill[i] >= 0.999f ? Theme.LinkShade(_link[i]) : Color.FromArgb(150, Theme.LinkShade(_link[i])));
                 g.FillRectangle(b, r);
             }
-        y += (int)(GridRows * (cell + 2)) + 14;
+        y += (int)(GridRows * (cell + 2)) + P(14);
 
         /* Six numbers */
         var d = job.Downloader;
@@ -193,9 +202,9 @@ internal sealed class TransferDetails : Control
             ("DISK WRITE", d?.DiskBytesPerSecond is { } disk && disk > 0 ? $"{disk / 1e6:0} MB/s" : "—"),
         };
         var boxW = w / 2f;
-        const int boxH = 44;
+        var boxH = P(44);
         var grid = new RectangleF(Pad, y, w, boxH * 3);
-        using (var path = Theme.Rounded(grid, 8))
+        using (var path = Theme.Rounded(grid, P(8)))
         using (var pen = new Pen(Theme.Border))
         {
             g.DrawPath(pen, path);
@@ -205,30 +214,33 @@ internal sealed class TransferDetails : Control
         }
         for (var i = 0; i < stats.Length; i++)
         {
-            var x = Pad + (i % 2) * boxW + 10;
-            var top = y + (i / 2) * boxH + 6;
+            var x = Pad + (i % 2) * boxW + P(10);
+            var top = y + (i / 2) * boxH + P(6);
             Label(g, stats[i].K, (int)x, top);
-            TextRenderer.DrawText(g, stats[i].V, Theme.BodyStrong, new Rectangle((int)x, top + 14, (int)boxW - 14, 20), Theme.Text, flags);
+            TextRenderer.DrawText(g, stats[i].V, Theme.BodyStrong, new Rectangle((int)x, top + P(14), (int)boxW - P(14), P(20)), Theme.Text, flags);
         }
-        y += boxH * 3 + 14;
+        y += boxH * 3 + P(14);
 
         /* The Doctor, only when something is holding it back. */
         if (job.State is JobState.Running or JobState.Paused or JobState.Failed && job.CurrentVerdict() is { } verdict)
         {
-            var textRect = new Rectangle(Pad + 30, y + 9, w - 40, 0);
-            var size = TextRenderer.MeasureText(g, verdict.Text, Theme.Small, new Size(textRect.Width, 200), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-            var box = new RectangleF(Pad, y, w, Math.Min(96, size.Height + 18));
-            using (var path = Theme.Rounded(box, 8))
+            var size = TextRenderer.MeasureText(g, verdict.Text, Theme.Small, new Size(w - P(40), P(200)), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            var verdictH = Math.Min(P(96), size.Height + P(18));
+            /* On a short window the Doctor's verdict is kept in view, drawn over the bottom of the figures above it. */
+            if (y + verdictH > Height - Pad) y = Math.Max(P(48), Height - Pad - verdictH);
+            var textRect = new Rectangle(Pad + P(30), y + P(9), w - P(40), 0);
+            var box = new RectangleF(Pad, y, w, verdictH);
+            using (var path = Theme.Rounded(box, P(8)))
             {
                 using var b = new SolidBrush(Color.FromArgb(255, 247, 235));
                 g.FillPath(b, path);
                 using var p = new Pen(Color.FromArgb(251, 217, 166));
                 g.DrawPath(p, path);
             }
-            TextRenderer.DrawText(g, Glyph.Info, Theme.IconSmall, new Rectangle(Pad + 8, y + 9, 18, 18), Theme.Warning, TextFormatFlags.HorizontalCenter);
-            TextRenderer.DrawText(g, verdict.Text, Theme.Small, new Rectangle(textRect.X, textRect.Y, textRect.Width, (int)box.Height - 14), Theme.Text,
+            TextRenderer.DrawText(g, Glyph.Info, Theme.IconSmall, new Rectangle(Pad + P(8), y + P(9), P(18), P(18)), Theme.Warning, TextFormatFlags.HorizontalCenter);
+            TextRenderer.DrawText(g, verdict.Text, Theme.Small, new Rectangle(textRect.X, textRect.Y, textRect.Width, (int)box.Height - P(14)), Theme.Text,
                 TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
-            y += (int)box.Height + 14;
+            y += (int)box.Height + P(14);
         }
 
         /* Network links, each in its colour */
@@ -239,25 +251,25 @@ internal sealed class TransferDetails : Control
             if (links.Length > 0)
             {
                 Label(g, "LINKS", Pad, y);
-                y += 18;
+                y += P(18);
                 foreach (var (id, linkSpeed) in links)
                 {
-                    using (var dot = new SolidBrush(Theme.LinkShade(LinkIndex(id)))) g.FillEllipse(dot, Pad, y + 5, 8, 8);
+                    using (var dot = new SolidBrush(Theme.LinkShade(LinkIndex(id)))) g.FillEllipse(dot, Pad, y + P(5), P(8), P(8));
                     var name = d.LinkNames.GetValueOrDefault(id, id);
-                    TextRenderer.DrawText(g, name, Theme.Small, new Rectangle(Pad + 14, y, w - 110, 18), Theme.Text, flags);
-                    TextRenderer.DrawText(g, linkSpeed > 0 ? Units.Speed(linkSpeed).Trim() : "idle", Theme.Numbers, new Rectangle(Pad, y, w, 18), Theme.Text, flags | TextFormatFlags.Right);
-                    y += 20;
-                    if (y > Height - 40) break;
+                    TextRenderer.DrawText(g, name, Theme.Small, new Rectangle(Pad + P(14), y, w - P(110), P(18)), Theme.Text, flags);
+                    TextRenderer.DrawText(g, linkSpeed > 0 ? Units.Speed(linkSpeed).Trim() : "idle", Theme.Numbers, new Rectangle(Pad, y, w, P(18)), Theme.Text, flags | TextFormatFlags.Right);
+                    y += P(20);
+                    if (y > Height - P(40)) break;
                 }
-                y += 10;
+                y += P(10);
             }
         }
 
         /* Destinations */
-        if (job.Deliveries.Count > 0 && y < Height - 40)
+        if (job.Deliveries.Count > 0 && y < Height - P(40))
         {
             Label(g, "SERVERS", Pad, y);
-            y += 18;
+            y += P(18);
             foreach (var r in job.Deliveries)
             {
                 var (mark, colour) = r.Step switch
@@ -267,23 +279,23 @@ internal sealed class TransferDetails : Control
                     DeliveryStep.Waiting => ("·", Theme.Muted),
                     _ => ("›", Theme.Accent),
                 };
-                TextRenderer.DrawText(g, mark, Theme.BodyStrong, new Rectangle(Pad, y, 14, 18), colour, flags);
-                TextRenderer.DrawText(g, r.Destination.Name, Theme.Small, new Rectangle(Pad + 16, y, 110, 18), Theme.Text, flags);
-                TextRenderer.DrawText(g, TransferText.DeliveryLine(r), Theme.Small, new Rectangle(Pad + 128, y, w - 128, 18), Theme.Muted, flags);
-                y += 20;
-                if (y > Height - 40) break;
+                TextRenderer.DrawText(g, mark, Theme.BodyStrong, new Rectangle(Pad, y, P(14), P(18)), colour, flags);
+                TextRenderer.DrawText(g, r.Destination.Name, Theme.Small, new Rectangle(Pad + P(16), y, P(110), P(18)), Theme.Text, flags);
+                TextRenderer.DrawText(g, TransferText.DeliveryLine(r), Theme.Small, new Rectangle(Pad + P(128), y, w - P(128), P(18)), Theme.Muted, flags);
+                y += P(20);
+                if (y > Height - P(40)) break;
             }
-            y += 10;
+            y += P(10);
         }
 
         /* Checksum */
-        if (y < Height - 24)
+        if (y < Height - P(24))
         {
             Label(g, "SHA-256", Pad, y);
             var hash = job.LocalSha256 is { Length: > 16 } h ? $"{h[..8]}…{h[^8..]}"
                 : job.Request?.ExpectedSha256 != null ? "expected hash given · checked when done"
                 : job.State == JobState.Completed ? "not checked" : "worked out when done";
-            TextRenderer.DrawText(g, hash, Theme.Small, new Rectangle(Pad + 70, y - 2, w - 70, 18), Theme.Muted, flags | TextFormatFlags.Right);
+            TextRenderer.DrawText(g, hash, Theme.Small, new Rectangle(Pad + P(70), y - 2, w - P(70), P(18)), Theme.Muted, flags | TextFormatFlags.Right);
         }
     }
 

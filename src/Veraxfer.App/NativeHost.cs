@@ -64,15 +64,19 @@ internal static class NativeHost
                 userAgent = Str("userAgent", 512),
             });
 
+            /* Never "ok" for a message the app would refuse as too large. */
+            if (Encoding.UTF8.GetByteCount(payload) + 5 > MainForm.MaxHandoffBytes) return new { ok = false, error = "too large" };
             if (Program.TrySend("json\n" + payload)) return new { ok = true };
 
             // App not running: start it, then retry for up to 10 s.
             var exe = Environment.ProcessPath;
-            if (exe != null) Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false });
+            if (exe != null) StartOutsideBrowser(exe);
             for (var i = 0; i < 20; i++)
             {
                 Thread.Sleep(500);
-                if (Program.TrySend("json\n" + payload)) return new { ok = true };
+                /* Never "ok" for a message the app would refuse as too large. */
+            if (Encoding.UTF8.GetByteCount(payload) + 5 > MainForm.MaxHandoffBytes) return new { ok = false, error = "too large" };
+            if (Program.TrySend("json\n" + payload)) return new { ok = true };
             }
             return new { ok = false, error = "app did not start" };
         }
@@ -81,6 +85,59 @@ internal static class NativeHost
             return new { ok = false, error = "bad message" };
         }
     }
+
+    /// <summary>
+    /// Starts the app so it outlives this host. Firefox runs its native hosts in a job that is closed
+    /// (with every process in it) when the host exits, so the app leaves that job; and it inherits none
+    /// of the host's handles (the browser's message pipes). Falls back to a plain start where the job
+    /// does not allow leaving it.
+    /// </summary>
+    private static void StartOutsideBrowser(string exe)
+    {
+        var si = new StartupInfo { cb = System.Runtime.InteropServices.Marshal.SizeOf<StartupInfo>() };
+        var cmd = new StringBuilder("\"" + exe + "\"");
+        foreach (var flags in new[] { CreateBreakawayFromJob | CreateNewProcessGroup, CreateNewProcessGroup })
+        {
+            if (CreateProcess(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, flags, IntPtr.Zero, Path.GetDirectoryName(exe), ref si, out var pi))
+            {
+                CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);
+                return;
+            }
+        }
+        Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false });
+    }
+
+    private const uint CreateBreakawayFromJob = 0x01000000, CreateNewProcessGroup = 0x00000200;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private struct StartupInfo
+    {
+        public int cb;
+        public string? lpReserved, lpDesktop, lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct ProcessInformation
+    {
+        public IntPtr hProcess, hThread;
+        public int dwProcessId, dwThreadId;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true, EntryPoint = "CreateProcessW")]
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CreateProcess(string app, StringBuilder cmd, IntPtr pa, IntPtr ta,
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] bool inherit,
+        uint flags, IntPtr env, string? dir, ref StartupInfo si, out ProcessInformation pi);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr h);
 
     private static string? Read(Stream s)
     {
@@ -189,14 +246,35 @@ internal static class NativeHost
         return k.GetValueNames().Select(n => k.GetValue(n) as string).Any(v => v == id || (wildcard && v == "*"));
     }
 
-    public static bool IsRegistered()
+    /// <summary>Connected only when a browser's registration points at this copy of VeraXfer (a moved or reinstalled exe is not).</summary>
+    public static bool IsRegistered() =>
+        RegisteredExe() is { } exe && string.Equals(Path.GetFullPath(exe), Environment.ProcessPath is { } me ? Path.GetFullPath(me) : null, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The exe the browsers were told to start, or null when none is registered.</summary>
+    private static string? RegisteredExe()
     {
-        /* Connected if either browser is (Register writes both). */
         foreach (var browser in new[] { @"Software\Google\Chrome", @"Software\Microsoft\Edge" })
         {
             using var k = Registry.CurrentUser.OpenSubKey(browser + @"\NativeMessagingHosts\" + HostName);
-            if (k?.GetValue("") is string p && File.Exists(p)) return true;
+            if (k?.GetValue("") is not string manifest || !File.Exists(manifest)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(manifest));
+                if (doc.RootElement.TryGetProperty("path", out var path) && path.GetString() is { Length: > 0 } exe) return exe;
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException) { }
         }
-        return false;
+        return null;
+    }
+
+    /// <summary>
+    /// At start: when the browser connection was turned on from another copy of VeraXfer (the portable zip, then
+    /// the installer), it is pointed at this one, so links from the browser keep arriving.
+    /// </summary>
+    public static void RepairIfMoved()
+    {
+        if (RegisteredExe() is null || IsRegistered()) return;
+        try { Register(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Security.SecurityException) { }
     }
 }

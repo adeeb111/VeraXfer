@@ -9,6 +9,15 @@ namespace Veraxfer.App;
 
 internal static class Ui
 {
+    /// <summary>A menu made for one click: freed once it closes, so right-clicking all day doesn't pile up windows.</summary>
+    public static ContextMenuStrip OneShot()
+    {
+        var menu = new ContextMenuStrip();
+        /* After the click handler has run: Closed comes before ItemClicked's action finishes on some paths. */
+        menu.Closed += (_, _) => SynchronizationContext.Current?.Post(_ => menu.Dispose(), null);
+        return menu;
+    }
+
     /// <summary>Clipboard text, or null when another app is holding the clipboard (never an error dialog).</summary>
     public static string? TryClipboardText()
     {
@@ -75,6 +84,14 @@ internal static class Ui
             using (var line = new Pen(Theme.RowLine)) g.DrawLine(line, cell.Left, cell.Bottom - 1, cell.Right, cell.Bottom - 1);
             var folder = e.Item.Tag is DirectoryInfo or RemoteEntry { IsDirectory: true };
             var x = cell.X + 10;
+            if (e.ColumnIndex == 0 && lv.CheckBoxes)
+            {
+                /* Ticked lists (clean up, send to many, links…) must show what is ticked: drawn like Windows does. */
+                var state = e.Item.Checked ? System.Windows.Forms.VisualStyles.CheckBoxState.CheckedNormal : System.Windows.Forms.VisualStyles.CheckBoxState.UncheckedNormal;
+                var size = CheckBoxRenderer.GetGlyphSize(g, state);
+                CheckBoxRenderer.DrawCheckBox(g, new Point(cell.X + 6, cell.Y + (cell.Height - size.Height) / 2), state);
+                x = cell.X + 6 + size.Width + 8;
+            }
             if (e.ColumnIndex == 0 && (folder || e.Item.Tag is FileInfo or RemoteEntry))
             {
                 TextRenderer.DrawText(g, folder ? "\uE8B7" : "\uE7C3", Theme.IconSmall, new Rectangle(x - 2, cell.Y, 18, cell.Height),
@@ -82,12 +99,17 @@ internal static class Ui
                 x += 22;
             }
             var right = lv.Columns[e.ColumnIndex].TextAlign == HorizontalAlignment.Right;
-            var colour = e.ColumnIndex == 0 ? e.Item.ForeColor : e.Item.ForeColor == Theme.Text ? Theme.Muted : e.Item.ForeColor;
+            /* A cell's own colour (certificate expiry, check results) wins; otherwise secondary columns are muted. */
+            var colour = e.ColumnIndex == 0 ? e.Item.ForeColor
+                : !e.Item.UseItemStyleForSubItems && e.SubItem.ForeColor != lv.ForeColor ? e.SubItem.ForeColor
+                : e.Item.ForeColor == Theme.Text ? Theme.Muted : e.Item.ForeColor;
             TextRenderer.DrawText(g, e.SubItem.Text, folder && e.ColumnIndex == 0 ? Theme.BodyStrong : Theme.Body,
                 new Rectangle(x, cell.Y, Math.Max(0, cell.Right - x - 8), cell.Height), colour,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine
                 | (right ? TextFormatFlags.Right : TextFormatFlags.Left));
         };
+        /* The tick changes before Windows repaints the row; make sure it does. */
+        lv.ItemChecked += (_, e) => lv.Invalidate(e.Item.Bounds);
         lv.GotFocus += (_, _) => lv.Invalidate();
         lv.LostFocus += (_, _) => lv.Invalidate();
         return lv;
@@ -103,6 +125,28 @@ internal static class Ui
     }
 
     public static FlowLayoutPanel Row() => new() { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = new Padding(0, 4, 0, 4) };
+
+    /// <summary>A tooltip that goes away with its control (a ToolTip made per control and never disposed keeps a window alive).</summary>
+    public static void Tip(Control c, string text)
+    {
+        var tip = new ToolTip();
+        tip.SetToolTip(c, text);
+        c.Disposed += (_, _) => tip.Dispose();
+    }
+
+    /// <summary>A row of buttons that wraps onto a second line when the view is narrower than the row, so none is cut off.</summary>
+    public static FlowLayoutPanel WrapRow(Control host)
+    {
+        var row = new FlowLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true, Margin = new Padding(0, 4, 0, 4),
+        };
+        void Fit() => row.MaximumSize = new Size(Math.Max(200, host.ClientSize.Width - host.Padding.Horizontal - 8), 0);
+        host.Resize += (_, _) => Fit();
+        Fit();
+        return row;
+    }
 }
 
 /// <summary>Links with their speed lanes, metered consent, speed limit and Compare links.</summary>
@@ -143,7 +187,7 @@ internal sealed class NetworkView : Panel
         Label Icon(string glyph, string tip)
         {
             var l = new Label { Text = glyph, Font = Theme.Icon, AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(0, 6, 4, 0) };
-            new ToolTip().SetToolTip(l, tip);
+            Ui.Tip(l, tip);
             return l;
         }
         Label Unit() => new() { Text = "Mbps", AutoSize = true, Padding = new Padding(4, 6, 16, 0) };
@@ -196,15 +240,23 @@ internal sealed class NetworkView : Panel
 
     private static string Short(string? text) => text is { Length: > 80 } ? text[..80] + "…" : text ?? "";
 
-    private void RebuildLinks()
+    private int _linksRead;
+
+    /// <summary>Reads the links off the window's thread (adapters can take seconds to answer), then rebuilds the rows.</summary>
+    private async void RebuildLinks()
     {
+        var mine = ++_linksRead;
+        IReadOnlyList<LinkInfo> links;
+        try { links = await Task.Run(() => _manager.Links.Discover()); }
+        catch (System.Net.NetworkInformation.NetworkInformationException) { return; }
+        /* A newer read or a closed view wins. */
+        if (mine != _linksRead || IsDisposed) return;
         _links.SuspendLayout();
-        /* Removed rows are disposed, not left holding window handles. */
+        /* Removed rows are disposed, not left holding window handles (or their tooltips). */
         var old = _links.Controls.Cast<Control>().ToList();
         _links.Controls.Clear();
         foreach (var c in old) c.Dispose();
         _lanes.Clear();
-        var links = _manager.Links.Discover();
         if (links.Count == 0) _links.Controls.Add(Ui.Note("No network links with a gateway were found."));
         foreach (var link in links)
         {
@@ -231,7 +283,7 @@ internal sealed class NetworkView : Panel
                 Minimum = 0, Maximum = 100000, DecimalPlaces = 1, Width = 70, Location = new Point(RowWidth - 474, 20), Anchor = AnchorStyles.Top | AnchorStyles.Right,
                 Value = (decimal)(_manager.Settings.LinkLimitsMbps.TryGetValue(linkId, out var cap) ? cap : 0),
             };
-            new ToolTip().SetToolTip(own, $"Download limit for {link.Name} only, in Mbps. 0 = no limit of its own.");
+            Ui.Tip(own, $"Download limit for {link.Name} only, in Mbps. 0 = no limit of its own.");
             own.ValueChanged += (_, _) => { _manager.SetLinkLimit(linkId, own.Value > 0 ? (double)own.Value : null); _manager.SaveSettings(); };
             row.Controls.Add(own);
             row.Controls.Add(new Label { Text = "Mbps", AutoSize = true, Location = new Point(RowWidth - 400, 23), BackColor = Theme.Surface, ForeColor = Theme.Muted, Anchor = AnchorStyles.Top | AnchorStyles.Right });
@@ -265,6 +317,8 @@ internal sealed class DestinationsView : Panel
     private readonly JobManager _manager;
     /// <summary>"Lab server…" in the Devices menu: the window shows it in Explorer's bottom panel.</summary>
     public event EventHandler? LabServerRequested;
+    /// <summary>"Deployment Studio…" in the Devices menu.</summary>
+    public event EventHandler? DeploymentRequested;
     private readonly ListView _list = Ui.List(("Name", 160), ("Protocol", 80), ("Server", 220), ("Folder", 180), ("Sign-in", 150), ("Jump host", 120), ("Minimum check", 110));
     private readonly Label _status = Ui.Note("");
 
@@ -272,12 +326,12 @@ internal sealed class DestinationsView : Panel
     {
         _manager = manager;
         BackColor = Theme.Background;
-        var buttons = Ui.Row();
+        var buttons = Ui.WrapRow(this);
         var add = Ui.Button("Add server", primary: true);
         var edit = Ui.Button("Edit");
         var remove = Ui.Button("Remove");
         var test = Ui.Button("Server Doctor", width: 140, icon: Glyph.Shield);
-        new ToolTip().SetToolTip(test, "Check everything a transfer needs from this server: reach, sign-in, security, folder, space, verification.");
+        Ui.Tip(test, "Check everything a transfer needs from this server: reach, sign-in, security, folder, space, verification.");
         var forget = Ui.Button("Forget password", width: 140);
         forget.Click += (_, _) =>
         {
@@ -305,20 +359,21 @@ internal sealed class DestinationsView : Panel
         };
         test.Click += (_, _) => { if (Selected() is { } sp) { using var dlg = new ServerDoctorDialog(_manager, sp); dlg.ShowDialog(this); } };
         var recipes = Ui.Button("Recipes", width: 110, icon: Glyph.List);
-        new ToolTip().SetToolTip(recipes, "Saved ways to handle a download: folder, SHA-256 rule, servers, backup.");
+        Ui.Tip(recipes, "Saved ways to handle a download: folder, SHA-256 rule, servers, backup.");
         recipes.Click += (_, _) => { using (var dlg = new RecipesDialog(_manager)) dlg.ShowDialog(this); Reload(); };
         var import = Ui.Button("Import", width: 100, icon: Glyph.Import);
-        new ToolTip().SetToolTip(import, "Add the servers saved in FileZilla, WinSCP or PuTTY. Passwords aren't imported.");
+        Ui.Tip(import, "Add the servers saved in FileZilla, WinSCP or PuTTY. Passwords aren't imported.");
         import.Click += (_, _) =>
         {
             using var dlg = new ImportSitesDialog(_manager);
             if (dlg.ShowDialog(this) == DialogResult.OK) { _status.Text = $"Added {dlg.Added} server{(dlg.Added == 1 ? "" : "s")}."; Reload(); }
         };
         var devices = Ui.Button("Devices", width: 120, icon: Glyph.More);
-        new ToolTip().SetToolTip(devices, "Tools for groups of servers and network devices.");
+        Ui.Tip(devices, "Tools for groups of servers and network devices.");
         devices.Click += (_, _) =>
         {
-            var menu = new ContextMenuStrip();
+            var menu = Ui.OneShot();
+            menu.Items.Add("Deployment Studio…", null, (_, _) => DeploymentRequested?.Invoke(this, EventArgs.Empty));
             menu.Items.Add("Send to many…", null, (_, _) => { using var dlg = new SendManyDialog(_manager); if (dlg.ShowDialog(this) == DialogResult.OK) _status.Text = "Added to Transfers."; });
             menu.Items.Add("Check devices…", null, (_, _) => { using var dlg = new FleetCheckDialog(_manager); dlg.ShowDialog(this); });
             menu.Items.Add("Run script…", null, (_, _) => { using var dlg = new ScriptRunDialog(_manager); dlg.ShowDialog(this); });
@@ -438,8 +493,9 @@ internal sealed partial class ExplorerView : Panel
             if (_remote.SelectedItems.Count == 1 && _remote.SelectedItems[0].Tag is RemoteEntry { IsDirectory: true } e) await LoadRemoteAsync(e.FullPath);
         };
         _local.Columns[1].TextAlign = _remote.Columns[1].TextAlign = HorizontalAlignment.Right;
-        _local.Resize += (_, _) => FitColumns(_local);
-        _remote.Resize += (_, _) => FitColumns(_remote);
+        /* ClientSizeChanged too: a scrollbar appearing narrows the list without a Resize. */
+        _local.ClientSizeChanged += (_, _) => FitColumns(_local);
+        _remote.ClientSizeChanged += (_, _) => FitColumns(_remote);
         SetUpDragAndDrop();
         SetUpFileManager();
 
@@ -478,7 +534,7 @@ internal sealed partial class ExplorerView : Panel
         var title = new Label { Text = Glyph.Pc, Font = Theme.Icon, ForeColor = Theme.Muted, AutoSize = false, Size = new Size(22, 38), TextAlign = ContentAlignment.MiddleCenter, BackColor = Theme.Surface };
         var name = new Label { Text = "This PC", Font = Theme.BodyStrong, ForeColor = Theme.Text, AutoSize = true, BackColor = Theme.Surface };
         var up = IconButton(Glyph.Up, "Up one folder (Backspace)");
-        up.Click += (_, _) => { var parent = Directory.GetParent(_localPath.Text); if (parent != null) LoadLocal(parent.FullName); };
+        up.Click += (_, _) => LocalUp();
         _localPath.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; LoadLocal(_localPath.Text); } };
         var path = new RoundedInput(_localPath);
         var filter = new RoundedInput(_localFilter) { Width = 110 };
@@ -550,7 +606,12 @@ internal sealed partial class ExplorerView : Panel
         var more = IconButton(Glyph.More, "More: edit a server file, clean up backups");
         more.Click += (_, _) =>
         {
-            var menu = new ContextMenuStrip();
+            var menu = Ui.OneShot();
+            /* Also here: on a short window the column has no room for their own buttons. */
+            menu.Items.Add("Compare the two folders", null, async (_, _) => await CompareAsync());
+            menu.Items.Add("Sync this PC's folder to the server…", null, (_, _) => OpenSync());
+            menu.Items.Add("Open a terminal (SSH)", null, (_, _) => OpenTerminal());
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Edit the selected server file", null, async (_, _) => await EditAsync());
             menu.Items.Add("Clean up backups here…", null, (_, _) =>
             {
@@ -565,14 +626,32 @@ internal sealed partial class ExplorerView : Panel
         foreach (var c in stack) { c.BackColor = c == line ? Theme.Border : Theme.Background; col.Controls.Add(c); }
         col.Resize += (_, _) =>
         {
-            var heights = new[] { 48, 18, 48, 18, 1, 38, 38, 38, 38 };
-            var gaps = new[] { 4, 14, 4, 14, 14, 8, 8, 8, 0 };
-            var total = heights.Sum() + gaps.Sum();
-            var y = Math.Max(8, (col.Height - total) / 2);
+            /* Three layouts, roomiest first, so nothing is ever drawn below the visible area (or reachable by Tab
+               while out of sight). Compare, Sync and Terminal are also in More, so the smallest keeps them reachable. */
+            int[][] layouts =
+            {
+                new[] { 48, 18, 48, 18, 1, 38, 38, 38, 38 },
+                new[] { 40, 0, 40, 0, 0, 34, 34, 34, 34 },
+                new[] { 34, 0, 34, 0, 0, 0, 0, 0, 34 },
+            };
+            int[][] spacing =
+            {
+                new[] { 4, 14, 4, 14, 14, 8, 8, 8, 0 },
+                new[] { 6, 0, 10, 0, 0, 6, 6, 6, 0 },
+                new[] { 6, 0, 10, 0, 0, 0, 0, 0, 0 },
+            };
+            var pick = 0;
+            while (pick < layouts.Length - 1 && layouts[pick].Sum() + spacing[pick].Sum() + 16 > col.Height) pick++;
+            var heights = layouts[pick];
+            var gaps = spacing[pick];
+            var y = Math.Max(8, (col.Height - heights.Sum() - gaps.Sum()) / 2);
             for (var i = 0; i < stack.Length; i++)
             {
                 var c = stack[i];
-                var w = c is Label ? col.Width : c.Width;
+                c.Visible = heights[i] > 0;
+                if (!c.Visible) continue;
+                /* The buttons are square: their width follows the layout's height. */
+                var w = c is Label ? col.Width : c is PillButton ? heights[i] : c.Width;
                 c.SetBounds((col.Width - w) / 2, y, w, heights[i]);
                 y += heights[i] + gaps[i];
             }
@@ -585,71 +664,137 @@ internal sealed partial class ExplorerView : Panel
         Text = text, Font = Theme.Tiny, ForeColor = Theme.Muted, AutoSize = false, TextAlign = ContentAlignment.TopCenter,
     };
 
-    private void LoadLocal(string path)
+    private int _localRead;
+
+    /// <summary>
+    /// Lists a folder on this PC off the window's thread (a network drive or a folder of 50,000 files can take a while);
+    /// the newest request wins if several are made before one finishes.
+    /// </summary>
+    private async void LoadLocal(string path)
     {
+        var mine = ++_localRead;
         try
         {
-            var dir = new DirectoryInfo(path);
-            _localItems = dir.GetFileSystemInfos().ToList();
+            var (full, items) = await Task.Run(() =>
+            {
+                var dir = new DirectoryInfo(path);
+                return (dir.FullName, dir.GetFileSystemInfos().ToList());
+            });
+            if (mine != _localRead || IsDisposed) return;
+            _localItems = items;
+            _localPath.Text = full;
             RenderLocal();
-            _localPath.Text = dir.FullName;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
         {
-            _status.Text = ex.Message;
+            if (mine == _localRead && !IsDisposed) _status.Text = ex.Message;
         }
     }
 
     private async Task ConnectAsync() { if (_profile != null) await ConnectAsync(_profile); }
 
     /// <summary>Opens this server in the current tab (a reconnect when the tab already had one).</summary>
+    private bool _connecting;
+
     private async Task ConnectAsync(DestinationProfile p)
     {
         if (_manager.TargetFactory == null) return;
-        if (_target != null) { await _target.DisposeAsync(); _target = null; }
+        /* One connect at a time: Enter in another box or a Saved pick while connecting is ignored, not a second race. */
+        if (_connecting) { _status.Text = "Still connecting…"; return; }
+        _connecting = true;
+        _qcGo.Enabled = false;
+        /* The tab this connect belongs to. If you switch or close tabs meanwhile, the result goes to that tab only. */
+        var tab = _tabs[_tab];
+        var old = tab.Target;
+        tab.Target = null;
+        tab.Caps = null;
+        tab.Profile = p;
+        _target = null;
         _profile = p;
         _remoteName.Text = p.Name;
         _status.Text = $"Connecting to {p.Host}…";
-        _qcGo.Enabled = false;
+        IDeliveryTarget? target = null;
         try
         {
-            _target = _manager.TargetFactory(p);
-            var caps = await _target.PreflightAsync(0, CancellationToken.None);
-            _tabs[_tab].Caps = caps;
-            await LoadRemoteAsync(p.RemoteFolder);
-            _status.Text = $"Connected to {p.Name}";
+            /* The old connection closes once whatever still uses it has finished. */
+            if (old != null) _ = DisposeWhenFreeAsync(old);
+            target = _manager.TargetFactory(p);
+            var caps = await target.PreflightAsync(0, CancellationToken.None);
+            if (!_tabs.Contains(tab) || tab.Profile != p)
+            {
+                /* The tab was closed or pointed elsewhere while this connected: nobody wants this connection. */
+                await target.DisposeAsync();
+                return;
+            }
+            tab.Target = target;
+            tab.Caps = caps;
+            tab.Folder = p.RemoteFolder;
+            if (_tabs[_tab] == tab)
+            {
+                _target = target;
+                await LoadRemoteAsync(p.RemoteFolder);
+                _status.Text = $"Connected to {p.Name}";
+            }
         }
         catch (Exception ex)
         {
-            _status.Text = ex.Message;
-            _target = null;
+            /* Any server error (SSH, FTP, network, refused key) is shown; the half-open connection is closed. */
+            if (target != null && tab.Target != target) await target.DisposeAsync();
+            if (_tabs[_tab] == tab) _status.Text = ex.Message;
         }
-        finally { _qcGo.Enabled = true; }
+        finally
+        {
+            _connecting = false;
+            _qcGo.Enabled = true;
+        }
+        /* Every tab's name and dot are redrawn, also when this one finished connecting in the background. */
         RenderTabs();
     }
 
+    private int _remoteRead;
+    /// <summary>The server folder the right pane really shows (the box may hold something typed but not opened).</summary>
+    private string? _remoteShown;
+
     private async Task LoadRemoteAsync(string folder)
     {
-        if (_target == null) { _status.Text = "Type a server above and press Enter, or pick one from Saved."; return; }
+        if (_target is not { } target) { _status.Text = "Type a server above and press Enter, or pick one from Saved."; return; }
+        using var use = InUse(target);
+        /* The listing belongs to this tab, this connection and this request: if you switch tabs, close one or open
+           another folder before it arrives, it is dropped instead of showing one server's files in another's tab. */
+        var tab = _tabs.Count > _tab ? _tabs[_tab] : null;
+        var mine = ++_remoteRead;
+        bool Current() => mine == _remoteRead && _target == target && (_tabs.Count > _tab ? _tabs[_tab] : null) == tab && !IsDisposed;
         try
         {
-            var entries = await _target.ListAsync(folder, CancellationToken.None);
+            var entries = await target.ListAsync(folder, CancellationToken.None);
+            if (!Current()) return;
             _remoteItems = entries;
+            _remoteShown = folder;
             RenderRemote();
             _remotePath.Text = folder;
             if (entries.Count >= RemoteLimits.MaxListing) _status.Text = $"Showing the first {RemoteLimits.MaxListing:N0} items in this folder.";
         }
-        catch (Exception ex) { _status.Text = ex.Message; }
+        catch (Exception ex)
+        {
+            if (!Current()) return;
+            _status.Text = ex.Message;
+            /* The box goes back to the folder actually shown, so the next upload or new folder never lands in a typo. */
+            if (_remoteShown != null) _remotePath.Text = _remoteShown;
+        }
     }
 
     private async Task CompareAsync()
     {
-        if (_target == null || _profile is not { } p) { _status.Text = "Open a server first."; return; }
+        if (_target is not { } target || _profile is not { } p) { _status.Text = "Open a server first."; return; }
+        using var use = InUse(target);
         var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
+        var local = _localPath.Text;
         try
         {
-            var remote = await _target.ListAsync(folder, CancellationToken.None);
-            using var dlg = new CompareDialog(_manager, _target, Clone(p, folder), _localPath.Text, remote);
+            /* This server for the whole compare, even if you switch tabs while it lists. */
+            var remote = await target.ListAsync(folder, CancellationToken.None);
+            if (IsDisposed) return;
+            using var dlg = new CompareDialog(_manager, target, Clone(p, folder), local, remote);
             dlg.ShowDialog(this);
         }
         /* Any server error (SSH, FTP, network) is shown, like the folder listing does. */
@@ -658,18 +803,20 @@ internal sealed partial class ExplorerView : Panel
 
     private void OpenSync()
     {
-        if (_target == null || _profile is not { } p) { _status.Text = "Open a server first."; return; }
+        if (_target is not { } target || _profile is not { } p) { _status.Text = "Open a server first."; return; }
+        using var use = InUse(target);
         var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
-        using var dlg = new SyncDialog(_manager, _target, p, _localPath.Text, folder);
+        using var dlg = new SyncDialog(_manager, target, p, _localPath.Text, folder);
         dlg.ShowDialog(this);
-        RefreshWhenDone(folder);
+        RefreshWhenDone(folder, target);
     }
 
     private async Task EditAsync()
     {
-        if (_target == null || _profile is not { } p) { _status.Text = "Open a server first."; return; }
+        if (_target is not { } target || _profile is not { } p) { _status.Text = "Open a server first."; return; }
         if (_remote.SelectedItems.Count != 1 || _remote.SelectedItems[0].Tag is not RemoteEntry e) { _status.Text = "Select one server file to edit."; return; }
-        try { _status.Text = await RemoteEdit.OpenAsync(this, _manager, p, _target, e); }
+        using var use = InUse(target);
+        try { _status.Text = await RemoteEdit.OpenAsync(this, _manager, p, target, e); }
         /* Any server error (SSH, FTP, network) or a refused name is shown, like the folder listing does. */
         catch (Exception ex) { _status.Text = ex.Message; }
     }
@@ -683,9 +830,12 @@ internal sealed partial class ExplorerView : Panel
             var args = TerminalCommand.SshArguments(p);
             /* Windows Terminal when it is installed, else the classic console. One argument per item, no shell. */
             var wt = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "wt.exe");
-            var psi = File.Exists(wt) ? new System.Diagnostics.ProcessStartInfo(wt) : new System.Diagnostics.ProcessStartInfo("ssh.exe");
+            /* Windows' own ssh by its full path: a bare name would also be looked for in the current folder (often Downloads). */
+            var ssh = Path.Combine(Environment.SystemDirectory, "OpenSSH", "ssh.exe");
+            if (!File.Exists(ssh)) { _status.Text = "Windows' SSH client isn't installed (Settings › Optional features › OpenSSH Client)."; return; }
+            var psi = File.Exists(wt) ? new System.Diagnostics.ProcessStartInfo(wt) : new System.Diagnostics.ProcessStartInfo(ssh);
             psi.UseShellExecute = false;
-            if (File.Exists(wt)) { psi.ArgumentList.Add("--title"); psi.ArgumentList.Add(p.Name); psi.ArgumentList.Add("ssh.exe"); }
+            if (File.Exists(wt)) { psi.ArgumentList.Add("--title"); psi.ArgumentList.Add(TerminalCommand.Title(p.Name)); psi.ArgumentList.Add(ssh); }
             foreach (var a in args) psi.ArgumentList.Add(a);
             System.Diagnostics.Process.Start(psi);
             var known = _manager.HostKeys.Known(p.Host, p.Port);
@@ -730,19 +880,19 @@ internal sealed class HistoryView : Panel
     {
         _manager = manager;
         BackColor = Theme.Background;
-        var buttons = Ui.Row();
+        var buttons = Ui.WrapRow(this);
         buttons.Dock = DockStyle.Top;
         var receipt = Ui.Button("File Passport", width: 140, icon: Glyph.Shield);
-        new ToolTip().SetToolTip(receipt, "Save a receipt signed with this PC's key. Anyone can check it with vxcli verify-receipt.");
+        Ui.Tip(receipt, "Save a receipt signed with this PC's key. Anyone can check it with vxcli verify-receipt.");
         var timeline = Ui.Button("Time Machine", width: 130, icon: Glyph.History);
-        new ToolTip().SetToolTip(timeline, "Speed over time and what happened, with a diagnostic report to send.");
+        Ui.Tip(timeline, "Speed over time and what happened, with a diagnostic report to send.");
         timeline.Click += (_, _) => { if (Selected() is { } t) { using var dlg = new TimelineDialog(t); dlg.ShowDialog(this); } };
         _list.DoubleClick += (_, _) => { if (Selected() is { } t) { using var dlg = new TimelineDialog(t); dlg.ShowDialog(this); } };
         var check = Ui.Button("Check for update", width: 150, icon: Glyph.Shield);
-        new ToolTip().SetToolTip(check, "Newer version and known security issues. Runs only when you click; GitHub release files get both checks.");
+        Ui.Tip(check, "Newer version and known security issues. Runs only when you click; GitHub release files get both checks.");
         check.Click += (_, _) => { if (Selected() is { } c) { using var dlg = new SoftwareCheckDialog(_manager, c); dlg.ShowDialog(this); } };
         var online = Ui.Button("Check online", width: 130, icon: Glyph.Globe);
-        new ToolTip().SetToolTip(online, "Look the selected files up in online services (hash only, after you press Start). Reports only.");
+        Ui.Tip(online, "Look the selected files up in online services (hash only, after you press Start). Reports only.");
         online.Click += (_, _) =>
         {
             var chosen = _list.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<TransferRecord>().ToList();
@@ -759,10 +909,10 @@ internal sealed class HistoryView : Panel
             if (Selected()?.LocalPath is { } p && File.Exists(p)) Shell.Reveal(p);
         };
         var report = Ui.Button("Delivery report", width: 150, icon: Glyph.List);
-        new ToolTip().SetToolTip(report, "Where this file went and how each copy was checked, as a page or a spreadsheet file.");
+        Ui.Tip(report, "Where this file went and how each copy was checked, as a page or a spreadsheet file.");
         report.Click += (_, _) => { if (Selected() is { } rr) SaveReport(rr); };
         var delete = Ui.Button("Delete", width: 96, icon: Glyph.Delete);
-        new ToolTip().SetToolTip(delete, "Delete the selected records from History. Downloaded files are not touched.");
+        Ui.Tip(delete, "Delete the selected records from History. Downloaded files are not touched.");
         delete.Click += (_, _) => DeleteSelected();
         var menu = new ContextMenuStrip();
         menu.Items.Add("Delete from History", null, (_, _) => DeleteSelected());
@@ -838,6 +988,9 @@ internal sealed class HistoryView : Panel
 
     public void Reload()
     {
+        /* A transfer finishing reloads the list: what you had selected stays selected. */
+        var chosen = _list.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<TransferRecord>().Select(r => r.Id).ToHashSet();
+        var focused = (_list.FocusedItem?.Tag as TransferRecord)?.Id;
         _list.BeginUpdate();
         _list.Items.Clear();
         var all = _manager.History.All;
@@ -845,12 +998,18 @@ internal sealed class HistoryView : Panel
         foreach (var r in all.Take(1000))
         {
             var delivered = string.Join(", ", r.Deliveries.Select(d => $"{d.Destination} ({d.Outcome.Split(':')[0]})"));
-            _list.Items.Add(new ListViewItem(new[]
+            var row = _list.Items.Add(new ListViewItem(new[]
             {
                 r.Finished.ToString("yyyy-MM-dd HH:mm"), r.FileName,
                 r.Received is { } got && got < r.Size ? $"{TransferRow.Format(got)} of {TransferRow.Format(r.Size)}" : TransferRow.Format(r.Size), r.State,
                 r.Verification + (r.TimeSaved != null ? " · " + r.TimeSaved : ""), delivered, r.Source,
             }) { Tag = r, ToolTipText = r.Error ?? r.Doctor ?? "" });
+            if (chosen.Contains(r.Id)) row.Selected = true;
+        }
+        if (focused is { } f && _list.Items.Cast<ListViewItem>().FirstOrDefault(i => (i.Tag as TransferRecord)?.Id == f) is { } item)
+        {
+            item.Focused = true;
+            item.EnsureVisible();
         }
         _list.EndUpdate();
     }

@@ -157,7 +157,7 @@ internal static class TransferActions
 
     public static ContextMenuStrip Menu(Control owner, JobManager manager, TransferJob job, TransferHandlers h)
     {
-        var menu = new ContextMenuStrip();
+        var menu = Ui.OneShot();
         if (ToggleText(job) is { } toggle)
             menu.Items.Add(toggle, null, (_, _) => { TogglePause(manager, job); h.Changed(); });
         menu.Items.Add("What's happening", null, (_, _) => h.Inspect(job));

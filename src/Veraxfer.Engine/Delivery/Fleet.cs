@@ -47,10 +47,19 @@ public static partial class DeviceCheck
         return template.Replace("{path}", path, StringComparison.Ordinal);
     }
 
-    /// <summary>The hash in a device's answer: the first hex run of exactly the right length, lower case.</summary>
-    public static string? Extract(string? output, DeviceHash kind)
+    /// <summary>
+    /// The hash in a device's answer: the first hex run of exactly the right length, lower case. Devices echo the path,
+    /// so the path and file name are taken out first: a file named after a hash is never read as its own hash.
+    /// </summary>
+    public static string? Extract(string? output, DeviceHash kind, string? path = null)
     {
         if (output == null) return null;
+        if (!string.IsNullOrEmpty(path))
+        {
+            output = output.Replace(path, " ", StringComparison.OrdinalIgnoreCase);
+            var name = path[(path.LastIndexOfAny(new[] { '/', ':' }) + 1)..];
+            if (name.Length > 0) output = output.Replace(name, " ", StringComparison.OrdinalIgnoreCase);
+        }
         var len = Length(kind);
         foreach (Match m in HexRun().Matches(output))
             if (m.Value.Length == len) return m.Value.ToLowerInvariant();
@@ -69,8 +78,11 @@ public static partial class DeviceCheck
         return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
-    /// <summary>Letters, digits and . _ / : + @ - only: nothing a shell or device CLI reads as syntax.</summary>
-    public static bool IsSafePath(string path) => SafePath().IsMatch(path);
+    /// <summary>
+    /// Letters, digits and . _ / : + @ - only: nothing a shell or device CLI reads as syntax. Never starting with '-',
+    /// which a command would take as one of its options (a server file named "-r").
+    /// </summary>
+    public static bool IsSafePath(string path) => !path.StartsWith('-') && SafePath().IsMatch(path);
 
     [GeneratedRegex(@"^[A-Za-z0-9._/:+@\-]+$")]
     private static partial Regex SafePath();

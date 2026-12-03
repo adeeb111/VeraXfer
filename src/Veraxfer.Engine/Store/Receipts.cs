@@ -39,9 +39,13 @@ public static class Receipts
     }
 
     /// <summary>The signed receipt for one History record, as indented JSON.</summary>
-    public static string Sign(TransferRecord record, ECDsa key)
+    public static string Sign(TransferRecord record, ECDsa key) => SignPayload(HistoryStore.Receipt(record), key);
+
+    /// <summary>Any JSON object (a deployment report, say) signed the same way as a receipt, so verify-receipt checks it too.</summary>
+    public static string SignPayload(string payloadJson, ECDsa key)
     {
-        using var payload = JsonDocument.Parse(HistoryStore.Receipt(record));
+        using var payload = JsonDocument.Parse(payloadJson);
+        if (payload.RootElement.ValueKind != JsonValueKind.Object) throw new ArgumentException("Only a JSON object can be signed.");
         var signature = key.SignData(Canonical(payload.RootElement), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         using var ms = new MemoryStream();
         using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
@@ -69,7 +73,24 @@ public static class Receipts
     {
         if (Encoding.UTF8.GetByteCount(json) > MaxBytes) return new(false, "This file is too large to be a receipt.");
         /* A readable (HTML) passport carries the signed receipt inside it. */
-        if (Embedded(json) is { } inner) json = inner;
+        if (Embedded(json) is not { } inner) return VerifyData(json, trusted);
+        if (inner.Length == 0) return new(false, "This page carries more than one receipt, so it can't be checked.");
+        var check = VerifyData(inner, trusted);
+        if (!check.Valid) return check;
+        /* The signature covers the data inside the page, not the table people read. A File Passport is rebuilt from
+           that data and must match the page exactly; any other page is reported as its data only. */
+        if (inner.Contains("\"Kind\": \"Deployment\"", StringComparison.Ordinal) || inner.Contains("\"Kind\":\"Deployment\"", StringComparison.Ordinal))
+            return check with { Message = check.Message + " Only the signed data is checked: trust the file, hash and devices vxcli shows, not the page around them." };
+        string rebuilt;
+        try { rebuilt = PassportHtml(inner); }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException) { rebuilt = ""; }
+        return rebuilt.Trim() == json.Trim()
+            ? check
+            : new(false, "The page was changed after signing: what it shows may not be what was signed. The signed data inside is intact.", check.KeyId, check.FileName, check.Sha256);
+    }
+
+    private static ReceiptCheck VerifyData(string json, string? trusted)
+    {
         JsonDocument doc;
         try { doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 16 }); }
         catch (JsonException) { return new(false, "This is not a receipt: the file is not valid JSON."); }
@@ -118,6 +139,8 @@ public static class Receipts
     {
         var start = text.IndexOf(EmbedStart, StringComparison.Ordinal);
         if (start < 0) return null;
+        /* Exactly one: a page carrying a second receipt could show one and be checked against the other. */
+        if (text.IndexOf(EmbedStart, start + EmbedStart.Length, StringComparison.Ordinal) >= 0) return "";
         start += EmbedStart.Length;
         var end = text.IndexOf("</script>", start, StringComparison.Ordinal);
         return end < 0 ? null : text[start..end];

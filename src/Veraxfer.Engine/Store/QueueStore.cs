@@ -35,6 +35,8 @@ public sealed class SavedJob
     public string? LocalPath { get; set; }
     public string? RemoteServer { get; set; }
     public string? RemoteSource { get; set; }
+    /// <summary>Server name → its folder, for each delivery.</summary>
+    public Dictionary<string, string>? Folders { get; set; }
 
     /* Deliveries: by server name; those already done are not repeated. */
     public List<string> DeliverTo { get; set; } = new();
@@ -60,4 +62,23 @@ public static class QueueStore
     public static List<SavedJob> Load() => JsonFile.LoadOr(PathName, () => new List<SavedJob>());
 
     public static void Save(List<SavedJob> jobs) => JsonFile.Save(PathName, jobs);
+
+    /// <summary>
+    /// Set by the app to encrypt for this Windows user. Addresses that carry a password (user:password@) or a
+    /// query (where signed download tokens live) are saved encrypted, never readable in queue.json.
+    /// </summary>
+    public static Func<string, string>? Protect { get; set; }
+    public static Func<string, string?>? Unprotect { get; set; }
+    private const string Sealed = "sealed:";
+
+    public static string Hide(string url) =>
+        Protect != null && Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.UserInfo.Length > 0 || u.Query.Length > 1) ? Sealed + Protect(url) : url;
+
+    /// <summary>The address as it was; null when it was sealed and can't be opened here (another Windows account).</summary>
+    public static string? Reveal(string? saved)
+    {
+        if (saved == null || !saved.StartsWith(Sealed, StringComparison.Ordinal)) return saved;
+        try { return Unprotect?.Invoke(saved[Sealed.Length..]); }
+        catch (Exception ex) when (ex is FormatException or System.Security.Cryptography.CryptographicException) { return null; }
+    }
 }

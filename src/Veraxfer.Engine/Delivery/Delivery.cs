@@ -56,8 +56,15 @@ public sealed class DestinationProfile
     /// <summary>Favourite folders on this server, for the Explorer's star menu.</summary>
     public List<string> Bookmarks { get; set; } = new();
 
-    public string SecretKey => $"dest:{Name}";
-    public string JumpSecretKey => $"jump:{Name}";
+    /// <summary>
+    /// Set for a server typed into Explorer's quick connect: never saved, and its password slot is its own, so a
+    /// one-off server can never pick up (or wipe) the remembered password of a saved server with the same name.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? OneOffId { get; init; }
+
+    public string SecretKey => OneOffId != null ? $"oneoff:{OneOffId}" : $"dest:{Name}";
+    public string JumpSecretKey => OneOffId != null ? $"oneoff-jump:{OneOffId}" : $"jump:{Name}";
     public override string ToString() => $"{Name} ({Protocol.ToString().ToUpperInvariant()} {Username}@{Host})";
 }
 
@@ -174,8 +181,20 @@ public sealed class HostKeyStore
     public HostKeyStore(string? path = null)
     {
         _path = path ?? AppPaths.KnownHosts;
-        _keys = JsonFile.LoadOr(_path, () => new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+        _keys = Insensitive(JsonFile.LoadOr(_path, () => new Dictionary<string, string>()));
     }
+
+    /// <summary>Host names are not case-sensitive: Router:22 and router:22 are the same entry.</summary>
+    private static Dictionary<string, string> Insensitive(Dictionary<string, string> loaded)
+    {
+        var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, v) in loaded) d.TryAdd(k, v);
+        return d;
+    }
+
+    /// <summary>The file as it is now, so this save keeps what another VeraXfer process approved or forgot.</summary>
+    private Dictionary<string, string> OnDisk() =>
+        Insensitive(JsonFile.ReadQuiet<Dictionary<string, string>>(_path) ?? new(_keys));
 
     /// <summary>Returns true when the connection may continue.</summary>
     private readonly SemaphoreSlim _approving = new(1, 1);
@@ -185,7 +204,7 @@ public sealed class HostKeyStore
         var id = $"{host}:{port}";
         lock (_lock)
         {
-            if (_keys.TryGetValue(id, out var known)) return string.Equals(known, fingerprint, StringComparison.OrdinalIgnoreCase);
+            if (_keys.TryGetValue(id, out var known)) return SameKey(known, fingerprint);
         }
         /* One question at a time: two connections to the same new server ask once. */
         _approving.Wait();
@@ -193,20 +212,33 @@ public sealed class HostKeyStore
         {
             lock (_lock)
             {
-                if (_keys.TryGetValue(id, out var known)) return string.Equals(known, fingerprint, StringComparison.OrdinalIgnoreCase);
+                if (_keys.TryGetValue(id, out var known)) return SameKey(known, fingerprint);
             }
             if (ApproveNewHost?.Invoke(id, fingerprint) != true) return false;
             lock (_lock)
             {
                 _keys[id] = fingerprint;
                 /* Approved by the person: trusted for this session even if it cannot be saved. */
-                try { JsonFile.Save(_path, _keys); }
+                try
+                {
+                    JsonFile.Exclusive(_path, () =>
+                    {
+                        var disk = OnDisk();
+                        disk[id] = fingerprint;
+                        JsonFile.Save(_path, disk);
+                        return 0;
+                    });
+                }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
             return true;
         }
         finally { _approving.Release(); }
     }
+
+    /// <summary>Base64 fingerprints ("SHA256:…") are case-sensitive; hex ones (certificate thumbprints) are not.</summary>
+    private static bool SameKey(string known, string seen) =>
+        string.Equals(known, seen, known.StartsWith("SHA256:", StringComparison.Ordinal) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The approved fingerprint for host:port, or null when it has never been approved.</summary>
     public string? Known(string host, int port)
@@ -219,9 +251,15 @@ public sealed class HostKeyStore
         lock (_lock)
         {
             /* Saved first: a failed save never leaves a forgotten key trusted again after restart. */
-            var remaining = new Dictionary<string, string>(_keys, StringComparer.OrdinalIgnoreCase);
-            remaining.Remove($"{host}:{port}");
-            JsonFile.Save(_path, remaining);
+            if (JsonFile.IsHeldBack(_path))
+                throw new IOException("The list of known servers couldn't be read when VeraXfer started, so forgetting this key can't be saved. Restart VeraXfer and try again.");
+            JsonFile.Exclusive(_path, () =>
+            {
+                var remaining = OnDisk();
+                remaining.Remove($"{host}:{port}");
+                JsonFile.Save(_path, remaining);
+                return 0;
+            });
             _keys.Remove($"{host}:{port}");
         }
     }
@@ -344,12 +382,18 @@ public sealed class DeliveryRun
     /// <summary>Set while a file goes up in pieces over several connections (for the live view).</summary>
     public UploadProgress? Parallel { get; set; }
     /// <summary>Run the destination's after-delivery command once verified and published (approved for this job).</summary>
-    public bool RunAfterCommand { get; init; }
+    public bool RunAfterCommand { get; set; }
     /// <summary>What the after-delivery command answered (first 4 KB) and its exit code.</summary>
     public string? AfterOutput { get; set; }
     /// <summary>Changed blocks only: how many blocks were already the same on the server and not sent.</summary>
     public int ReusedBlocks { get; set; }
     public bool Skipped { get; set; }
+    /// <summary>
+    /// An attempt of this delivery reached the publish step. Its reply may have been lost, so the file
+    /// at the final name may already be the new one: a later attempt keeps the backup taken before
+    /// that publish (the real previous file) and never backs up or skips over what is there now.
+    /// </summary>
+    internal bool PublishTried { get; set; }
     /// <summary>The server's SSH host key fingerprint as checked at connect (empty for FTP).</summary>
     public string HostKey { get; set; } = "";
     /// <summary>When this delivery last finished (delivered, skipped or failed).</summary>
@@ -390,6 +434,8 @@ public sealed class DeliveryCoordinator
             throw new InvalidOperationException("Unfinished downloads (.part) are never delivered.");
         var final = RemotePath.Combine(run.Destination.RemoteFolder, name);
         run.RemotePath = final;
+        /* PublishTried and its BackupPath are kept from an earlier call on this same delivery (a pause during the
+           publish, then Resume): the reply may have been lost, so the file there may already be the new one. */
 
         while (true)
         {
@@ -418,7 +464,15 @@ public sealed class DeliveryCoordinator
             {
                 run.Message = $"Retrying ({Describe(ex)})";
                 changed?.Invoke();
-                await Task.Delay(TimeSpan.FromSeconds(2 * run.Attempts), ct).ConfigureAwait(false);
+                try { await Task.Delay(TimeSpan.FromSeconds(2 * run.Attempts), ct).ConfigureAwait(false); }
+                catch (OperationCanceledException)
+                {
+                    /* Paused while waiting to retry: shown as paused, like a pause during a step. */
+                    run.Step = DeliveryStep.Waiting;
+                    run.Message = "Paused";
+                    changed?.Invoke();
+                    throw;
+                }
             }
         }
     }
@@ -449,11 +503,18 @@ public sealed class DeliveryCoordinator
         "FluentFTP.Exceptions.FtpSecurityNotAvailableException",
     };
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> StagedGates = new(StringComparer.Ordinal);
+
     private async Task DeliverOnceAsync(DeliveryRun run, string localPath, string localSha256, long size, string final,
         Action? changed, CancellationToken ct, bool dryRun)
     {
         await using var target = _targetFactory(run.Destination);
         void Step(DeliveryStep s, string msg) { run.Step = s; run.Message = msg; changed?.Invoke(); }
+        /* Every attempt proves itself again: a "Verified" from an earlier, failed attempt never carries over. */
+        run.Check = RemoteCheckLevel.NotChecked;
+        run.Skipped = false;
+        /* Kept only from an attempt that took it before publishing: it holds the file that was there before this delivery. */
+        if (!run.PublishTried) run.BackupPath = null;
 
         Step(DeliveryStep.Preflight, "Checking connection, login, permissions and free space");
         var caps = await target.PreflightAsync(size, ct).ConfigureAwait(false);
@@ -473,7 +534,7 @@ public sealed class DeliveryCoordinator
         }
 
         Step(DeliveryStep.SkipIfPresent, "Checking whether the same file is already there");
-        if (caps.HashMethod != RemoteHashMethod.ReadBackCompare && await target.ExistsAsync(final, ct).ConfigureAwait(false))
+        if (!run.PublishTried && caps.HashMethod != RemoteHashMethod.ReadBackCompare && await target.ExistsAsync(final, ct).ConfigureAwait(false))
         {
             var existing = await target.RemoteSha256Async(final, ct).ConfigureAwait(false);
             if (string.Equals(existing, localSha256, StringComparison.OrdinalIgnoreCase))
@@ -490,25 +551,42 @@ public sealed class DeliveryCoordinator
         var parallel = target as IParallelUpload;
         UploadRecord? record = null;
         string staged;
+        SemaphoreSlim? gate = null;
         if (parallel != null && parallel.WantsParallel(size))
         {
             var key = UploadRecord.KeyFor(localSha256, run.Destination.Name, final);
+            /* Two jobs sending the same file to the same place share the staged name: one at a time, so neither can
+               rewrite the other's verified copy before it is published. */
+            gate = StagedGates.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+            if (!await gate.WaitAsync(0, ct).ConfigureAwait(false))
+            {
+                Step(DeliveryStep.Stage, "Waiting for another transfer of the same file to the same place");
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+            }
             staged = RemotePath.Combine(RemotePath.Folder(final), $".vx-{key}.part");
             /* Changed blocks only: fixed 4 MB blocks so the server's hashes line up with the pieces. */
             var reuse = run.Destination.SendChangedBlocks ? target as IBlockReuse : null;
-            record = UploadRecord.LoadOrNew(key, size, reuse != null ? ChangedBlocks.BlockSize : parallel.PieceSize(size));
-            record.FileSha256 = localSha256;
-            if (reuse != null && record.Done.Count == 0 && await target.ExistsAsync(final, ct).ConfigureAwait(false))
+            try
             {
-                Step(DeliveryStep.Stage, "Comparing blocks with the file already there");
-                var local = await ChangedBlocks.LocalHashesAsync(localPath, record.PieceSize, ct).ConfigureAwait(false);
-                var remote = await reuse.SeedFromAsync(final, staged, size, record.PieceSize, record.PieceCount, ct).ConfigureAwait(false);
-                if (remote != null)
+                record = UploadRecord.LoadOrNew(key, size, reuse != null ? ChangedBlocks.BlockSize : parallel.PieceSize(size));
+                record.FileSha256 = localSha256;
+                if (reuse != null && record.Done.Count == 0 && await target.ExistsAsync(final, ct).ConfigureAwait(false))
                 {
-                    var same = ChangedBlocks.MarkSame(record, local, remote);
-                    run.ReusedBlocks = same;
-                    record.Save();
+                    Step(DeliveryStep.Stage, "Comparing blocks with the file already there");
+                    var local = await ChangedBlocks.LocalHashesAsync(localPath, record.PieceSize, ct).ConfigureAwait(false);
+                    var remote = await reuse.SeedFromAsync(final, staged, size, record.PieceSize, record.PieceCount, ct).ConfigureAwait(false);
+                    if (remote != null)
+                    {
+                        var same = ChangedBlocks.MarkSame(record, local, remote);
+                        run.ReusedBlocks = same;
+                        record.Save();
+                    }
                 }
+            }
+            catch
+            {
+                gate.Release();
+                throw;
             }
         }
         else staged = RemotePath.Combine(RemotePath.Folder(final), $".vx-{Guid.NewGuid():N}.part");
@@ -520,14 +598,24 @@ public sealed class DeliveryCoordinator
                          && !ex.Message.StartsWith("Size mismatch", StringComparison.Ordinal);
             return false;
         }
-        Step(DeliveryStep.Stage, "Uploading under a temporary name");
         try
         {
+            /* Inside the try: if the change handler throws (the window closing), the gate is still released. */
+            Step(DeliveryStep.Stage, "Uploading under a temporary name");
             var progress = new Progress<long>(b => { run.BytesSent = b; changed?.Invoke(); });
             if (record != null)
             {
                 var resume = record.Done.Count > 0 && (record.Token != null || await target.ExistsAsync(staged, ct).ConfigureAwait(false));
-                if (!resume) { record.Done.Clear(); record.PieceSha256.Clear(); record.Token = null; }
+                if (!resume)
+                {
+                    /* An upload the server started for us but that sent nothing yet is ended, not left open (S3 bills open uploads). */
+                    if (record.Token != null)
+                    {
+                        try { await parallel!.AbortAsync(staged, record, CancellationToken.None).ConfigureAwait(false); }
+                        catch (Exception) { }
+                    }
+                    record.Done.Clear(); record.PieceSha256.Clear(); record.Token = null;
+                }
                 await parallel!.BeginAsync(staged, size, record, resume, ct).ConfigureAwait(false);
                 record.Save();
                 run.Parallel = new UploadProgress
@@ -540,6 +628,15 @@ public sealed class DeliveryCoordinator
                     : $"Uploading in {record.PieceCount} pieces under a temporary name");
                 await ParallelUploader.RunAsync(parallel, localPath, staged, record, run.Parallel, progress, parallel.UploadLimiter, ct).ConfigureAwait(false);
                 await parallel.FinishAsync(staged, record, ct).ConfigureAwait(false);
+                /* The pieces were hashed as they were read. If the file on this PC changed while it was sent, they no
+                   longer add up to the SHA-256 it was checked against: read it once more and refuse to publish then. */
+                Step(DeliveryStep.VerifyRemote, "Checking the file here didn't change while it was sent");
+                await using (var again = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true))
+                {
+                    var now = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(again, ct).ConfigureAwait(false));
+                    if (!now.Equals(localSha256, StringComparison.OrdinalIgnoreCase))
+                        throw new PermanentDeliveryException("The file on this PC changed while it was being sent. Send it again.");
+                }
             }
             else await target.UploadAsync(localPath, staged, progress, ct).ConfigureAwait(false);
 
@@ -555,7 +652,7 @@ public sealed class DeliveryCoordinator
                 var kind = run.Destination.DeviceCheckHash;
                 var local = kind == DeviceHash.Sha256 ? localSha256.ToLowerInvariant() : await DeviceCheck.LocalAsync(localPath, kind, ct).ConfigureAwait(false);
                 var answer = await deviceCheck.RunCheckAsync(DeviceCheck.Command(run.Destination.DeviceCheckCommand!, staged), ct).ConfigureAwait(false);
-                var remote = DeviceCheck.Extract(answer, kind)
+                var remote = DeviceCheck.Extract(answer, kind, staged)
                     ?? throw new PermanentDeliveryException($"{run.Destination.Name}'s check command gave no {kind.ToString().ToUpperInvariant()} hash.");
                 if (remote != local) throw new IOException("Verification failed at the destination: hashes differ.");
                 run.Check = RemoteCheckLevel.Verified;
@@ -575,7 +672,7 @@ public sealed class DeliveryCoordinator
             if (run.Check < run.Destination.MinimumCheck)
                 throw new InvalidOperationException("Below the minimum check level for this destination.");
 
-            if ((run.KeepBackup ?? run.Destination.KeepBackup) && await target.ExistsAsync(final, ct).ConfigureAwait(false))
+            if (!run.PublishTried && (run.KeepBackup ?? run.Destination.KeepBackup) && await target.ExistsAsync(final, ct).ConfigureAwait(false))
             {
                 Step(DeliveryStep.Backup, "Keeping a copy of the current file");
                 /* Milliseconds plus a short random part: two backups in the same second never collide. */
@@ -585,6 +682,7 @@ public sealed class DeliveryCoordinator
             }
 
             Step(DeliveryStep.Publish, "Putting the new file in place");
+            run.PublishTried = true;
             run.AtomicPublish = await target.PublishAsync(staged, final, ct).ConfigureAwait(false);
             staged = null!;
             record?.Delete();
@@ -592,7 +690,10 @@ public sealed class DeliveryCoordinator
             {
                 /* Only now: the file is verified and in place. A failing command doesn't undo the delivery; it's reported. */
                 Step(DeliveryStep.Publish, "Running the after-delivery command");
-                run.AfterOutput = await AfterDelivery.RunAsync(target, run.Destination.AfterCommand!, final, ct).ConfigureAwait(false);
+                /* The file is already verified and in place: whatever happens to the command (refused, dropped,
+                   paused) is its own result, never a reason to send the file again or call the delivery failed. */
+                try { run.AfterOutput = await AfterDelivery.RunAsync(target, run.Destination.AfterCommand!, final, ct).ConfigureAwait(false); }
+                catch (Exception ex) { run.AfterOutput = (ex is OperationCanceledException ? "Not finished: paused while it ran" : "Didn't run: " + Describe(ex)); }
             }
             Step(DeliveryStep.Done, run.AtomicPublish ? "Delivered and verified" : "Delivered (non-atomic publish)");
         }
@@ -609,8 +710,21 @@ public sealed class DeliveryCoordinator
                     try { await parallel!.AbortAsync(staged, record, CancellationToken.None).ConfigureAwait(false); } catch (Exception) { }
                     record.Delete();
                 }
-                try { await target.DeleteAsync(staged, CancellationToken.None).ConfigureAwait(false); } catch (Exception) { }
+                try { await target.DeleteAsync(staged, CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception)
+                {
+                    /* A pause closes the connection under the upload: the leftover is removed over a fresh one (30 s at most). */
+                    try
+                    {
+                        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                        await using var fresh = _targetFactory(run.Destination);
+                        await fresh.PreflightAsync(0, limit.Token).ConfigureAwait(false);
+                        await fresh.DeleteAsync(staged, limit.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception) { }
+                }
             }
+            gate?.Release();
         }
     }
 }
