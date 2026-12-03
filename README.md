@@ -4,7 +4,8 @@ Network-aware download and delivery manager for Windows 10 and 11. Free and open
 
 - ⬇️ **Download** fast over every connection you allow, with resume
 - ✅ **Verify** every file with SHA-256
-- 📤 **Deliver** to SFTP, SCP, FTP or FTPS servers, checked at the other end
+- 📤 **Deliver** to SFTP, SCP, FTP/FTPS, shares, WebDAV or S3, checked at the other end
+- 🚀 **Deploy** an image to a group of devices: canary first, rollback per device
 - 🔒 No admin rights, no telemetry, passwords stay with you
 
 **Get it:** [veraxfer.com](https://veraxfer.com) · [latest release](https://github.com/adeeb111/VeraXfer/releases/latest)
@@ -18,7 +19,8 @@ dotnet test tests/Veraxfer.Tests
 ```
 
 Needs the .NET 8 SDK. Before committing: `python3 tools/ci_checks.py`.
+Theory of Everything PDF: `python3 tools/toe/build_pdf.py` (needs `pip install playwright` and `playwright install chromium`).
 
 ## More
 
-[Security policy](SECURITY.md) · [Privacy](PRIVACY.md) · [Security docs](docs/security/) · [Changelog](CHANGELOG.md) · [Licence](LICENSE)
+[How it works (Theory of Everything)](docs/VeraXfer-Theory-of-Everything.pdf) · [Security policy](SECURITY.md) · [Privacy](PRIVACY.md) · [Security docs](docs/security/) · [Changelog](CHANGELOG.md) · [Licence](LICENSE)

@@ -4,6 +4,18 @@
 
 ## [0.2.1] - 2026-12-02
 
+**Deployment Studio**
+- One image to a group of devices as one workflow: check the file, check each device, back up its configuration,
+  deliver and verify, install, test.
+- Canary devices first, asked before the rest; then a few at once. Stop on the first failure.
+- Rehearse shows every command for every device before anything is sent. Roll back is a button, per device.
+- Configuration backups taken before a deployment are kept 30 days. Signed deployment report.
+
+**Look**
+- New layout: a quiet rail, an Inspector beside the list, a live view with what limits the transfer.
+- Sharp at 125% and 150% and when a window moves screens. Server tabs, the transfer table and dialogs work with the
+  keyboard and screen readers.
+
 **Browser**
 - One extension for Chrome, Edge and Firefox; minimum size and file types; "Download with the browser" when you want it.
 - Sign-in cookies only for sites you allow, one at a time. Company-policy blocks are named in Settings.
@@ -39,6 +51,16 @@
 - Clean up sync backups and unfinished uploads on a server.
 - Upload rows show their pieces; folder uploads show one cell per file. New link preview image.
 - After a restart, uploads keep "at once", "try first", their folder grouping and after-delivery approvals.
+
+**Hardening** (three review rounds, every fix tested)
+- Settings, history and secrets: a damaged file is held back as a `.broken-` copy, never overwritten; one writer at
+  a time across VeraXfer windows; no freeze at the master-password prompt.
+- Delivery: the original backup is kept across retries and resumes; cleanup over a fresh connection; an
+  after-delivery command can never fail a delivery; links are never written through.
+- Downloads: no leaked connections; https never drops to http; a re-signed link finds its checkpoint; empty files.
+- Explorer: no tab mix-ups while a folder loads; closing a busy tab waits for its transfer.
+- Sleep, lock and shutdown: transfers hold and resume; battery respected.
+- The quick CI now runs the tests too. The Theory of Everything (`docs/VeraXfer-Theory-of-Everything.pdf`).
 
 ## [0.2.0] - 2026-11-30
 
