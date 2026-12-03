@@ -23,7 +23,7 @@ public sealed class RealServerTests : IDisposable
         _keys = new HostKeyStore(Path.Combine(_dir, "known_hosts.json")) { ApproveNewHost = (_, _) => true };
     }
 
-    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
 
     private DestinationProfile? Server(string name = "ci-real")
     {
@@ -65,7 +65,7 @@ public sealed class RealServerTests : IDisposable
         return (await t.ListAsync(p.RemoteFolder, CancellationToken.None)).Where(e => e.Name.StartsWith(".vx-")).ToList();
     }
 
-    [Fact]
+    [ServerFact("VX_SFTP_HOST")]
     public async Task Big_upload_goes_in_pieces_and_a_stopped_one_resumes()
     {
         if (Server() is not { } p) return;
@@ -88,7 +88,7 @@ public sealed class RealServerTests : IDisposable
         Assert.Empty(await Leftovers(p));
     }
 
-    [Fact]
+    [ServerFact("VX_SFTP_HOST")]
     public async Task Changed_blocks_sends_only_what_changed()
     {
         if (Server() is not { } p) return;
@@ -105,7 +105,7 @@ public sealed class RealServerTests : IDisposable
         Assert.Equal(Sha(bytes), await t.RemoteSha256Async(run.RemotePath!, CancellationToken.None));
     }
 
-    [Fact]
+    [ServerFact("VX_SFTP_HOST")]
     public async Task After_delivery_command_runs_once_verified()
     {
         if (Server() is not { } p) return;
@@ -119,7 +119,7 @@ public sealed class RealServerTests : IDisposable
         Assert.Null(failed.AfterOutput); /* not approved for this job: not run */
     }
 
-    [Fact]
+    [ServerFact("VX_SFTP_HOST")]
     public async Task Script_runs_on_the_device_and_is_removed()
     {
         if (Server() is not { } p) return;
@@ -137,7 +137,7 @@ public sealed class RealServerTests : IDisposable
         Assert.Equal((ScriptOutcome.Failed, (int?)4), (r.Outcome, r.ExitCode));
     }
 
-    [Fact]
+    [ServerFact("VX_SFTP_HOST")]
     public async Task Config_backup_keeps_a_copy_only_on_change()
     {
         if (Server() is not { } p) return;
@@ -148,7 +148,7 @@ public sealed class RealServerTests : IDisposable
         Assert.Single(ConfigBackup.List(p.Name));
     }
 
-    [Fact]
+    [ServerFact("VX_SFTP_HOST")]
     public async Task Device_check_finds_same_and_missing()
     {
         if (Server() is not { } p) return;

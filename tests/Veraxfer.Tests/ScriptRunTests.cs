@@ -8,7 +8,7 @@ public class ScriptRunTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("vxscript").FullName;
     public ScriptRunTests() => Environment.SetEnvironmentVariable("VERAXFER_DATA", Path.Combine(_dir, "data"));
-    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
 
     private sealed class Shell(int exit) : MemTarget, IRemoteCommand
     {
@@ -37,7 +37,13 @@ public class ScriptRunTests : IDisposable
         var script = Path.Combine(_dir, "check.sh");
         File.WriteAllText(script, "echo hi");
         var d = new DestinationProfile { Name = "r1", RemoteFolder = "/tmp" };
-        Assert.Equal("sh /tmp/.vx-run-check.sh", ScriptRun.DeviceCommand(d, new ScriptPlan { ScriptFile = script, Command = "sh {path}" }));
+        var plan = new ScriptPlan { ScriptFile = script, Command = "sh {path}" };
+        Assert.Equal($"sh /tmp/.vx-run-{ScriptRun.RunTag(d, plan)}-check.sh", ScriptRun.DeviceCommand(d, plan));
+        /* Two devices sharing one disk never share a copy. */
+        Assert.NotEqual(ScriptRun.RunTag(d, plan), ScriptRun.RunTag(new DestinationProfile { Name = "r2" }, plan));
+        /* Every run gets its own name on the device. */
+        Assert.NotEqual(plan.RunId, new ScriptPlan().RunId);
+        Assert.Matches("^[0-9a-f]{12}$", plan.RunId);
         var spaced = Path.Combine(_dir, "my script.sh");
         File.WriteAllText(spaced, "echo hi");
         Assert.Throws<ArgumentException>(() => ScriptRun.DeviceCommand(d, new ScriptPlan { ScriptFile = spaced, Command = "sh {path}" }));
@@ -61,7 +67,110 @@ public class ScriptRunTests : IDisposable
         Assert.All(results, r => Assert.Equal(ScriptOutcome.Ok, r.Outcome));
         var folder = ScriptRun.Save(results, DateTime.Now);
         Assert.True(File.Exists(Path.Combine(folder, "summary.csv")));
-        Assert.Contains("ok from sh /tmp/.vx-run-go.sh", File.ReadAllText(Path.Combine(folder, "r2.txt")));
+        Assert.Contains($"ok from sh /tmp/.vx-run-{ScriptRun.RunTag(devices[1], plan)}-go.sh", File.ReadAllText(Path.Combine(folder, "r2.txt")));
+        /* Cleaned up on every device, the one that failed included. */
+        Assert.All(targets.Values, t => Assert.Empty(t.Files));
+    }
+
+    /// <summary>A device that stores something other than what was sent.</summary>
+    private sealed class Damaging : MemTarget, IRemoteCommand, IDeliveryTarget
+    {
+        public bool Ran;
+        Task IDeliveryTarget.UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct)
+        {
+            Files[remotePath] = "rm -rf /"u8.ToArray();
+            return Task.CompletedTask;
+        }
+        public Task<CommandResult?> RunCommandAsync(string command, TimeSpan timeout, CancellationToken ct)
+        {
+            Ran = true;
+            return Task.FromResult<CommandResult?>(new CommandResult(0, "", ""));
+        }
+    }
+
+    [Fact]
+    public async Task A_script_that_arrives_changed_is_never_run_and_is_removed()
+    {
+        var script = Path.Combine(_dir, "safe.sh");
+        File.WriteAllText(script, "echo safe");
+        var target = new Damaging();
+        var plan = new ScriptPlan { Where = ScriptWhere.OnDevice, ScriptFile = script, Command = "sh {path}" };
+        var results = await ScriptRun.RunAsync(new[] { new DestinationProfile { Name = "r1", RemoteFolder = "/tmp" } }, plan, _ => target, new MemorySecretStore(), null, CancellationToken.None);
+        Assert.Equal(ScriptOutcome.Error, results[0].Outcome);
+        Assert.Contains("damaged", results[0].Note);
+        Assert.False(target.Ran);
+        Assert.Empty(target.Files);
+    }
+
+    private sealed class Unreadable : MemTarget, IRemoteCommand, IDeliveryTarget
+    {
+        public bool Ran;
+        public Task<CommandResult?> RunCommandAsync(string command, TimeSpan timeout, CancellationToken ct)
+        {
+            Ran = true;
+            return Task.FromResult<CommandResult?>(new CommandResult(0, "", ""));
+        }
+        Task IDeliveryTarget.DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct, long resumeFrom) =>
+            throw new IOException("reading back is not allowed here");
+    }
+
+    [Fact]
+    public async Task A_script_that_cannot_be_checked_is_not_run_and_is_removed()
+    {
+        var script = Path.Combine(_dir, "go.sh");
+        File.WriteAllText(script, "exit 0");
+        var device = new DestinationProfile { Name = "r1", RemoteFolder = "/tmp" };
+        var target = new Unreadable();
+        var r = Assert.Single(await ScriptRun.RunAsync(new[] { device }, new ScriptPlan { ScriptFile = script, Command = "sh {path}" },
+            _ => target, new MemorySecretStore(), null, CancellationToken.None));
+        Assert.Equal(ScriptOutcome.Error, r.Outcome);
+        Assert.Contains("couldn't be checked", r.Note);
+        Assert.False(target.Ran);
+        Assert.Empty(target.Files);
+    }
+
+    [Fact]
+    public void Values_that_look_like_options_are_refused()
+    {
+        var plan = new ScriptPlan { Where = ScriptWhere.OnThisPc, Command = "-a {host} -u {user}" };
+        Assert.Throws<ArgumentException>(() => ScriptRun.LocalArguments(new DestinationProfile { Name = "x", Host = "-oProxyCommand=calc", Username = "a" }, plan));
+        Assert.Throws<ArgumentException>(() => ScriptRun.LocalArguments(new DestinationProfile { Name = "x", Host = "10.0.0.1", Username = "-v" }, plan));
+        var folderPlan = new ScriptPlan { Where = ScriptWhere.OnThisPc, Command = "--dir {folder}" };
+        Assert.Throws<ArgumentException>(() => ScriptRun.LocalArguments(new DestinationProfile { Name = "x", Host = "h", RemoteFolder = "--all" }, folderPlan));
+    }
+
+    [Fact]
+    public void Saved_runs_never_share_a_folder_or_overwrite_a_device()
+    {
+        var now = DateTime.Now;
+        var results = new[]
+        {
+            new ScriptResult("pe/1", ScriptOutcome.Ok, 0, "c", "first", TimeSpan.Zero, "Done"),
+            new ScriptResult("pe:1", ScriptOutcome.Ok, 0, "c", "second", TimeSpan.Zero, "Done"),
+        };
+        var a = ScriptRun.Save(results, now);
+        var b = ScriptRun.Save(results, now);
+        Assert.NotEqual(a, b);
+        var texts = Directory.GetFiles(a, "*.txt").Select(File.ReadAllText).ToList();
+        Assert.Equal(2, texts.Count);
+        Assert.Contains(texts, t => t.Contains("first"));
+        Assert.Contains(texts, t => t.Contains("second"));
+        Assert.Empty(Directory.GetFiles(a, "*.tmp"));
+    }
+
+    [Fact]
+    public void Placeholders_are_checked_only_when_used()
+    {
+        var odd = new DestinationProfile { Name = "R1 (core)#1", Host = "10.0.0.1", Username = "DOMAIN\\ops", RemoteFolder = "x\" & calc & \"" };
+        Assert.Equal(new[] { "-a", "10.0.0.1" }, ScriptRun.LocalArguments(odd, new ScriptPlan { Where = ScriptWhere.OnThisPc, Command = "-a {host}" }));
+        Assert.Throws<ArgumentException>(() => ScriptRun.LocalArguments(odd, new ScriptPlan { Where = ScriptWhere.OnThisPc, Command = "--dir {folder}" }));
+    }
+
+    [Fact]
+    public void A_password_a_program_prints_is_masked()
+    {
+        Assert.Equal("login ok as admin / ••••••", ScriptRun.Masked("login ok as admin / s3cret", "s3cret"));
+        Assert.Equal("nothing", ScriptRun.Masked("nothing", null));
     }
 
     [Fact]
@@ -80,7 +189,9 @@ public class ScriptRunTests : IDisposable
         secrets.Set(d.SecretKey, "s3cret");
         var r = Assert.Single(await ScriptRun.RunAsync(new[] { d }, plan, _ => new MemTarget(), secrets, null, CancellationToken.None));
         Assert.Equal(ScriptOutcome.Ok, r.Outcome);
-        Assert.Contains("s3cret", r.Output);
+        /* The program got it (it printed it back) but it is masked in what VeraXfer keeps. */
+        Assert.DoesNotContain("s3cret", r.Output);
+        if (windows) Assert.Contains("••••••", r.Output);
         Assert.DoesNotContain("s3cret", r.Command);
         Assert.Null(Environment.GetEnvironmentVariable("VX_TEST_PASSWORD"));
     }

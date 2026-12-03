@@ -137,7 +137,6 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
 
     public async Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct)
     {
-        if (neededBytes > MaxSingleUpload) throw new InvalidOperationException("Files over 5 GB need a multipart upload, which VeraXfer doesn't do yet for S3.");
         await ListAsync(Profile.RemoteFolder, ct).ConfigureAwait(false);
         var (bucket, prefix) = Split(Profile.RemoteFolder);
         var probe = (prefix.Length > 0 ? prefix.TrimEnd('/') + "/" : "") + $".vx-probe-{Guid.NewGuid():N}";
@@ -246,7 +245,9 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
         var (fb, fk) = Split(from);
         var (tb, tk) = Split(to);
         string id;
-        using (var start = await Send(Request(HttpMethod.Post, tb, tk, query: new Dictionary<string, string> { ["uploads"] = "" }), ct).ConfigureAwait(false))
+        /* With a SHA-256 checksum, like the upload itself: the published object keeps a checksum the store can report. */
+        using (var start = await Send(Request(HttpMethod.Post, tb, tk, query: new Dictionary<string, string> { ["uploads"] = "" },
+                   amzHeaders: new Dictionary<string, string> { ["x-amz-checksum-algorithm"] = "SHA256" }), ct).ConfigureAwait(false))
             id = Tag(await start.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "UploadId") ?? throw new IOException($"{Profile.Name} didn't start the copy.");
         try
         {
@@ -262,8 +263,12 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
                 };
                 using var resp = await Send(Request(HttpMethod.Put, tb, tk,
                     query: new Dictionary<string, string> { ["partNumber"] = n.ToString(CultureInfo.InvariantCulture), ["uploadId"] = id }, amzHeaders: headers), ct).ConfigureAwait(false);
-                var etag = Tag(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "ETag") ?? throw new IOException($"{Profile.Name} didn't confirm copy part {n}.");
-                body.Append(CultureInfo.InvariantCulture, $"<Part><PartNumber>{n}</PartNumber><ETag>{System.Security.SecurityElement.Escape(System.Net.WebUtility.HtmlDecode(etag))}</ETag></Part>");
+                var answer = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                var etag = Tag(answer, "ETag") ?? throw new IOException($"{Profile.Name} didn't confirm copy part {n}.");
+                /* A copy that keeps a checksum must list each part's checksum when it is completed. */
+                var partSum = Tag(answer, "ChecksumSHA256");
+                body.Append(CultureInfo.InvariantCulture, $"<Part><PartNumber>{n}</PartNumber><ETag>{System.Security.SecurityElement.Escape(System.Net.WebUtility.HtmlDecode(etag))}</ETag>")
+                    .Append(partSum != null ? $"<ChecksumSHA256>{System.Security.SecurityElement.Escape(partSum)}</ChecksumSHA256>" : "").Append("</Part>");
             }
             body.Append("</CompleteMultipartUpload>");
             var done = Request(HttpMethod.Post, tb, tk, query: new Dictionary<string, string> { ["uploadId"] = id });

@@ -162,6 +162,8 @@ internal sealed class BackupsDialog : Form
     {
         _manager = manager;
         DevicePicker.Window(this, "Config backups", 860, 640);
+        /* Said up front: configs often hold passwords and community strings. */
+        _status.Text = "Copies stay on this PC in your Windows profile, readable by your account (and the PC's administrators). Configs can hold passwords: keep the PC locked.";
         var add = Ui.Button("New…", width: 90, icon: Glyph.Add);
         var remove = Ui.Button("Remove", width: 100, icon: Glyph.Delete);
         var now = Ui.Button("Back up now", primary: true, width: 140, icon: Glyph.Download);
@@ -268,9 +270,21 @@ internal static class BackupRunner
 {
     public static async Task<List<BackupResult>> RunAsync(JobManager manager, BackupPlan p, Action<BackupResult>? each = null)
     {
-        var group = manager.Settings.DeviceGroups.FirstOrDefault(g => g.Name == p.Group);
+        var group = manager.Settings.DeviceGroups.FirstOrDefault(g => string.Equals(g.Name, p.Group, StringComparison.OrdinalIgnoreCase));
         var devices = DevicePicker.Members(manager, group);
         var results = new List<BackupResult>();
+        /* A renamed or deleted group, or one with no servers left, is a failure to report, never a quiet "0 failed". */
+        if (group == null || devices.Count == 0)
+        {
+            var why = group == null ? $"The group \"{p.Group}\" no longer exists; pick another in the backup plan." : $"The group \"{p.Group}\" has no servers.";
+            var r = new BackupResult(p.Group ?? "(no group)", BackupOutcome.Failed, why);
+            results.Add(r);
+            each?.Invoke(r);
+            /* Said once per run of the plan, not every few minutes. */
+            p.LastRun = DateTime.Now;
+            manager.SaveSettings();
+            return results;
+        }
         if (manager.TargetFactory is not { } connect) return results;
         using var gate = new SemaphoreSlim(4);
         var ui = SynchronizationContext.Current;
@@ -506,7 +520,16 @@ internal sealed class ScriptRunDialog : Form
         _preset.SelectedIndexChanged += (_, _) => ApplyPreset();
         var preview = Ui.Button("Preview", width: 100, icon: Glyph.Eye);
         preview.Click += (_, _) => ShowPreview();
-        _run.Click += async (_, _) => await RunAsync();
+        /* While it runs, Run is Stop: devices not started yet are held; one already running finishes. */
+        _run.Click += async (_, _) => { if (_running != null) _running.Cancel(); else await RunAsync(); };
+        FormClosing += (_, e) =>
+        {
+            if (_running == null) return;
+            e.Cancel = true;
+            _closeWhenDone = true;
+            _running.Cancel();
+            _status.Text = "Stopping… the window closes when the devices already running have finished.";
+        };
         var open = Ui.Button("Open results", width: 130, icon: Glyph.Folder);
         open.Click += (_, _) => { if (_lastFolder != null) Shell.Reveal(Path.Combine(_lastFolder, "summary.csv")); };
         _list.DoubleClick += (_, _) => ShowOutput();
@@ -594,7 +617,8 @@ internal sealed class ScriptRunDialog : Form
         if (MessageBox.Show(this, $"Run {where} {devices.Count} device{(devices.Count == 1 ? "" : "s")}" +
                 (plan.TryFirst > 0 ? $", {plan.TryFirst} first and the rest only if they all succeed" : "") + "?\n\n" + ScriptRun.Preview(devices[0], plan),
                 Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
-        _run.Enabled = false;
+        _running = new CancellationTokenSource();
+        _run.Text = "Stop";
         _list.Items.Clear();
         var rows = devices.ToDictionary(d => d.Name, d =>
         {
@@ -602,9 +626,11 @@ internal sealed class ScriptRunDialog : Form
             _list.Items.Add(item);
             return item;
         });
+        var done = new List<ScriptResult>();
         var progress = new Progress<ScriptResult>(r =>
         {
-            if (!rows.TryGetValue(r.Device, out var item)) return;
+            lock (done) done.Add(r);
+            if (IsDisposed || !rows.TryGetValue(r.Device, out var item)) return;
             item.Tag = r;
             item.SubItems[1].Text = r.Outcome switch { ScriptOutcome.Ok => "✓ Done", ScriptOutcome.Held => "Held", ScriptOutcome.Failed => "Failed", _ => "Error" };
             item.SubItems[2].Text = r.ExitCode?.ToString() ?? "";
@@ -615,14 +641,30 @@ internal sealed class ScriptRunDialog : Form
         _status.Text = $"Running on {devices.Count} devices…";
         try
         {
-            var results = await ScriptRun.RunAsync(devices, plan, connect, _manager.Secrets, progress, CancellationToken.None);
-            _lastFolder = ScriptRun.Save(results, DateTime.Now);
-            _status.Text = $"{results.Count(r => r.Outcome == ScriptOutcome.Ok)} done · {results.Count(r => r.Outcome is ScriptOutcome.Failed or ScriptOutcome.Error)} failed · " +
-                           $"{results.Count(r => r.Outcome == ScriptOutcome.Held)} held. Double-click a device for its output.";
+            IReadOnlyList<ScriptResult> results;
+            try { results = await ScriptRun.RunAsync(devices, plan, connect, _manager.Secrets, progress, _running.Token); }
+            catch (OperationCanceledException)
+            {
+                /* Stopped: what finished is still saved. */
+                lock (done) results = done.ToList();
+            }
+            _lastFolder = ScriptRun.Save(results.ToList(), DateTime.Now);
+            if (!IsDisposed)
+                _status.Text = $"{results.Count(r => r.Outcome == ScriptOutcome.Ok)} done · {results.Count(r => r.Outcome is ScriptOutcome.Failed or ScriptOutcome.Error)} failed · " +
+                               $"{results.Count(r => r.Outcome == ScriptOutcome.Held)} held{(_running.IsCancellationRequested ? " · stopped" : "")}. Double-click a device for its output.";
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { _status.Text = ex.Message; }
-        finally { _run.Enabled = true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { if (!IsDisposed) _status.Text = ex.Message; }
+        finally
+        {
+            _running.Dispose();
+            _running = null;
+            if (!IsDisposed) _run.Text = "Run";
+        }
+        if (_closeWhenDone && !IsDisposed) Close();
     }
+
+    private CancellationTokenSource? _running;
+    private bool _closeWhenDone;
 
     private void ShowOutput()
     {

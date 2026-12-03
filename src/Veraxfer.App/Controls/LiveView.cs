@@ -37,6 +37,7 @@ internal sealed class LiveView : Control
     private long _done, _total, _lastSent;
     private DateTime _lastSentAt;
     private DriveInfo? _drive;
+    private volatile bool _readingDrive;
     private long _diskSize, _diskFree;
     private float _phase;
     private bool _flowing, _upload;
@@ -128,10 +129,21 @@ internal sealed class LiveView : Control
         while (_history.Count > HistorySeconds) _history.Dequeue();
 
         /* Disk size and free space are read here, once a second, never while painting (a network drive can be slow). */
-        _diskSize = _diskFree = 0;
-        try { if (_drive is { IsReady: true } dr) (_diskSize, _diskFree) = (dr.TotalSize, dr.AvailableFreeSpace); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        /* Read off the window's thread: a mapped drive that has gone away can take many seconds to answer. The last
+           answer is shown until the next one arrives. */
+        if (_drive is { } drive && !_readingDrive)
+        {
+            _readingDrive = true;
+            _ = Task.Run(() =>
+            {
+                try { return drive.IsReady ? (drive.TotalSize, drive.AvailableFreeSpace) : (0L, 0L); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (0L, 0L); }
+            }).ContinueWith(t =>
+            {
+                _readingDrive = false;
+                if (t.IsCompletedSuccessfully) (_diskSize, _diskFree) = t.Result;
+            }, TaskScheduler.Default);
+        }
         _flowing = _bps > 0 && SystemInformation.UIEffectsEnabled && _job.State is JobState.Running or JobState.Delivering;
         if (_flowing && !_flow.Enabled) _flow.Start();
         if (!_flowing && _flow.Enabled) _flow.Stop();

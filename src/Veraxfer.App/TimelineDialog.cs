@@ -31,7 +31,7 @@ internal sealed class TimelineDialog : Form
         if (list.Items.Count == 0) list.Items.Add(new ListViewItem(new[] { "", "", "No timeline was kept for this transfer (only the newest 200 keep one)." }));
 
         var report = Ui.Button("Diagnostic report…", width: 170, icon: Glyph.Info);
-        new ToolTip().SetToolTip(report, "A text file to send to whoever helps. Private details are removed.");
+        Ui.Tip(report, "A text file to send to whoever helps. Private details are removed.");
         report.Click += (_, _) =>
         {
             using var save = new SaveFileDialog { FileName = $"{r.FileName}.diagnostic.txt", Filter = "Text (*.txt)|*.txt" };

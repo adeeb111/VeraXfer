@@ -23,6 +23,38 @@ internal static class RemoteEdit
         Application.ApplicationExit += (_, _) => { lock (Sessions) { foreach (var s in Sessions) s.Dispose(); Sessions.Clear(); } };
     }
 
+    /// <summary>Files with a save that has not been handed to the transfer list yet (asked about before closing).</summary>
+    /// <summary>
+    /// Files whose last save hasn't reached the server: not handed over yet, or handed over to an upload that hasn't
+    /// finished (still queued, running or failed).
+    /// </summary>
+    public static IReadOnlyList<string> Unsent()
+    {
+        lock (Sessions) return Sessions.Where(s => s.HasUnsent || s.UploadPending).Select(s => s.Name).ToList();
+    }
+
+    private static bool SameServer(DestinationProfile a, DestinationProfile b) =>
+        a.Protocol == b.Protocol && a.Port == b.Port && string.Equals(a.Host.Trim(), b.Host.Trim(), StringComparison.OrdinalIgnoreCase)
+        && string.Equals(a.Username, b.Username, StringComparison.Ordinal);
+
+    /// <summary>
+    /// At start: removes edit copies left from an earlier run, except those a restored upload still
+    /// needs (its file is sent from there, then removed the next time VeraXfer starts).
+    /// </summary>
+    public static void CleanLeftovers(IEnumerable<string?> inUse)
+    {
+        var root = Path.Combine(AppPaths.Root, "edit");
+        if (!Directory.Exists(root)) return;
+        var keep = inUse.OfType<string>().Select(p => Path.GetDirectoryName(Path.GetFullPath(p)) ?? "")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in Directory.EnumerateDirectories(root))
+        {
+            if (keep.Contains(Path.GetFullPath(dir))) continue;
+            lock (Sessions) if (Sessions.Any(s => s.Folder.Equals(Path.GetFullPath(dir), StringComparison.OrdinalIgnoreCase))) continue;
+            Session.RemoveFolder(dir);
+        }
+    }
+
     public static async Task<string> OpenAsync(Control owner, JobManager manager, DestinationProfile server, IDeliveryTarget target, RemoteEntry entry)
     {
         if (entry.IsDirectory) return "Choose a file to edit.";
@@ -30,7 +62,8 @@ internal static class RemoteEdit
         var folder = RemotePath.Folder(entry.FullPath);
         lock (Sessions)
         {
-            if (Sessions.FirstOrDefault(s => s.Server.Name == server.Name && s.RemotePath == entry.FullPath) is { } open)
+            /* The same machine and file, not just the same name: two quick-connect servers can share a name but differ in port. */
+            if (Sessions.FirstOrDefault(s => SameServer(s.Server, server) && s.RemotePath == entry.FullPath) is { } open)
             {
                 open.LaunchEditor();
                 return $"{entry.Name} is already open for editing.";
@@ -58,6 +91,14 @@ internal static class RemoteEdit
         private readonly FileSystemWatcher _watch;
         private readonly System.Threading.Timer _settle;
         private readonly SemaphoreSlim _one = new(1, 1);
+        private volatile bool _disposed;
+        /* A save was seen and has not been handed to the transfer list yet. */
+        private volatile bool _dirty;
+        public bool HasUnsent => _dirty;
+        public bool UploadPending => _manager.Jobs.Any(j => j.State != JobState.Completed && !j.Removed
+            && string.Equals(j.LocalPath, _local, StringComparison.OrdinalIgnoreCase));
+        public string Name => _name;
+        public string Folder => Path.GetFullPath(_dir);
         /* What the server should hold now: the copy we opened, then each copy we sent. */
         private string _serverSha;
         private long _serverSize;
@@ -87,7 +128,13 @@ internal static class RemoteEdit
             _watch.EnableRaisingEvents = true;
         }
 
-        private void Soon() => _settle.Change(1500, Timeout.Infinite);
+        private void Soon()
+        {
+            if (_disposed) return;
+            _dirty = true;
+            try { _settle.Change(1500, Timeout.Infinite); }
+            catch (ObjectDisposedException) { }
+        }
 
         /// <summary>The "edit" verb where the file type has one (it never runs the file); Notepad otherwise.</summary>
         public void LaunchEditor()
@@ -95,7 +142,7 @@ internal static class RemoteEdit
             try { Process.Start(new ProcessStartInfo(_local) { Verb = "edit", UseShellExecute = true }); }
             catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
             {
-                var psi = new ProcessStartInfo("notepad.exe") { UseShellExecute = false };
+                var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe")) { UseShellExecute = false };
                 psi.ArgumentList.Add(_local);
                 Process.Start(psi);
             }
@@ -110,14 +157,16 @@ internal static class RemoteEdit
                 try { sha = (await HashVerifier.VerifyAsync(_local, null, CancellationToken.None)).ActualSha256!; }
                 /* The editor is still writing: try again shortly. */
                 catch (IOException) { Soon(); return; }
-                if (string.Equals(sha, _serverSha, StringComparison.OrdinalIgnoreCase)) return;
+                if (_disposed) return;
+                if (string.Equals(sha, _serverSha, StringComparison.OrdinalIgnoreCase)) { _dirty = false; return; }
 
-                if (await ServerChangedAsync() && !Ask($"{_name} changed on the server since you opened it.\n\nReplace the server copy with yours?")) return;
+                if (await ServerChangedAsync() && !Ask($"{_name} changed on the server since you opened it.\n\nReplace the server copy with yours?")) { _dirty = false; return; }
                 _manager.AddUpload(_local, new[] { Server }, remoteName: _name);
                 _serverSha = sha;
                 _serverSize = new FileInfo(_local).Length;
                 _ours.Add(sha);
                 _ourSizes.Add(_serverSize);
+                _dirty = false;
             }
             /* A server error is shown; the next save tries again. */
             catch (Exception ex) { Tell($"{_name} wasn't sent: {ex.Message}"); }
@@ -146,15 +195,27 @@ internal static class RemoteEdit
             if (!_owner.IsDisposed) _owner.BeginInvoke(() => MessageBox.Show(_owner, text, "Edit on server", MessageBoxButtons.OK, MessageBoxIcon.Information));
         }
 
-        /// <summary>Stops watching and removes the local copy, file by file (never a recursive delete).</summary>
+        /// <summary>
+        /// Stops watching and removes the local copy, file by file (never a recursive delete). A copy an
+        /// unfinished upload still needs, or one with a save not yet sent, is kept: the upload comes back
+        /// after a restart and sends it.
+        /// </summary>
         public void Dispose()
         {
+            _disposed = true;
             _watch.Dispose();
             _settle.Dispose();
+            var needed = _dirty || _manager.Jobs.Any(j => j.State != JobState.Completed && !j.Removed
+                && string.Equals(j.LocalPath, _local, StringComparison.OrdinalIgnoreCase));
+            if (!needed) RemoveFolder(_dir);
+        }
+
+        public static void RemoveFolder(string dir)
+        {
             try
             {
-                foreach (var f in Directory.EnumerateFiles(_dir)) File.Delete(f);
-                Directory.Delete(_dir);
+                foreach (var f in Directory.EnumerateFiles(dir)) File.Delete(f);
+                Directory.Delete(dir);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }

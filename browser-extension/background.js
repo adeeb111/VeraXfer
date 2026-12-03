@@ -12,6 +12,11 @@ async function settings() {
   return await api.storage.local.get(DEFAULTS);
 }
 
+/* Kept in memory too, so a new download is checked (and paused) at once, before a small one can finish in the browser. */
+let cached = null;
+settings().then(s => { cached = s; });
+api.storage.onChanged.addListener(() => { settings().then(s => { cached = s; }); });
+
 /* Cookies only where you allowed this site; otherwise none (public links don't need them). */
 async function cookieHeader(url) {
   try {
@@ -69,7 +74,9 @@ const NO_OBJECTION = new Set(["safe", "accepted", "allowlistedByPolicy", "deepSc
 const browserObjects = item => item.danger && !NO_OBJECTION.has(item.danger);
 
 api.downloads.onCreated.addListener(async item => {
-  const s = await settings();
+  /* Private windows stay private: never handed to the app (it keeps a History and would use the normal profile's cookies). */
+  if (item.incognito) return;
+  const s = cached || await settings();
   if (!s.capture) return;
   const url = item.finalUrl || item.url;
   if (!/^https?:/i.test(url)) return;

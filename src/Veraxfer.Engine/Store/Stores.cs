@@ -26,8 +26,26 @@ public static class AppPaths
     public static string SigningKey => Path.Combine(Root, "signing.key");
     public static string CrashLog => Path.Combine(Root, "crash.log");
 
+    /// <summary>The Downloads folder Windows reports (it may be redirected by policy), else the usual one.</summary>
     public static string DefaultDownloads =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        KnownDownloads() ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+
+    private static string? KnownDownloads()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        var id = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+        try
+        {
+            if (SHGetKnownFolderPath(ref id, 0, IntPtr.Zero, out var p) != 0) return null;
+            try { return System.Runtime.InteropServices.Marshal.PtrToStringUni(p); }
+            finally { System.Runtime.InteropServices.Marshal.FreeCoTaskMem(p); }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { return null; }
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    private static extern int SHGetKnownFolderPath(ref Guid id, uint flags, IntPtr token, out IntPtr path);
 }
 
 internal static class JsonFile
@@ -49,12 +67,14 @@ internal static class JsonFile
         if (!File.Exists(path)) return fallback();
         try
         {
-            return JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options) ?? fallback();
+            return JsonSerializer.Deserialize<T>(ReadWithRetry(path), Options) ?? fallback();
         }
         catch (JsonException)
         {
             var kept = path + ".broken-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
             try { File.Move(path, kept); } catch (IOException) { kept = path; } catch (UnauthorizedAccessException) { kept = path; }
+            /* Couldn't be moved aside: a save would turn the damaged file into the .bak, over the last good copy. */
+            if (kept == path) lock (Unreadable) Unreadable.Add(Path.GetFullPath(path));
             var backup = path + ".bak";
             try
             {
@@ -69,14 +89,66 @@ internal static class JsonFile
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            StoreNotices.Add($"{Path.GetFileName(path)} could not be read ({ex.Message}). Nothing was changed on disk.");
+            /* The file is there but locked (antivirus, a sync client, another copy of VeraXfer).
+               Its content is unknown, so nothing may be written over it until the next start. */
+            lock (Unreadable) Unreadable.Add(Path.GetFullPath(path));
+            StoreNotices.Add($"{Path.GetFileName(path)} could not be read ({ex.Message}). It is left as it is, and changes to it are not saved until VeraXfer starts again.");
         }
         return fallback();
     }
 
-    /// <summary>Atomic write that keeps the previous good copy as .bak.</summary>
-    public static void Save<T>(string path, T value) =>
+    /// <summary>Files that could not be read at load time: never overwritten by this run.</summary>
+    private static readonly HashSet<string> Unreadable = new(StringComparer.OrdinalIgnoreCase);
+
+    public static bool IsHeldBack(string path)
+    {
+        lock (Unreadable) return Unreadable.Contains(Path.GetFullPath(path));
+    }
+
+    /// <summary>A short wait for a file another program has open for a moment.</summary>
+    private static string ReadWithRetry(string path)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try { return File.ReadAllText(path); }
+            catch (IOException) when (attempt < 5 && File.Exists(path)) { Thread.Sleep(200); }
+        }
+    }
+
+    /// <summary>Atomic write that keeps the previous good copy as .bak. Skipped for a file that could not be read.</summary>
+    public static void Save<T>(string path, T value)
+    {
+        if (IsHeldBack(path)) return;
         SafeFile.WriteAtomic(path, fs => JsonSerializer.Serialize(fs, value, Options), keepBackup: true);
+    }
+
+    /// <summary>The file as it is on disk now, or null when missing, unreadable or damaged. Never queues a notice.</summary>
+    public static T? ReadQuiet<T>(string path) where T : class
+    {
+        try { return File.Exists(path) ? JsonSerializer.Deserialize<T>(ReadWithRetry(path), Options) : null; }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>
+    /// One writer at a time for this file across every VeraXfer process of this user (the app and vxcli),
+    /// so a read-change-write by one never drops what the other just wrote.
+    /// </summary>
+    public static T Exclusive<T>(string path, Func<T> body)
+    {
+        var id = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant())))[..24];
+        using var m = new Mutex(false, @"Local\VeraXfer.store." + id);
+        var owned = false;
+        try
+        {
+            try { owned = m.WaitOne(TimeSpan.FromSeconds(10)); }
+            catch (AbandonedMutexException) { owned = true; }
+            /* Never written without the lock: that is the lost update the lock is there to prevent. */
+            if (!owned) throw new IOException($"{Path.GetFileName(path)} is busy in another VeraXfer window or vxcli; try again.");
+            return body();
+        }
+        finally { if (owned) m.ReleaseMutex(); }
+    }
 }
 
 /// <summary>Messages about damaged or unreadable data files, shown once by the app.</summary>
@@ -130,13 +202,13 @@ public sealed class WindowPlacement
 
 public sealed class Settings
 {
-    public HashSet<string> MeteredAllowed { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)] public HashSet<string> MeteredAllowed { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>"Leave X Mbps free": total download speed cap in megabits per second; null = no cap.</summary>
     public double? SpeedLimitMbps { get; set; }
     /// <summary>Same for uploads (deliveries to servers), all destinations together; null = no cap.</summary>
     public double? UploadLimitMbps { get; set; }
     /// <summary>Download limit per link (by link id), on top of the overall limit.</summary>
-    public Dictionary<string, double> LinkLimitsMbps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)] public Dictionary<string, double> LinkLimitsMbps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Web proxy: System (Windows settings, the default), None, or Manual with ProxyAddress.</summary>
     public Links.ProxyMode Proxy { get; set; } = Links.ProxyMode.System;
     public string? ProxyAddress { get; set; }
@@ -182,13 +254,15 @@ public sealed class Settings
     /// <summary>Sites with a sign-in you chose to remember (the sign-in itself is in the encrypted store).</summary>
     public List<string> RememberedSignInSites { get; set; } = new();
     /// <summary>Default recipe per category (Documents, Software, Archives, Media, Other), by recipe name.</summary>
-    public Dictionary<string, string> CategoryRecipes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)] public Dictionary<string, string> CategoryRecipes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Finished transfers leave the Transfers list after this many hours (History keeps them); null = never.</summary>
     public int? ClearFinishedAfterHours { get; set; } = 24;
     /// <summary>Recipe for downloads sent from the browser; null = none.</summary>
     public string? BrowserRecipe { get; set; }
     /// <summary>Named sets of servers to send one file to.</summary>
     public List<Delivery.DeviceGroup> DeviceGroups { get; set; } = new();
+    /// <summary>Deployment Studio's last plan (commands, canary, waves), so the next image starts from it.</summary>
+    public Delivery.DeploymentPlan? LastDeployment { get; set; }
     /// <summary>Config backups: a group, the command that prints the config, how often.</summary>
     public List<Delivery.BackupPlan> Backups { get; set; } = new();
     /// <summary>Explorer shows dot-files and hidden files.</summary>
@@ -333,65 +407,67 @@ public sealed class HistoryStore
     /// <summary>How many of the newest records keep their timeline and speed graph.</summary>
     public const int TimelinesKept = 200;
 
-    public void Upsert(TransferRecord record)
+    /// <summary>
+    /// One change, applied to History as it is on disk now (inside the lock shared with vxcli), then saved: what another
+    /// process added, changed or deleted since this one loaded is kept, and only this change is made on top.
+    /// </summary>
+    private void Change(Action<List<TransferRecord>> change)
     {
         lock (_lock)
         {
-            var i = _records.FindIndex(r => r.Id == record.Id);
-            var previous = i >= 0 ? _records[i] : null;
-            if (i >= 0) _records[i] = record; else _records.Add(record);
-            if (_records.Count > 5000)
+            JsonFile.Exclusive(AppPaths.History, () =>
             {
-                /* Keep the newest 5,000 by finish time, whatever order the file was in. */
-                _records.Sort((a, b) => a.Finished.CompareTo(b.Finished));
-                _records.RemoveRange(0, _records.Count - 5000);
-            }
-            /* Timelines are the bulky part: only the newest ones keep theirs, so History stays quick to load. */
-            foreach (var old in _records.Where(r => r.Timeline != null || r.Speeds != null)
-                         .OrderByDescending(r => r.Finished).Skip(TimelinesKept))
-            {
-                old.Timeline = null;
-                old.Speeds = null;
-            }
-            try { JsonFile.Save(AppPaths.History, _records); }
-            catch
-            {
-                /* Memory never claims a write that did not happen. */
-                if (i >= 0) _records[i] = previous!; else _records.Remove(record);
-                throw;
-            }
+                var current = JsonFile.ReadQuiet<List<TransferRecord>>(AppPaths.History) ?? _records.ToList();
+                change(current);
+                Trim(current);
+                /* Memory never claims a write that did not happen: it changes only after the save. */
+                JsonFile.Save(AppPaths.History, current);
+                _records.Clear();
+                _records.AddRange(current);
+                return 0;
+            });
         }
         Changed?.Invoke(this, EventArgs.Empty);
     }
+
+    private static void Trim(List<TransferRecord> records)
+    {
+        if (records.Count > 5000)
+        {
+            /* Keep the newest 5,000 by finish time, whatever order the file was in. */
+            records.Sort((a, b) => a.Finished.CompareTo(b.Finished));
+            records.RemoveRange(0, records.Count - 5000);
+        }
+        /* Timelines are the bulky part: only the newest ones keep theirs, so History stays quick to load. */
+        foreach (var old in records.Where(r => r.Timeline != null || r.Speeds != null)
+                     .OrderByDescending(r => r.Finished).Skip(TimelinesKept))
+        {
+            old.Timeline = null;
+            old.Speeds = null;
+        }
+    }
+
+    public void Upsert(TransferRecord record) => Change(list =>
+    {
+        var i = list.FindIndex(r => r.Id == record.Id);
+        if (i >= 0) list[i] = record; else list.Add(record);
+    });
 
     /// <summary>Deletes these records from History for good. Files on disk are not touched.</summary>
     public int Remove(IEnumerable<Guid> ids)
     {
         var drop = ids.ToHashSet();
-        int removed;
-        lock (_lock)
-        {
-            var before = _records.ToList();
-            removed = _records.RemoveAll(r => drop.Contains(r.Id));
-            if (removed == 0) return 0;
-            try { JsonFile.Save(AppPaths.History, _records); }
-            catch
-            {
-                _records.Clear();
-                _records.AddRange(before);
-                throw;
-            }
-        }
-        Changed?.Invoke(this, EventArgs.Empty);
+        var removed = 0;
+        Change(list => removed = list.RemoveAll(r => drop.Contains(r.Id)));
         return removed;
     }
 
-    /// <summary>Empties History. Files on disk are not touched.</summary>
+    /// <summary>Empties History, including what vxcli added since the window loaded. Files on disk are not touched.</summary>
     public int Clear()
     {
-        List<Guid> all;
-        lock (_lock) all = _records.Select(r => r.Id).ToList();
-        return Remove(all);
+        var removed = 0;
+        Change(list => { removed = list.Count; list.Clear(); });
+        return removed;
     }
 
     public static string Receipt(TransferRecord r) => JsonSerializer.Serialize(new

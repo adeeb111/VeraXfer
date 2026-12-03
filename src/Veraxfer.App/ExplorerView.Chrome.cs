@@ -66,7 +66,7 @@ internal sealed partial class ExplorerView
     /// <summary>Saved servers to open in this tab, newest settings each time.</summary>
     private ContextMenuStrip SavedMenu()
     {
-        var menu = new ContextMenuStrip();
+        var menu = Ui.OneShot();
         foreach (var p in _manager.Settings.Destinations.Where(d => QuickProtocols.Any(q => q.Protocol == d.Protocol) || d.Protocol is DeliveryProtocol.WebDav or DeliveryProtocol.Share or DeliveryProtocol.S3))
         {
             var item = new ToolStripMenuItem($"{p.Name}    {p.Username}@{p.Host}");
@@ -99,6 +99,15 @@ internal sealed partial class ExplorerView
         var host = _qcHost.Text.Trim();
         var user = _qcUser.Text.Trim();
         if (host.Length == 0) { _status.Text = "Type the server's IP or name."; _qcHost.Focus(); return; }
+        /* "admin@10.0.0.1", "10.0.0.1:2222" and "[fe80::1]:22" are read the way people mean them. */
+        if (host.LastIndexOf('@') is var at and > 0) { user = host[..at]; host = host[(at + 1)..]; _qcUser.Text = user; }
+        if (host.StartsWith('[') && host.IndexOf(']') is var close and > 0)
+        {
+            if (close + 1 < host.Length && host[close + 1] == ':' && int.TryParse(host[(close + 2)..], out var p6)) _qcPort.Text = p6.ToString();
+            host = host[1..close];
+        }
+        else if (host.Count(c => c == ':') == 1 && int.TryParse(host[(host.IndexOf(':') + 1)..], out var hp)) { _qcPort.Text = hp.ToString(); host = host[..host.IndexOf(':')]; }
+        _qcHost.Text = host;
         if (host.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || host.Contains('/'))
         { _status.Text = "That isn't a server address: use an IP or a name, like 10.0.0.25 or lab-pe1."; return; }
         var (_, protocol, defaultPort) = QuickProtocols[Math.Max(0, _qcProtocol.SelectedIndex)];
@@ -107,12 +116,17 @@ internal sealed partial class ExplorerView
 
         var profile = _manager.Settings.Destinations.FirstOrDefault(d => d.Protocol == protocol && d.Port == port
             && string.Equals(d.Host, host, StringComparison.OrdinalIgnoreCase) && string.Equals(d.Username, user, StringComparison.Ordinal));
+        /* Reconnecting to the same one-off server keeps its slot, so the password given this session still works. */
+        if (profile == null && _profile is { OneOffId: not null } same && same.Protocol == protocol && same.Port == port
+            && string.Equals(same.Host, host, StringComparison.OrdinalIgnoreCase) && same.Username == user)
+            profile = same;
         if (profile == null)
         {
             profile = new DestinationProfile
             {
                 Name = user.Length > 0 ? $"{user}@{host}" : host,
                 Protocol = protocol, Host = host, Port = port, Username = user, RemoteFolder = "/",
+                OneOffId = Guid.NewGuid().ToString("N"),
             };
             if (protocol == DeliveryProtocol.Ftp)
             {
@@ -132,7 +146,7 @@ internal sealed partial class ExplorerView
 
     // ---- bottom panel: Queue · Lab server · Log ------------------------------------------------
 
-    private const int DockOpenHeight = 236, DockClosedHeight = 42;
+    private const int DockOpenHeight = 268, DockClosedHeight = 42;
     private readonly Panel _dock = new() { Dock = DockStyle.Bottom, Height = DockOpenHeight, BackColor = Theme.Background, Padding = new Padding(0, 0, 0, 2) };
     private readonly Panel _dockBody = new() { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(0, 0, 0, 0) };
     private readonly ListBox _logList = new() { BorderStyle = BorderStyle.None, Dock = DockStyle.Fill, Font = Theme.Small, IntegralHeight = false, BackColor = Theme.Surface, ForeColor = Theme.Text };
@@ -151,6 +165,7 @@ internal sealed partial class ExplorerView
         var toggle = _dockToggle;
         toggle.Width = 30;
         toggle.Click += (_, _) => SetDockOpen(!_dockOpen, toggle);
+        Resize += (_, _) => { if (_dockOpen && _dock.Height != DockHeight()) _dock.Height = DockHeight(); };
         var names = new[] { "Queue", "Lab server", "Log" };
         for (var i = 0; i < names.Length; i++)
         {
@@ -190,7 +205,7 @@ internal sealed partial class ExplorerView
         card.Controls.Add(line);
         card.Controls.Add(head);
         _dock.Controls.Add(card);
-        _manager.JobAdded += (_, _) => { if (IsHandleCreated) BeginInvoke(new Action(RenderQueue)); };
+        _manager.JobAdded += OnJobAdded;
         _queueTimer.Tick += (_, _) => { if (Visible && _dockOpen && _dockTab == 0) RenderQueue(); };
         _queueTimer.Start();
         ShowDockTab(0);
@@ -198,6 +213,11 @@ internal sealed partial class ExplorerView
     }
 
     private readonly System.Windows.Forms.Timer _queueTimer = new() { Interval = 500 };
+
+    private void OnJobAdded(object? sender, TransferJob job)
+    {
+        if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(RenderQueue));
+    }
 
     /// <summary>Tabs sized to their words (counts change), the latest message after them, the fold button at the end.</summary>
     private void LayoutDockHead()
@@ -238,10 +258,13 @@ internal sealed partial class ExplorerView
         if (index == 0) RenderQueue();
     }
 
+    /// <summary>Open height: up to 268, but never more than about a third of the view, so the file panes keep their room on a small window.</summary>
+    private int DockHeight() => Math.Clamp(Height * 34 / 100, 150, DockOpenHeight);
+
     private void SetDockOpen(bool open, PillButton toggle)
     {
         _dockOpen = open;
-        _dock.Height = open ? DockOpenHeight : DockClosedHeight;
+        _dock.Height = open ? DockHeight() : DockClosedHeight;
         toggle.IconGlyph = open ? Glyph.ChevronDown : Glyph.ChevronUp;
         toggle.Text = open ? "Hide the bottom panel" : "Show the bottom panel";
         toggle.Invalidate();
@@ -256,7 +279,15 @@ internal sealed partial class ExplorerView
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _queueTimer.Dispose(); _qcTips.Dispose(); _filterTips.Dispose(); }
+        if (disposing)
+        {
+            _manager.JobAdded -= OnJobAdded;
+            _queueTimer.Dispose();
+            _qcTips.Dispose();
+            _filterTips.Dispose();
+            /* Open SSH and FTP sessions are closed, not left until the process ends. */
+            foreach (var t in _tabs.Select(t => t.Target).Append(_target).OfType<IDeliveryTarget>().Distinct()) _ = t.DisposeAsync().AsTask();
+        }
         base.Dispose(disposing);
     }
 }
@@ -299,7 +330,9 @@ internal sealed class QuickConnectBar : Panel
     private const int GoW = 104, MinHost = 140;
     private float _scale = 1f;
 
-    private int PartWidth(int width, int flex) => width > 0 ? (int)(width * _scale) : flex;
+    private float Dpi => DeviceDpi / 96f;
+    private int PartWidth(int width, int flex) => width > 0 ? (int)(width * Dpi * _scale) : flex;
+    private bool _captions = true;
 
     /// <summary>
     /// Narrow windows: the extra buttons fold to icons first, then user, port and password shrink (never below 60%),
@@ -315,17 +348,23 @@ internal sealed class QuickConnectBar : Panel
         var x = (int)_frame.Right;
         foreach (var c in _extras) { c.Location = new Point(x + 8, (Height - c.Height) / 2); x = c.Right; }
 
-        _go.SetBounds((int)_frame.Right - GoW - 3, (int)_frame.Top + 3, GoW, (int)_frame.Height - 6);
-        var fixedW = _parts.Where(p => p.Width > 0).Sum(p => p.Width);
-        _scale = Math.Clamp(((int)_frame.Width - GoW - 8 - MinHost) / (float)fixedW, 0.6f, 1f);
-        var flex = Math.Max(90, (int)_frame.Width - _parts.Where(p => p.Width > 0).Sum(p => PartWidth(p.Width, 0)) - GoW - 8);
+        var goW = (int)(GoW * Dpi);
+        _go.SetBounds((int)_frame.Right - goW - 3, (int)_frame.Top + 3, goW, (int)_frame.Height - 6);
+        /* Widths are in 96-dpi units, scaled like the text: at 150% the captions grow, and so do the boxes. */
+        var fixedW = _parts.Where(p => p.Width > 0).Sum(p => p.Width * Dpi);
+        _scale = Math.Clamp(((int)_frame.Width - goW - 8 - MinHost * Dpi) / fixedW, 0.6f, 1f);
+        var flex = Math.Max((int)(90 * Dpi), (int)_frame.Width - _parts.Where(p => p.Width > 0).Sum(p => PartWidth(p.Width, 0)) - goW - 8);
+        /* When the boxes get too short for a caption and a usable field, the captions go (each box keeps its name for screen readers). */
+        int CapW(string c) => c.Length > 0 ? TextRenderer.MeasureText(c, Theme.Tiny).Width + 6 : 0;
+        _captions = _parts.All(p => p.Caption.Length == 0 || PartWidth(p.Width, flex) - 20 - CapW(p.Caption) >= (int)(48 * Dpi));
         var px = (int)_frame.Left;
         _dividers.Clear();
         _captionX.Clear();
         foreach (var (caption, box, width) in _parts)
         {
             var w = PartWidth(width, flex);
-            var capW = caption.Length > 0 ? TextRenderer.MeasureText(caption, Theme.Tiny).Width + 6 : 0;
+            var capW = _captions ? CapW(caption) : 0;
+            if (caption.Length > 0 && string.IsNullOrEmpty(box.AccessibleName)) box.AccessibleName = caption[..1] + caption[1..].ToLowerInvariant();
             var boxH = box is ComboBox ? box.Height : box.PreferredSize.Height;
             _captionX.Add(px + 10);
             box.SetBounds(px + 10 + capW, (Height - boxH) / 2, Math.Max(20, w - 20 - capW), boxH);
@@ -356,7 +395,7 @@ internal sealed class QuickConnectBar : Panel
         }
         using (var div = new Pen(Theme.Border))
             foreach (var x in _dividers.Take(_dividers.Count - 1)) g.DrawLine(div, x, _frame.Top + 8, x, _frame.Bottom - 8);
-        for (var i = 0; i < _parts.Length && i < _captionX.Count; i++)
+        for (var i = 0; i < _parts.Length && i < _captionX.Count && _captions; i++)
             if (_parts[i].Caption.Length > 0)
                 TextRenderer.DrawText(g, _parts[i].Caption, Theme.Tiny, new Rectangle(_captionX[i], 0, 80, Height), Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
     }
@@ -385,14 +424,35 @@ internal sealed class ServerTabStrip : Control
         BackColor = Theme.Background;
         AccessibleRole = AccessibleRole.PageTabList;
         AccessibleName = "Open servers";
+        /* Reachable from the keyboard: Left/Right switch, Delete closes, Insert or Ctrl+T opens a new tab. */
+        SetStyle(ControlStyles.Selectable, true);
+        TabStop = true;
     }
 
     public void SetTabs(List<(string Name, string Host, bool Connected)> tabs, int selected)
     {
         _tabs = tabs;
         _selected = selected;
+        AccessibleDescription = _tabs.Count == 0 ? "" : $"{_tabs[Math.Clamp(_selected, 0, _tabs.Count - 1)].Name}, tab {_selected + 1} of {_tabs.Count}. Left and Right switch, Delete closes, Ctrl+T adds.";
         Invalidate();
     }
+
+    protected override bool IsInputKey(Keys keyData) =>
+        (keyData & Keys.KeyCode) is Keys.Left or Keys.Right || base.IsInputKey(keyData);
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (_tabs.Count > 0 && e.KeyCode == Keys.Left && _selected > 0) TabClicked?.Invoke(this, _selected - 1);
+        else if (_tabs.Count > 0 && e.KeyCode == Keys.Right && _selected < _tabs.Count - 1) TabClicked?.Invoke(this, _selected + 1);
+        else if (_tabs.Count > 0 && e.KeyCode == Keys.Delete) CloseClicked?.Invoke(this, _selected);
+        else if (e.KeyCode == Keys.Insert || (e.Control && e.KeyCode == Keys.T)) NewClicked?.Invoke(this, EventArgs.Empty);
+        else return;
+        e.Handled = true;
+    }
+
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -402,11 +462,22 @@ internal sealed class ServerTabStrip : Control
         _areas.Clear();
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
         var x = 0f;
+        /* Every tab and the + always fit: hosts go first, then names shrink (never below 40 px). */
+        var widths = _tabs.Select(t => (Name: Math.Min(160, TextRenderer.MeasureText(t.Name, Theme.BodyStrong).Width),
+            Host: t.Host.Length > 0 && t.Host != t.Name ? Math.Min(130, TextRenderer.MeasureText(t.Host, Theme.Small).Width + 6) : 0)).ToList();
+        var room = Width - 40;
+        int Total() => widths.Sum(w => 14 + 12 + w.Name + w.Host + 30 + 4);
+        if (Total() > room) widths = widths.Select(w => (w.Name, 0)).ToList();
+        if (Total() > room)
+        {
+            var each = Math.Max(40, (room - widths.Count * (14 + 12 + 30 + 4)) / Math.Max(1, widths.Count));
+            widths = widths.Select(w => (Math.Min(w.Name, each), 0)).ToList();
+        }
         for (var i = 0; i < _tabs.Count; i++)
         {
             var (name, host, connected) = _tabs[i];
-            var nameW = Math.Min(160, TextRenderer.MeasureText(name, Theme.BodyStrong).Width);
-            var hostW = host.Length > 0 && host != name ? Math.Min(130, TextRenderer.MeasureText(host, Theme.Small).Width + 6) : 0;
+            var nameW = widths[i].Name;
+            var hostW = widths[i].Host;
             var w = 14 + 12 + nameW + hostW + 30;
             var tab = new RectangleF(x, 6, w, 32);
             var on = i == _selected;
@@ -430,6 +501,13 @@ internal sealed class ServerTabStrip : Control
                 g.FillPath(b, path);
             }
             TextRenderer.DrawText(g, Glyph.Cancel, Theme.IconSmall, Rectangle.Round(close), Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            if (on && Focused)
+            {
+                /* Where the keyboard is. */
+                using var ring = new Pen(Theme.Accent, 2);
+                using var path = Theme.Rounded(RectangleF.Inflate(tab, -2, -2), 7);
+                g.DrawPath(ring, path);
+            }
             _areas.Add((tab, close));
             x += w + 4;
         }

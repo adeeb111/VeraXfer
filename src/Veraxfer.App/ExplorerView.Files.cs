@@ -1,6 +1,7 @@
 using Veraxfer.App.Controls;
 using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Download;
+using Veraxfer.Engine.Store;
 
 namespace Veraxfer.App;
 
@@ -23,8 +24,9 @@ internal sealed partial class ExplorerView
         _local.ColumnClick += (_, e) => { _localSort = Toggle(_localSort, e.Column); RenderLocal(); };
         _remote.ColumnClick += (_, e) => { _remoteSort = Toggle(_remoteSort, e.Column); RenderRemote(); };
         _local.KeyDown += (_, e) => LocalKey(e);
-        _local.SelectedIndexChanged += (_, _) => LocalFooter();
-        _remote.SelectedIndexChanged += (_, _) => RemoteFooter();
+        /* Select all on 5,000 files fires 5,000 changes: the footer is worked out once, after they stop. */
+        _local.SelectedIndexChanged += (_, _) => Soon(ref _localFooterQueued, () => { _localFooterQueued = false; LocalFooter(); });
+        _remote.SelectedIndexChanged += (_, _) => Soon(ref _remoteFooterQueued, () => { _remoteFooterQueued = false; RemoteFooter(); });
         _local.ShowItemToolTips = _remote.ShowItemToolTips = true;
         _remote.KeyDown += async (_, e) => await RemoteKeyAsync(e);
         _local.ContextMenuStrip = new ContextMenuStrip();
@@ -32,6 +34,37 @@ internal sealed partial class ExplorerView
         _remote.ContextMenuStrip = new ContextMenuStrip();
         _remote.ContextMenuStrip.Opening += (_, _) => BuildRemoteMenu(_remote.ContextMenuStrip);
         SetUpTabsAndFilters();
+    }
+
+    private bool _localFooterQueued, _remoteFooterQueued;
+    private string _localFree = "";
+
+    private void Soon(ref bool queued, Action action)
+    {
+        if (queued || !IsHandleCreated) return;
+        queued = true;
+        BeginInvoke(action);
+    }
+
+    /// <summary>Free space is read off the window's thread: a sleeping network drive can take seconds to answer.</summary>
+    private void RefreshFreeSpace()
+    {
+        var folder = _localPath.Text;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var root = Path.GetPathRoot(folder);
+                return !string.IsNullOrEmpty(root) && new DriveInfo(root) is { IsReady: true } drive
+                    ? $" · {root.TrimEnd('\\')} {TransferRow.Format(drive.AvailableFreeSpace)} free" : "";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return ""; }
+        }).ContinueWith(t =>
+        {
+            if (IsDisposed || !IsHandleCreated || _localPath.Text != folder) return;
+            _localFree = t.Result;
+            LocalFooter();
+        }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private static (SortColumn, bool) Toggle((SortColumn By, bool Desc) now, int column)
@@ -54,6 +87,7 @@ internal sealed partial class ExplorerView
             _local.Items.Add(new ListViewItem(new[] { i.Name, i is FileInfo f ? TransferRow.Format(f.Length) : "", ShortDate(i.LastWriteTime) }) { Tag = i, ToolTipText = i.LastWriteTime.ToString("yyyy-MM-dd HH:mm") });
         _local.EndUpdate();
         LocalFooter();
+        RefreshFreeSpace();
     }
 
     /// <summary>Today's time, this year's day, or the full date: short enough that the column never cuts it off.</summary>
@@ -66,14 +100,7 @@ internal sealed partial class ExplorerView
         var sel = LocalSelection();
         var text = $"{_local.Items.Count} item{(_local.Items.Count == 1 ? "" : "s")}";
         if (sel.Count > 0) text += $" · {sel.Count} selected" + (sel.OfType<FileInfo>().Sum(f => f.Length) is > 0 and var bytes ? $" ({TransferRow.Format(bytes)})" : "");
-        try
-        {
-            var root = Path.GetPathRoot(_localPath.Text);
-            if (!string.IsNullOrEmpty(root) && new DriveInfo(root) is { IsReady: true } drive)
-                text += $" · {root.TrimEnd('\\')} {TransferRow.Format(drive.AvailableFreeSpace)} free";
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
-        _localFooter.Text = text;
+        _localFooter.Text = text + _localFree;
     }
 
     private void RemoteFooter()
@@ -96,7 +123,7 @@ internal sealed partial class ExplorerView
             case Keys.Delete: DeleteLocal(); break;
             case Keys.F5: LoadLocal(_localPath.Text); break;
             case Keys.F7: NewLocalFolder(); break;
-            case Keys.Back: if (Directory.GetParent(_localPath.Text) is { } parent) LoadLocal(parent.FullName); break;
+            case Keys.Back: LocalUp(); break;
             case Keys.Enter: if (LocalSelection() is [DirectoryInfo d]) LoadLocal(d.FullName); break;
             default: handled = false; break;
         }
@@ -132,8 +159,17 @@ internal sealed partial class ExplorerView
         try
         {
             if (LocalFiles.IsLink(item.FullName)) throw new IOException($"{item.Name} is a link; rename it in File Explorer.");
-            if (File.Exists(to) || Directory.Exists(to)) throw new IOException($"{dlg.Value} already exists here.");
-            if (item is DirectoryInfo) Directory.Move(item.FullName, to); else File.Move(item.FullName, to);
+            /* readme.txt to README.txt is the same name to Windows: a change of case only, never "already exists". */
+            var caseOnly = string.Equals(to, item.FullName, StringComparison.OrdinalIgnoreCase);
+            if (!caseOnly && (File.Exists(to) || Directory.Exists(to))) throw new IOException($"{dlg.Value} already exists here.");
+            if (caseOnly)
+            {
+                /* Through a temporary name, which Windows needs for a case-only rename of a folder. */
+                var temp = item.FullName + ".vx-rename-" + Guid.NewGuid().ToString("N")[..6];
+                if (item is DirectoryInfo) { Directory.Move(item.FullName, temp); Directory.Move(temp, to); }
+                else File.Move(item.FullName, to);
+            }
+            else if (item is DirectoryInfo) Directory.Move(item.FullName, to); else File.Move(item.FullName, to);
             LoadLocal(_localPath.Text);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _status.Text = ex.Message; }
@@ -152,6 +188,9 @@ internal sealed partial class ExplorerView
                 /* The Recycle Bin, so it can be restored; a link is removed as a link, never what it points to. */
                 if (i is DirectoryInfo && !LocalFiles.IsLink(i.FullName))
                     Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(i.FullName, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                else if (i is DirectoryInfo)
+                    /* A folder link or junction: only the link goes (not recursive), what it points to stays. */
+                    Directory.Delete(i.FullName);
                 else
                     Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(i.FullName, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
             }
@@ -309,10 +348,16 @@ internal sealed partial class ExplorerView
     /// <summary>Runs one server action, shows its result or error, then refreshes the folder.</summary>
     private async Task RunRemoteAsync(Func<Task<string>> action)
     {
-        try { _status.Text = await action(); }
-        /* Any server error (SSH, FTP, network) or a refused name is shown, like the folder listing does. */
-        catch (Exception ex) { _status.Text = ex.Message; }
-        await LoadRemoteAsync(_remotePath.Text);
+        var target = _target;
+        /* Rename, delete and new folder: the connection stays open until the change is done. */
+        using (target != null ? InUse(target) : null)
+        {
+            try { _status.Text = await action(); }
+            /* Any server error (SSH, FTP, network) or a refused name is shown, like the folder listing does. */
+            catch (Exception ex) { _status.Text = ex.Message; }
+        }
+        /* Refreshed only if the same server is still open (not after a tab switch). */
+        if (_target == target) await LoadRemoteAsync(_remoteShown ?? _remotePath.Text);
     }
 
     // ---- shared ----------------------------------------------------------------------------
@@ -335,10 +380,12 @@ internal sealed partial class ExplorerView
 
     private void ShowBookmarks(Control anchor)
     {
-        var menu = new ContextMenuStrip();
+        var menu = Ui.OneShot();
         if (_profile is not { } p) { menu.Items.Add(new ToolStripMenuItem("Open a server first") { Enabled = false }); menu.Show(anchor, 0, anchor.Height); return; }
         var here = _remotePath.Text;
-        if (_target != null && here.Length > 0 && !p.Bookmarks.Contains(here))
+        if (p.OneOffId != null)
+            menu.Items.Add(new ToolStripMenuItem("Bookmarks are for saved servers (add it under Servers)") { Enabled = false });
+        else if (_target != null && here.Length > 0 && !p.Bookmarks.Contains(here))
             menu.Items.Add("Bookmark this folder", null, (_, _) => { p.Bookmarks.Add(here); _manager.SaveSettings(); _status.Text = $"Bookmarked {here}."; });
         if (p.Bookmarks.Contains(here))
             menu.Items.Add("Remove this bookmark", null, (_, _) => { p.Bookmarks.Remove(here); _manager.SaveSettings(); });
@@ -351,5 +398,15 @@ internal sealed partial class ExplorerView
             });
         if (menu.Items.Count == 0) menu.Items.Add(new ToolStripMenuItem("Open a folder, then bookmark it") { Enabled = false });
         menu.Show(anchor, 0, anchor.Height);
+    }
+
+    /// <summary>Up one folder from what the box shows; a blank or malformed box goes to this PC's Downloads instead of failing.</summary>
+    private void LocalUp()
+    {
+        DirectoryInfo? parent = null;
+        try { if (!string.IsNullOrWhiteSpace(_localPath.Text)) parent = Directory.GetParent(_localPath.Text.Trim()); }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException or System.Security.SecurityException) { }
+        if (parent != null) LoadLocal(parent.FullName);
+        else if (string.IsNullOrWhiteSpace(_localPath.Text) || !Directory.Exists(_localPath.Text)) LoadLocal(AppPaths.DefaultDownloads);
     }
 }

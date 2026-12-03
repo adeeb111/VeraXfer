@@ -284,7 +284,8 @@ public sealed partial class SegmentedDownloader
             Directory.CreateDirectory(_request.OutputFolder);
             if (FinalPath == null)
             {
-                FinalPath = UniquePath(Path.Combine(_request.OutputFolder, SafeName(_request.FileName ?? _probe.FileName ?? NameFromUrl(_probe.FinalUri))), reserve: true);
+                FinalPath = UniquePath(Path.Combine(_request.OutputFolder, SafeName(_request.FileName ?? _probe.FileName ?? NameFromUrl(_probe.FinalUri))), reserve: true,
+                    ownerUrl: Store.TransferRecord.Redact(_probe.FinalUri));
                 _reservedPath = FinalPath;
             }
             PartPath = FinalPath + ".part";
@@ -478,6 +479,7 @@ public sealed partial class SegmentedDownloader
                 new Checkpoint
                 {
                     Url = Store.TransferRecord.Redact(_probe.FinalUri), /* no password or query token is written */
+                    QueryKey = Checkpoint.QueryKeyOf(_request.Url),
                     Length = _probe.Length.Value,
                     StrongETag = _probe.StrongETag,
                     SafeLastModified = _probe.SafeLastModified,
@@ -555,8 +557,12 @@ public sealed partial class SegmentedDownloader
         if (File.Exists(FinalPath!) || LocalFiles.IsLink(FinalPath!)) FinalPath = UniquePath(FinalPath!);
         File.Move(PartPath!, FinalPath!, overwrite: false);
         Checkpoint.Delete(PartPath!);
-        MarkOfTheWeb.Apply(FinalPath!, _probe!.FinalUri, _request.Referrer);
-        Tell("Renamed from .part to its real name and marked as downloaded from the internet, so Windows checks it before it runs.");
+        var marked = MarkOfTheWeb.Apply(FinalPath!, _probe!.FinalUri, _request.Referrer);
+        Tell(marked
+            ? "Renamed from .part to its real name and marked as downloaded from the internet, so Windows checks it before it runs."
+            : OperatingSystem.IsWindows()
+                ? "Renamed from .part to its real name. This drive can't hold the \"downloaded from the internet\" mark, so Windows won't warn before it runs."
+                : "Renamed from .part to its real name.");
         SetState(DownloadState.Completed);
     }
 

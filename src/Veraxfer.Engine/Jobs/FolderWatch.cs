@@ -24,7 +24,7 @@ public sealed class WatchFolder
 public sealed class FolderWatch : IDisposable
 {
     public static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(3);
-    private static readonly string[] TempEndings = { ".part", ".partial", ".crdownload", ".download", ".tmp", ".temp", ".swp", ".lock", ".passport.json" };
+    private static readonly string[] TempEndings = { ".part", ".vxstate", ".partial", ".crdownload", ".download", ".tmp", ".temp", ".swp", ".lock", ".passport.json" };
 
     private readonly string _folder;
     private readonly Action<string> _ready;
@@ -87,7 +87,12 @@ public sealed class FolderWatch : IDisposable
                 if (_done.Add(path)) ready.Add(path);
             }
         }
-        foreach (var p in ready) _ready(p);
+        /* A timer thread: anything thrown here would end the app, so a handover that fails is dropped (the file stays). */
+        foreach (var p in ready)
+        {
+            try { _ready(p); }
+            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { }
+        }
     }
 
     /// <summary>True when nobody else has the file open for writing.</summary>

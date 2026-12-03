@@ -21,8 +21,11 @@ internal sealed class SshSession : IDisposable
     public SftpClient Sftp { get; } = null!;
     public string Fingerprint { get; private set; } = "";
 
-    public SshSession(DestinationProfile p, ISecretStore secrets, HostKeyStore hostKeys, TimeSpan timeout)
+    /// <param name="extra">An extra connection for a parallel upload: a refused login there means "no more connections",
+    /// not "wrong password", so the remembered password is never forgotten because of it.</param>
+    public SshSession(DestinationProfile p, ISecretStore secrets, HostKeyStore hostKeys, TimeSpan timeout, bool extra = false)
     {
+        _extra = extra;
         _hostKeys = hostKeys;
         _profile = p;
         var host = p.Host;
@@ -100,10 +103,16 @@ internal sealed class SshSession : IDisposable
         return client;
     }
 
+    private readonly bool _extra;
+
     private void Authenticate(BaseClient client, ISecretStore secrets, string key)
     {
         try { client.Connect(); }
-        catch (SshAuthenticationException) { secrets.Reject(key); throw; }
+        catch (SshAuthenticationException)
+        {
+            if (!_extra) secrets.Reject(key);
+            throw;
+        }
         // VeraXfer itself refused the server's key: say so plainly, whatever wording the SSH library uses
         catch (SshConnectionException) when (_refusedHost != null) { throw new HostKeyRejectedException(_refusedHost); }
     }
@@ -235,6 +244,11 @@ internal sealed class SshSession : IDisposable
         catch (SshOperationTimeoutException)
         {
             return new CommandResult(null, "", $"Stopped waiting after {timeout.TotalSeconds:0} seconds.");
+        }
+        catch (SshException ex) when (!shell.IsConnected)
+        {
+            /* The connection dropped while the command ran (an install that reboots the device does this): not "no commands". */
+            return new CommandResult(null, "", "The connection was lost while the command ran: " + ex.Message);
         }
         catch (SshException)
         {
@@ -398,7 +412,8 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
         if (!Profile.AllowRemoteHashCommand || blocks <= 0 || blockSize <= 0) return (IReadOnlyList<string>?)null;
         var f = RemotePath.ShellQuote(from);
         var t = RemotePath.ShellQuote(to);
-        var copied = Session.Run($"cp -- {f} {t} && truncate -s {size.ToString(CultureInfo.InvariantCulture)} -- {t}");
+        /* rm first: cp and truncate would follow a link planted at the staged name; -P keeps cp from following one. */
+        var copied = Session.Run($"rm -f -- {t} && cp -P -- {f} {t} && [ ! -L {t} ] && truncate -s {size.ToString(CultureInfo.InvariantCulture)} -- {t}");
         if (copied == null) return null;
         var output = Session.Run(
             $"i=0; while [ $i -lt {blocks.ToString(CultureInfo.InvariantCulture)} ]; do " +
@@ -420,13 +435,27 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
     /// <summary>A new staged file is created empty (the name is VeraXfer's own, never a real file); a resumed one is kept.</summary>
     public Task BeginAsync(string remotePath, long size, UploadRecord record, bool resume, CancellationToken ct) => Io(() =>
     {
+        /* Never write through a link: someone who planted a link at the staged name (it is predictable) would otherwise
+           have VeraXfer overwrite whatever it points to. A link is removed, not followed; a resumed copy must be a file. */
+        if (StagedIsLink(remotePath))
+        {
+            Session.Sftp.DeleteFile(remotePath);
+            resume = false;
+        }
         if (!resume) Session.Sftp.Create(remotePath).Dispose();
     }, ct);
+
+    /// <summary>lstat, not stat: true when the name itself is a symbolic link.</summary>
+    private bool StagedIsLink(string path)
+    {
+        try { return Session.Sftp.GetAttributes(path).IsSymbolicLink; }
+        catch (Renci.SshNet.Common.SftpPathNotFoundException) { return false; }
+    }
 
     /// <summary>Its own SSH login, checked against the same approved host key; the password is the one already given.</summary>
     public Task<IPieceWriter> OpenWriterAsync(CancellationToken ct) => Task.Run<IPieceWriter>(() =>
     {
-        var session = new SshSession(Profile, _secrets, _hostKeys, TimeSpan.FromSeconds(20));
+        var session = new SshSession(Profile, _secrets, _hostKeys, TimeSpan.FromSeconds(20), extra: true);
         return new SftpPieceWriter(session);
     }, ct);
 
@@ -441,7 +470,13 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
         public Task<string?> WriteAsync(string remotePath, int index, long offset, ReadOnlyMemory<byte> data, string sha256Base64, CancellationToken ct) => Task.Run(() =>
         {
             using var stop = ct.Register(() => { try { session.Dispose(); } catch (Exception) { } });
-            _file ??= session.Sftp.Open(remotePath, FileMode.Open, FileAccess.Write);
+            if (_file == null)
+            {
+                /* Each connection checks again just before it opens: a link swapped in while it was logging in is refused, not written through. */
+                if (session.Sftp.GetAttributes(remotePath).IsSymbolicLink)
+                    throw new UnauthorizedAccessException($"{remotePath} became a link while it was being sent; VeraXfer never writes through one.");
+                _file = session.Sftp.Open(remotePath, FileMode.Open, FileAccess.Write);
+            }
             _file.Position = offset;
             _file.Write(data.Span);
             /* Only a piece the server has confirmed counts as sent. */
@@ -495,19 +530,27 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
         {
             _posixRename = false;
             // Fallback: mv over SSH is atomic on the same filesystem.
-            if (Session.Run($"mv -f -- {RemotePath.ShellQuote(stagedPath)} {RemotePath.ShellQuote(finalPath)}") != null) return true;
+            /* -T: if the final name is a link to a folder, the file replaces the name, it never goes into that folder. */
+            if (Session.Run($"mv -fT -- {RemotePath.ShellQuote(stagedPath)} {RemotePath.ShellQuote(finalPath)}") != null) return true;
             /* Last resort, never leaving the destination with no file: the current file is moved
                aside first and put back if the new one cannot take its place. */
             string? aside = null;
             if (Session.Sftp.Exists(finalPath))
             {
+                /* Only a file is ever moved aside: a folder (or a link) with that name is the user's, and is left alone. */
+                var there = Session.Sftp.GetAttributes(finalPath);
+                if (!there.IsRegularFile) throw new IOException($"{finalPath} on {Profile.Name} is a folder or a link, not a file: nothing was replaced.");
                 aside = RemotePath.Combine(RemotePath.Folder(finalPath), $".vx-old-{Guid.NewGuid():N}");
                 Session.Sftp.RenameFile(finalPath, aside);
             }
             try { Session.Sftp.RenameFile(stagedPath, finalPath); }
             catch
             {
-                if (aside != null) { try { Session.Sftp.RenameFile(aside, finalPath); } catch (SshException) { } }
+                if (aside != null)
+                {
+                    try { Session.Sftp.RenameFile(aside, finalPath); }
+                    catch (SshException restore) { throw new IOException($"The new file couldn't take its place and the old one couldn't be put back: it is at {aside} on {Profile.Name}. ({restore.Message})"); }
+                }
                 throw;
             }
             if (aside != null) { try { Session.Sftp.DeleteFile(aside); } catch (SshException) { } }

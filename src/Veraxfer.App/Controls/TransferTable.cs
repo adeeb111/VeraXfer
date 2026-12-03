@@ -13,7 +13,12 @@ namespace Veraxfer.App.Controls;
 /// </summary>
 internal sealed class TransferTable : Control
 {
-    private const int RowH = 44, HeadH = 30, ActionsW = 64;
+    /* Sizes at 100% display scale, grown with the screen's scale (150% makes rows 66 px, so text never clips). */
+    private int RowH => Px(44);
+    private int HeadH => Px(30);
+    private int ActionsW => Px(64);
+    private int Px(int px) => (int)Math.Round(px * DeviceDpi / 96f);
+    private int _wheel;
     private readonly VScrollBar _scroll = new() { Dock = DockStyle.Right, Visible = false };
     private readonly JobManager _manager;
     private IReadOnlyList<TransferJob> _rows = Array.Empty<TransferJob>();
@@ -92,6 +97,8 @@ internal sealed class TransferTable : Control
 
     protected override void OnResize(EventArgs e) { base.OnResize(e); UpdateScroll(); }
 
+    protected override void OnDpiChangedAfterParent(EventArgs e) { base.OnDpiChangedAfterParent(e); UpdateScroll(); Invalidate(); }
+
     private int Offset => _scroll.Visible ? _scroll.Value : 0;
     private int Usable => Width - (_scroll.Visible ? _scroll.Width : 0);
 
@@ -100,9 +107,9 @@ internal sealed class TransferTable : Control
     {
         var fixedCols = new List<(Col Col, float W)>
         {
-            (Col.Size, 76), (Col.Progress, 168), (Col.Speed, 88), (Col.Left, 70), (Col.Conn, 48), (Col.State, 108),
+            (Col.Size, Px(76)), (Col.Progress, Px(168)), (Col.Speed, Px(88)), (Col.Left, Px(70)), (Col.Conn, Px(48)), (Col.State, Px(108)),
         };
-        const float minName = 200, icon = 44, gap = 10;
+        float minName = Px(200), icon = Px(44), gap = Px(10);
         foreach (var drop in new[] { Col.Conn, Col.Left, Col.Size, Col.Speed })
         {
             var used = icon + minName + ActionsW + fixedCols.Sum(c => c.W + gap);
@@ -117,7 +124,7 @@ internal sealed class TransferTable : Control
             map[fixedCols[i].Col] = (right, fixedCols[i].W);
             right -= gap;
         }
-        map[Col.Icon] = (12, 26);
+        map[Col.Icon] = (Px(12), Px(26));
         map[Col.Name] = (icon, Math.Max(60, right - icon));
         return map;
     }
@@ -165,13 +172,13 @@ internal sealed class TransferTable : Control
 
     private void PaintEmpty(Graphics g)
     {
-        var area = new Rectangle(0, HeadH + 40, Usable, 28);
+        var area = new Rectangle(0, HeadH + Px(40), Usable, Px(28));
         var title = _filtered ? "Nothing matches this filter" : EmptyTitle;
         TextRenderer.DrawText(g, title, Theme.Title, area, Theme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix);
         if (_filtered)
         {
             var w = TextRenderer.MeasureText("Show all", Theme.BodyStrong).Width;
-            _showAll = new RectangleF((Usable - w) / 2f, area.Bottom + 8, w, 24);
+            _showAll = new RectangleF((Usable - w) / 2f, area.Bottom + Px(8), w, Px(24));
             TextRenderer.DrawText(g, "Show all", Theme.BodyStrong, Rectangle.Round(_showAll), Theme.AccentHover, TextFormatFlags.NoPrefix);
         }
         else
@@ -202,16 +209,16 @@ internal sealed class TransferTable : Control
 
         /* Direction tile: indigo down, slate up. */
         var (ix, _) = cols[Col.Icon];
-        var tile = new RectangleF(ix, y + 9, 26, 26);
+        var tile = new RectangleF(ix, y + Px(9), Px(26), Px(26));
         using (var path = Theme.Rounded(tile, 7))
         using (var tb = new SolidBrush(up ? Theme.RowLine : Theme.AccentTint)) g.FillPath(tb, path);
         TextRenderer.DrawText(g, up ? "↑" : "↓", Theme.BodyStrong, Rectangle.Round(tile), up ? Theme.Muted : Theme.Accent,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
 
         var (nx, nw) = cols[Col.Name];
-        TextRenderer.DrawText(g, job.DisplayName, Theme.BodyStrong, new Rectangle((int)nx, y + 5, (int)nw, 20), Theme.Text, flags);
+        TextRenderer.DrawText(g, job.DisplayName, Theme.BodyStrong, new Rectangle((int)nx, y + Px(5), (int)nw, Px(20)), Theme.Text, flags);
         var detail = TransferText.Detail(job, _manager);
-        TextRenderer.DrawText(g, detail, Theme.Small, new Rectangle((int)nx, y + 23, (int)nw, 17),
+        TextRenderer.DrawText(g, detail, Theme.Small, new Rectangle((int)nx, y + Px(23), (int)nw, Px(17)),
             TransferText.IsProblem(job) ? Theme.Failure : Theme.Muted, flags);
 
         void Cell(Col c, string text, Color colour, Font? font = null)
@@ -230,7 +237,7 @@ internal sealed class TransferTable : Control
         if (cols.TryGetValue(Col.Progress, out var pr))
         {
             var share = job.State == JobState.Completed ? 1f : total > 0 ? (float)Math.Clamp((double)done / total, 0, 1) : 0f;
-            var bar = new RectangleF(pr.X, y + RowH / 2f - 3, pr.W - 44, 6);
+            var bar = new RectangleF(pr.X, y + RowH / 2f - Px(3), pr.W - Px(44), Px(6));
             using (var track = Theme.Rounded(bar, 3))
             using (var tb = new SolidBrush(Theme.CellEmpty)) g.FillPath(tb, track);
             if (share > 0)
@@ -247,7 +254,7 @@ internal sealed class TransferTable : Control
                 g.FillPath(fb, fill);
             }
             var pct = total > 0 || job.State == JobState.Completed ? $"{share * 100:0}%" : "";
-            TextRenderer.DrawText(g, pct, Theme.Small, new Rectangle((int)(bar.Right + 4), y, 40, RowH), Theme.Muted, flags | TextFormatFlags.Right);
+            TextRenderer.DrawText(g, pct, Theme.Small, new Rectangle((int)(bar.Right + 4), y, Px(40), RowH), Theme.Muted, flags | TextFormatFlags.Right);
         }
 
         if (cols.TryGetValue(Col.State, out var sr))
@@ -255,9 +262,9 @@ internal sealed class TransferTable : Control
             var (text, fg, pillBg) = TransferText.Pill(job);
             if (text.Length > 0)
             {
-                var w = Math.Min(sr.W, TextRenderer.MeasureText(text, Theme.Tiny).Width + 18);
-                var pill = new RectangleF(sr.X, y + RowH / 2f - 10, w, 20);
-                using (var path = Theme.Rounded(pill, 10))
+                var w = Math.Min(sr.W, TextRenderer.MeasureText(text, Theme.Tiny).Width + Px(18));
+                var pill = new RectangleF(sr.X, y + RowH / 2f - Px(10), w, Px(20));
+                using (var path = Theme.Rounded(pill, Px(10)))
                 using (var pb = new SolidBrush(pillBg)) g.FillPath(pb, path);
                 TextRenderer.DrawText(g, text, Theme.Tiny, Rectangle.Round(pill), fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             }
@@ -288,9 +295,10 @@ internal sealed class TransferTable : Control
 
     private (RectangleF Toggle, RectangleF More) ActionAreas(int y)
     {
-        var right = Usable - 8f;
-        var more = new RectangleF(right - 28, y + 8, 28, 28);
-        var toggle = new RectangleF(more.Left - 30, y + 8, 28, 28);
+        var right = Usable - Px(8);
+        var b = Px(28);
+        var more = new RectangleF(right - b, y + (RowH - b) / 2f, b, b);
+        var toggle = new RectangleF(more.Left - b - Px(2), more.Top, b, b);
         return (toggle, more);
     }
 
@@ -308,8 +316,14 @@ internal sealed class TransferTable : Control
         if (job != Selected)
         {
             Selected = job;
-            AccessibleDescription = job.DisplayName;
+            AccessibleDescription = RowText(index);
             SelectionChanged?.Invoke(this, EventArgs.Empty);
+            /* Screen readers hear the newly chosen row. */
+            if (IsHandleCreated)
+            {
+                AccessibilityNotifyClients(AccessibleEvents.Focus, index);
+                AccessibilityNotifyClients(AccessibleEvents.Selection, index);
+            }
         }
         /* Keep the chosen row in view. */
         var top = index * RowH;
@@ -319,6 +333,49 @@ internal sealed class TransferTable : Control
             else if (top + RowH > _scroll.Value + Viewport) _scroll.Value = Math.Min(_scroll.Maximum, top + RowH - Viewport);
         }
         Invalidate();
+    }
+
+    /// <summary>What a screen reader says for a row: name, state, progress and speed.</summary>
+    internal string RowText(int index)
+    {
+        if (index < 0 || index >= _rows.Count) return "";
+        var j = _rows[index];
+        var parts = new List<string> { j.DisplayName, TransferText.Pill(j).Text };
+        if (TransferText.Progress(j) is { Total: > 0 } p) parts.Add($"{p.Done * 100.0 / p.Total:0} percent");
+        if (j.Downloader is { } d && j.State == JobState.Running) parts.Add(Units.Speed(d.Speed.Current).Trim());
+        return string.Join(", ", parts.Where(x => !string.IsNullOrWhiteSpace(x)));
+    }
+
+    protected override AccessibleObject CreateAccessibilityInstance() => new TableAccess(this);
+
+    /// <summary>The list as a table of rows a screen reader can walk, each with its own name, state and place on screen.</summary>
+    private sealed class TableAccess(TransferTable table) : ControlAccessibleObject(table)
+    {
+        public override AccessibleRole Role => AccessibleRole.Table;
+        public override int GetChildCount() => table._rows.Count;
+        public override AccessibleObject? GetChild(int index) => index >= 0 && index < table._rows.Count ? new RowAccess(table, index, this) : null;
+        public override AccessibleObject? GetFocused() =>
+            table.Selected is { } s && table.IndexOf(s) is var i and >= 0 ? GetChild(i) : null;
+        public override AccessibleObject? GetSelected() => GetFocused();
+    }
+
+    private sealed class RowAccess(TransferTable table, int index, AccessibleObject parent) : AccessibleObject
+    {
+        public override AccessibleObject Parent => parent;
+        public override AccessibleRole Role => AccessibleRole.Row;
+        public override string? Name => table.RowText(index);
+        public override AccessibleStates State
+        {
+            get
+            {
+                var selected = index < table._rows.Count && table._rows[index] == table.Selected;
+                return AccessibleStates.Selectable | AccessibleStates.Focusable | (selected ? AccessibleStates.Selected | AccessibleStates.Focused : 0);
+            }
+        }
+        public override Rectangle Bounds =>
+            table.RectangleToScreen(new Rectangle(0, table.HeadH + index * table.RowH - table.Offset, table.Usable, table.RowH));
+        public override void Select(AccessibleSelection flags) { if (flags.HasFlag(AccessibleSelection.TakeSelection) || flags.HasFlag(AccessibleSelection.TakeFocus)) table.Select(index); }
+        public override void DoDefaultAction() => table.Select(index);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -348,11 +405,16 @@ internal sealed class TransferTable : Control
         if (_showAll.Contains(e.Location)) { ShowAllRequested?.Invoke(this, EventArgs.Empty); return; }
         var row = RowAt(e.Location);
         if (row < 0) return;
+        /* Which button was pressed is decided where the row was when clicked, before selecting scrolls it into view. */
+        var (toggle, more) = ActionAreas(HeadH + row * RowH - Offset);
         Select(row);
         var job = _rows[row];
-        var (toggle, more) = ActionAreas(HeadH + row * RowH - Offset);
         if (e.Button == MouseButtons.Left && toggle.Contains(e.Location) && TransferActions.ToggleText(job) != null) ToggleRequested?.Invoke(this, job);
-        else if (e.Button == MouseButtons.Left && more.Contains(e.Location)) MenuRequested?.Invoke(this, (job, new Point((int)more.Left, (int)more.Bottom)));
+        else if (e.Button == MouseButtons.Left && more.Contains(e.Location))
+        {
+            var (_, moreNow) = ActionAreas(HeadH + row * RowH - Offset);
+            MenuRequested?.Invoke(this, (job, new Point((int)moreNow.Left, (int)moreNow.Bottom)));
+        }
         else if (e.Button == MouseButtons.Right) MenuRequested?.Invoke(this, (job, e.Location));
     }
 
@@ -370,7 +432,13 @@ internal sealed class TransferTable : Control
         base.OnMouseWheel(e);
         if (!_scroll.Visible) return;
         var max = Math.Max(0, _scroll.Maximum - _scroll.LargeChange + 1);
-        _scroll.Value = Math.Clamp(_scroll.Value - e.Delta / 120 * RowH * 3, 0, max);
+        /* Touchpads send small steps (under one notch): they add up instead of being lost. */
+        /* Kept in 1/120 of a pixel, so what is used is taken off exactly and nothing is lost or counted twice. */
+        _wheel += e.Delta * RowH * 3;
+        var pixels = _wheel / 120;
+        if (pixels == 0) return;
+        _wheel -= pixels * 120;
+        _scroll.Value = Math.Clamp(_scroll.Value - pixels, 0, max);
     }
 
     protected override bool IsInputKey(Keys keyData) =>

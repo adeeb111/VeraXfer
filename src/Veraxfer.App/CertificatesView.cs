@@ -59,7 +59,8 @@ internal sealed class CertificatesView : Panel
         {
             if (Selected() is not { } e) return;
             var w = _manager.Settings.Certificates;
-            w.Sites.RemoveAll(s => CertificateCalendar.SplitSite(s) is var (h, p) && $"{h}:{p}" == e.Source);
+            /* An unreachable site is listed with the text as typed (no port), so that counts too. */
+            w.Sites.RemoveAll(s => s.Trim() == e.Source || (CertificateCalendar.SplitSite(s) is var (h, p) && $"{h}:{p}" == e.Source));
             w.Folders.RemoveAll(f => e.Source.StartsWith(f.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
             _manager.SaveSettings();
             _ = ReloadAsync();
@@ -133,6 +134,8 @@ internal sealed class CertificatesView : Panel
             _status.Text = entries.Count == 0 ? "Nothing yet: download a certificate, or watch a folder or a site."
                 : soon > 0 ? $"{soon} expire within 30 days (or already have)." : $"{entries.Count} watched; none expire within 30 days.";
         }
+        /* Whatever fails is said here, never left as "Reading certificates…". */
+        catch (Exception ex) { if (!IsDisposed) _status.Text = "Couldn't read the certificates: " + ex.Message; }
         finally { _loading = false; }
     }
 }

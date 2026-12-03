@@ -88,7 +88,7 @@ jobs:
           VX_SFTPONLY_PORT: '2223'
           VX_FTP_USER: vx
           VX_FTP_PASSWORD: vxpass
-        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --filter "FullyQualifiedName!~DeliveryTests.Ftp_" --logger "console;verbosity=normal"
+        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --blame-hang-timeout 5m --filter "FullyQualifiedName!~DeliveryTests.Ftp_" --logger "console;verbosity=normal"
       - name: FTP delivery tests
         env:
           VX_FTP_HOST: localhost
@@ -96,7 +96,11 @@ jobs:
           VX_FTP_USER: vx
           VX_FTP_PASSWORD: vxpass
           VX_FTP_FOLDER: /
-        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --filter "FullyQualifiedName~DeliveryTests.Ftp_" --logger "console;verbosity=normal"
+        # A filter that matches nothing still "passes": the run must have passed at least one test.
+        run: |
+          set -o pipefail
+          dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --blame-hang-timeout 5m --filter "FullyQualifiedName~DeliveryTests.Ftp_" --logger "console;verbosity=normal" | tee ftp-tests.txt
+          grep -Eq "Passed: *[1-9]" ftp-tests.txt || { echo "No FTP test ran"; exit 1; }
 
   security:
     # Nokia DFSEC gate (as topogram's release.py): SAST runs in every build through the .NET security analyzers
@@ -148,10 +152,10 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Unit, download and security tests
-        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --logger "console;verbosity=normal"
+        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --blame-hang-timeout 5m --logger "console;verbosity=normal"
 
       - name: Publish app
-        run: dotnet publish src/Veraxfer.App/Veraxfer.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out/app
+        run: dotnet publish src/Veraxfer.App/Veraxfer.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o out/app
 
       - name: Publish CLI
         run: dotnet publish src/Veraxfer.Cli/Veraxfer.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o out/cli
@@ -165,7 +169,13 @@ jobs:
           (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() + "  big.bin" | Set-Content tests/smoke/big.bin.sha256
           Copy-Item tests/smoke/big.bin.sha256 tests/smoke/srv/big.bin.sha256
           $server = Start-Process python -ArgumentList "tests/tools/rangeserver.py tests/smoke/srv 8765 0.002" -PassThru -WindowStyle Hidden
-          Start-Sleep -Seconds 2
+          # Ready when it answers, not after a guess: up to 30 seconds.
+          $ready = $false
+          for ($i = 0; $i -lt 60 -and -not $ready; $i++) {
+            try { Invoke-WebRequest -Uri "http://127.0.0.1:8765/big.bin.sha256" -UseBasicParsing -TimeoutSec 2 | Out-Null; $ready = $true }
+            catch { Start-Sleep -Milliseconds 500 }
+          }
+          if (-not $ready) { throw "The test server didn't start" }
           try { ./tests/smoke/smoke.ps1 -App "$PWD/out/app/VeraXfer.exe" -Data "$env:RUNNER_TEMP/vxdata" }
           finally { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
 
@@ -173,7 +183,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path pkg/VeraXfer | Out-Null
-          Copy-Item out/app/VeraXfer.exe pkg/VeraXfer/
+          # The exe and the few native libraries beside it (they are not unpacked to %TEMP% at start, which AppLocker may block).
+          Get-ChildItem out/app -File | Where-Object Extension -ne '.pdb' | Copy-Item -Destination pkg/VeraXfer/
           Copy-Item out/cli/vxcli.exe pkg/VeraXfer/
           Copy-Item -Recurse browser-extension pkg/VeraXfer/browser-extension
           $version = (dotnet msbuild src/Veraxfer.App/Veraxfer.App.csproj -getProperty:Version).Trim()
@@ -189,6 +200,28 @@ jobs:
             Set-Content pkg/VeraXfer/SHA256SUMS.txt
           Compress-Archive -Path pkg/VeraXfer -DestinationPath "VeraXfer-$version-win-x64.zip"
 
+      - name: Check the package itself
+        shell: pwsh
+        run: |
+          # The packaged tools run from the package folder (not out/), and the extension says the same version.
+          $version = (dotnet msbuild src/Veraxfer.App/Veraxfer.App.csproj -getProperty:Version).Trim()
+          foreach ($m in "browser-extension/manifest.json", "browser-extension/manifest.firefox.json") {
+            $v = (Get-Content $m -Raw | ConvertFrom-Json).version
+            if ($v -ne $version) { throw "$m says $v, the release is $version" }
+          }
+          $probe = Join-Path $env:RUNNER_TEMP "sums-probe"
+          New-Item -ItemType Directory -Force -Path $probe | Out-Null
+          Set-Content (Join-Path $probe "a.txt") "hello"
+          & pkg/VeraXfer/vxcli.exe sums make $probe --out (Join-Path $env:RUNNER_TEMP "SUMS.txt")
+          if ($LASTEXITCODE -ne 0) { throw "vxcli from the package failed ($LASTEXITCODE)" }
+          if (-not (Select-String -Path (Join-Path $env:RUNNER_TEMP "SUMS.txt") -Pattern "a.txt" -Quiet)) { throw "vxcli wrote no list" }
+          # The app from the package starts and stays up (native libraries next to it, nothing missing).
+          $env:VERAXFER_DATA = Join-Path $env:RUNNER_TEMP "pkgdata"
+          $app = Start-Process pkg/VeraXfer/VeraXfer.exe -PassThru
+          Start-Sleep -Seconds 8
+          if ($app.HasExited) { throw "VeraXfer.exe from the package exited at start ($($app.ExitCode))" }
+          Stop-Process -Id $app.Id -Force
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: VeraXfer-win-x64
@@ -200,7 +233,7 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           # Inno Setup is on GitHub's Windows images; if an image ever drops it, install it from Chocolatey.
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; if ($LASTEXITCODE -ne 0) { throw "Inno Setup install failed" } }
+          if (-not (Test-Path $iscc)) { choco install innosetup --version 6.4.3 -y --no-progress; if ($LASTEXITCODE -ne 0) { throw "Inno Setup install failed" } }
           $version = (dotnet msbuild src/Veraxfer.App/Veraxfer.App.csproj -getProperty:Version).Trim()
           & $iscc "/DAppVersion=$version" "/DSource=$PWD\pkg\VeraXfer" installer\VeraXfer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }

@@ -16,7 +16,8 @@ internal sealed class WebSignInDialog : Form
 
     public bool UseWindows { get; private set; }
     public string User => _user.Text;
-    public string Password => _password.Text;
+    private string _typed = "";
+    public string Password => _typed;
     public bool Remember => _remember.Checked;
 
     public WebSignInDialog(SignInRequiredException challenge)
@@ -63,7 +64,7 @@ internal sealed class WebSignInDialog : Form
         if (challenge.OffersWindowsSignIn)
         {
             var windows = Ui.Button("Use my Windows sign-in", width: 190, icon: Glyph.Lock);
-            new ToolTip().SetToolTip(windows, "Your work account signs in for you; your password itself is never sent. VeraXfer remembers that this site may use it.");
+            Ui.Tip(windows, "Your work account signs in for you; your password itself is never sent. VeraXfer remembers that this site may use it.");
             windows.Click += (_, _) => { UseWindows = true; DialogResult = DialogResult.OK; };
             bottom.Controls.Add(windows);
         }
@@ -72,6 +73,7 @@ internal sealed class WebSignInDialog : Form
         Controls.Add(stack);
         Controls.Add(bottom);
         Shown += (_, _) => _user.Focus();
-        FormClosed += (_, _) => _password.Clear();
+        /* Kept as the dialog closes (before ShowDialog returns), then the box is emptied. */
+        FormClosing += (_, _) => { _typed = DialogResult == DialogResult.OK ? _password.Text : ""; _password.Clear(); };
     }
 }

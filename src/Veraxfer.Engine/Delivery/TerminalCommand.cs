@@ -15,7 +15,8 @@ public static class TerminalCommand
         var args = new List<string> { "-p", Port(p.Port) };
         if (p.Auth == AuthMethod.PrivateKey && !string.IsNullOrWhiteSpace(p.KeyPath))
         {
-            if (p.KeyPath.Any(char.IsControl) || p.KeyPath.StartsWith('-')) throw new ArgumentException("The key file path can't be used.");
+            if (p.KeyPath.Any(char.IsControl) || p.KeyPath.StartsWith('-') || p.KeyPath.Contains(';') || IsNetworkPath(p.KeyPath))
+                throw new ArgumentException("The key file path can't be used.");
             args.Add("-i");
             args.Add(p.KeyPath);
         }
@@ -34,8 +35,21 @@ public static class TerminalCommand
 
     private static string Name(string value, string what)
     {
-        if (string.IsNullOrWhiteSpace(value) || value.StartsWith('-') || value.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) || value.Contains('@'))
+        /* ';' too: Windows Terminal reads it as "run another command", even inside one argument. */
+        if (string.IsNullOrWhiteSpace(value) || value.StartsWith('-') || value.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) || value.Contains('@') || value.Contains(';'))
             throw new ArgumentException($"The {what} can't be used for a terminal.");
         return value;
     }
+
+    /// <summary>A tab title Windows Terminal shows as text and never reads as a command: no ';', no control characters, no leading '-'.</summary>
+    public static string Title(string name)
+    {
+        var t = new string(name.Where(c => !char.IsControl(c) && c != ';').ToArray()).Trim().TrimStart('-');
+        return t.Length == 0 ? "SSH" : t.Length > 60 ? t[..60] : t;
+    }
+
+    /// <summary>A path on another computer (\\server\share or //server): opening it would sign in there with this Windows account.</summary>
+    public static bool IsNetworkPath(string path) =>
+        path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal)
+        || (Uri.TryCreate(path, UriKind.Absolute, out var u) && u.IsUnc);
 }

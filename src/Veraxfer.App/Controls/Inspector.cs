@@ -29,7 +29,7 @@ internal sealed class InspectorForm : Form
         SelectionMode = SelectionMode.None, Font = Theme.Body,
     };
     private readonly Dictionary<string, int> _linkIndex = new();
-    private int _storyCount;
+    private (DateTime At, string Text)? _lastShown;
 
     public InspectorForm(TransferJob job, JobManager manager)
     {
@@ -70,6 +70,20 @@ internal sealed class InspectorForm : Form
             e.ItemHeight = Math.Max(22, size.Height + 8);
         };
         _story.DrawItem += DrawStoryItem;
+        /* Lines are measured when added: a new width measures them again, so wrapped lines are never cut off. */
+        var measuredAt = 0;
+        _story.Resize += (_, _) =>
+        {
+            if (_story.Width == measuredAt || _story.Items.Count == 0) { measuredAt = _story.Width; return; }
+            measuredAt = _story.Width;
+            var top = _story.TopIndex;
+            var items = _story.Items.Cast<object>().ToArray();
+            _story.BeginUpdate();
+            _story.Items.Clear();
+            _story.Items.AddRange(items);
+            _story.TopIndex = Math.Min(top, Math.Max(0, items.Length - 1));
+            _story.EndUpdate();
+        };
 
         var head = new Panel { Dock = DockStyle.Top, Height = 64, BackColor = Theme.Background };
         head.Controls.AddRange(new Control[] { _name, _state });
@@ -119,16 +133,25 @@ internal sealed class InspectorForm : Form
         if (d == null) return;
 
         var story = d.Story;
-        if (story.Count != _storyCount)
+        /* The engine keeps the last 200 lines (dropping old ones), so the count stops changing: new lines are found
+           after the last one shown, not by count. */
+        var from = 0;
+        if (_lastShown is { } last)
+        {
+            var at = -1;
+            for (var i = story.Count - 1; i >= 0; i--) if (story[i] == last) { at = i; break; }
+            from = at >= 0 ? at + 1 : story.Count(x => x.At <= last.At) is var older ? older : 0;
+        }
+        if (from < story.Count)
         {
             /* Follows the newest line only when you are already at the bottom: scrolling up to
                read an earlier line is never interrupted. */
             var visible = Math.Max(1, _story.ClientSize.Height / Math.Max(1, _story.ItemHeight));
             var atBottom = _story.TopIndex + visible >= _story.Items.Count - 1;
             _story.BeginUpdate();
-            for (var i = _storyCount; i < story.Count; i++) _story.Items.Add($"{story[i].At:HH:mm:ss}|{story[i].Text}");
+            for (var i = from; i < story.Count; i++) _story.Items.Add($"{story[i].At:HH:mm:ss}|{story[i].Text}");
             _story.EndUpdate();
-            _storyCount = story.Count;
+            _lastShown = story[^1];
             if (atBottom) _story.TopIndex = Math.Max(0, _story.Items.Count - 1);
         }
     }

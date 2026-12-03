@@ -24,7 +24,12 @@ internal sealed class CategoryTabs : Control
         (StateFilter.Any, "Any"), (StateFilter.Active, "Active"), (StateFilter.Queued, "Queued"), (StateFilter.Done, "Done"), (StateFilter.Failed, "Failed"),
     };
 
-    private const int RowH = 48, SearchW = 180;
+    /* Sizes at 100% display scale, grown with the screen's scale. */
+    private int Px(int px) => (int)Math.Round(px * DeviceDpi / 96f);
+    private int RowH => Px(48);
+    private int SearchW => Px(180);
+    private int TopY => Px(9);
+    private int TabH => Px(30);
     private readonly int[] _counts = new int[Tabs.Length];
     private readonly int[] _stateCounts = new int[States.Length];
     private readonly List<(RectangleF Area, int Tab, StateFilter? State)> _hits = new();
@@ -40,7 +45,9 @@ internal sealed class CategoryTabs : Control
 
     public CategoryTabs()
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw
+                 | ControlStyles.Selectable, true);
+        TabStop = true;
         Height = RowH;
         BackColor = Theme.Surface;
         AccessibleRole = AccessibleRole.PageTabList;
@@ -79,7 +86,7 @@ internal sealed class CategoryTabs : Control
     private float TabsWidth() => Tabs.Select((t, i) => TabWidth(t.Label, _counts[i])).Sum() + 4;
 
     private static float TabWidth(string label, int count) =>
-        TextRenderer.MeasureText(label, Theme.BodyStrong).Width + TextRenderer.MeasureText(count.ToString(), Theme.Small).Width + 22;
+        TextRenderer.MeasureText(label, Theme.BodyStrong).Width + TextRenderer.MeasureText(count.ToString(), Theme.Small).Width + 26;
 
     private float SwitchWidth() => States.Select((s, i) => StateWidth(s.Filter, s.Label, _stateCounts[i])).Sum() + 6;
 
@@ -90,12 +97,15 @@ internal sealed class CategoryTabs : Control
 
     private void Relayout()
     {
-        var height = TwoRows ? RowH * 2 - 6 : RowH;
+        var height = TwoRows ? RowH * 2 - Px(6) : RowH;
         if (Height != height) Height = height;
-        _search.Location = new Point(Width - SearchW - 12, Height - RowH + 5);
+        _search.Width = SearchW;
+        _search.Location = new Point(Width - SearchW - Px(12), Height - RowH + (RowH - _search.Height) / 2);
     }
 
     protected override void OnResize(EventArgs e) { base.OnResize(e); Relayout(); }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e) { base.OnDpiChangedAfterParent(e); Relayout(); Invalidate(); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -111,7 +121,7 @@ internal sealed class CategoryTabs : Control
         {
             var (category, label) = Tabs[i];
             var w = TabWidth(label, _counts[i]);
-            var tab = new RectangleF(x, 9, w, 30);
+            var tab = new RectangleF(x, TopY, w, TabH);
             var on = category == Category;
             if (on || _hover == i)
             {
@@ -119,19 +129,25 @@ internal sealed class CategoryTabs : Control
                 using var b = new SolidBrush(on ? Theme.AccentTint : Theme.SurfaceHover);
                 g.FillPath(b, path);
             }
+            if (on && Focused && ShowFocusCues)
+            {
+                using var ring = Theme.Rounded(tab, 8);
+                using var p = new Pen(Theme.Accent, 1.5f);
+                g.DrawPath(p, ring);
+            }
             var labelW = TextRenderer.MeasureText(label, Theme.BodyStrong).Width;
-            TextRenderer.DrawText(g, label, Theme.BodyStrong, new Rectangle((int)x + 10, 9, labelW + 4, 30), on ? Theme.AccentPressed : Theme.Text, flags);
-            TextRenderer.DrawText(g, _counts[i].ToString(), Theme.Small, new Rectangle((int)x + 10 + labelW, 9, 40, 30), Theme.Muted, flags);
+            TextRenderer.DrawText(g, label, Theme.BodyStrong, new Rectangle((int)x + Px(10), TopY, labelW + 4, TabH), on ? Theme.AccentPressed : Theme.Text, flags);
+            TextRenderer.DrawText(g, _counts[i].ToString(), Theme.Small, new Rectangle((int)x + Px(10) + labelW, TopY, Px(40), TabH), Theme.Muted, flags);
             _hits.Add((tab, i, null));
             x += w + 2;
         }
 
         /* Status switch: a track with the chosen segment raised. */
-        var y = TwoRows ? RowH - 6 + 9 : 9;
+        var y = TwoRows ? RowH - Px(6) + TopY : TopY;
         var sw = SwitchWidth();
         var left = Width - SearchW - 24 - sw;
         if (TwoRows) left = 10;
-        var track = new RectangleF(left, y, sw, 30);
+        var track = new RectangleF(left, y, sw, TabH);
         using (var path = Theme.Rounded(track, 8))
         using (var b = new SolidBrush(Theme.CellEmpty)) g.FillPath(b, path);
         var sx = left + 3;
@@ -139,7 +155,7 @@ internal sealed class CategoryTabs : Control
         {
             var (filter, label) = States[i];
             var w = StateWidth(filter, label, _stateCounts[i]);
-            var seg = new RectangleF(sx, y + 3, w, 24);
+            var seg = new RectangleF(sx, y + Px(3), w, TabH - Px(6));
             var on = State == filter;
             if (on)
             {
@@ -164,6 +180,33 @@ internal sealed class CategoryTabs : Control
         using var line = new Pen(Theme.Border);
         g.DrawLine(line, 0, Height - 1, Width, Height - 1);
     }
+
+    /* Keyboard: Left/Right change the kind, Up/Down the status; Escape goes back to everything. */
+    protected override bool IsInputKey(Keys keyData) =>
+        (keyData & Keys.KeyCode) is Keys.Left or Keys.Right or Keys.Up or Keys.Down || base.IsInputKey(keyData);
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        var tab = Array.FindIndex(Tabs, t => t.Category == Category);
+        var state = Array.FindIndex(States, x => x.Filter == State);
+        switch (e.KeyCode)
+        {
+            case Keys.Left: Category = Tabs[(tab + Tabs.Length - 1) % Tabs.Length].Category; break;
+            case Keys.Right: Category = Tabs[(tab + 1) % Tabs.Length].Category; break;
+            case Keys.Up: State = States[(state + States.Length - 1) % States.Length].Filter; break;
+            case Keys.Down: State = States[(state + 1) % States.Length].Filter; break;
+            case Keys.Escape: ShowAll(); e.Handled = true; return;
+            default: return;
+        }
+        e.Handled = true;
+        AccessibleDescription = $"{Tabs[Array.FindIndex(Tabs, t => t.Category == Category)].Label}, {State}";
+        Invalidate();
+        FilterChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {

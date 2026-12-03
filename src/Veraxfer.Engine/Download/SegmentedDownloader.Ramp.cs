@@ -22,7 +22,9 @@ public sealed partial class SegmentedDownloader
         var canResume = resume != null && resume.Length == length
                         && resume.StrongETag == probe.StrongETag
                         && resume.SafeLastModified == probe.SafeLastModified
-                        && string.Equals(resume.Url, Store.TransferRecord.Redact(probe.FinalUri), StringComparison.Ordinal);
+                        && string.Equals(resume.Url, Store.TransferRecord.Redact(probe.FinalUri), StringComparison.Ordinal)
+                        /* ?id=A and ?id=B on the same path are different files: never stitched together. */
+                        && (resume.QueryKey == null || resume.QueryKey == Checkpoint.QueryKeyOf(_request.Url));
 
         LocalFiles.EnsureNotLink(PartPath!);
         _file = new FileStream(PartPath!, canResume ? FileMode.Open : FileMode.Create,
@@ -56,7 +58,9 @@ public sealed partial class SegmentedDownloader
                 Interlocked.Increment(ref _liveWorkers);
                 try { await WorkerAsync(link, jobCts.Token).ConfigureAwait(false); }
                 finally { Interlocked.Decrement(ref _liveWorkers); ConnectionBudget.Release(); }
-            }, jobCts.Token)));
+                /* No token here: a task cancelled before it starts would never run its finally, and the shared
+                   connection budget would lose a connection for good. The worker itself watches the token. */
+            })));
             return true;
         }
 
@@ -81,7 +85,8 @@ public sealed partial class SegmentedDownloader
             if (workers.All(w => w.Task.IsCompleted))
             {
                 var faulted = Tasks().FirstOrDefault(w => w.IsFaulted);
-                if (faulted?.Exception?.InnerException is SourceChangedException sce) throw sce;
+                /* Any worker that saw the file change counts, not only the first one that failed. */
+                if (Tasks().Where(t => t.IsFaulted).Select(t => t.Exception?.InnerException).OfType<SourceChangedException>().FirstOrDefault() is { } sce) throw sce;
                 if (_plan.AllDone) break;
                 var alive = links.Where(l => !IsDropped(l)).ToList();
                 if (alive.Count == 0)

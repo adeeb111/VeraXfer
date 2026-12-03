@@ -224,7 +224,7 @@ def files():
             yield p, p.read_text(encoding="utf-8-sig"), p.suffix == ".js"
         elif p.suffix == ".html":
             text = p.read_text(encoding="utf-8")
-            if "<script>" in text:
+            if "<script" in text:
                 yield p, text, True
 
 
@@ -233,12 +233,18 @@ def pieces(path, text, js):
         # plain string search for the inline script blocks of our own page (no HTML-parsing regex)
         out = []
         pos = 0
-        while (open_at := text.find("<script>", pos)) >= 0:
-            body = open_at + len("<script>")
+        # every <script ...> tag, with or without attributes; data blocks (type="application/json") are not code
+        while (open_at := text.find("<script", pos)) >= 0:
+            tag_end = text.find(">", open_at)
+            if tag_end < 0:
+                break
+            tag = text[open_at:tag_end + 1]
+            body = tag_end + 1
             close_at = text.find("</script>", body)
             if close_at < 0:
                 break
-            out += [(k, t, st + body) for k, t, st in Lexer(text[body:close_at], True).run()]
+            if tag[len("<script")] in " >\t\r\n" and "application/json" not in tag:
+                out += [(k, t, st + body) for k, t, st in Lexer(text[body:close_at], True).run()]
             pos = close_at + len("</script>")
         return out
     return Lexer(text, js).run()
@@ -268,6 +274,9 @@ def fingerprint(text, parts):
 
 def main(argv):
     mode = argv[1] if len(argv) > 1 else "--check"
+    if mode not in ("--check", "--fix", "--fingerprint"):
+        print(f"ci_checks: unknown option {mode} (use --check, --fix or --fingerprint)")
+        return 2
     bad = 0
     for path, text, js in files():
         parts = pieces(path, text, js)

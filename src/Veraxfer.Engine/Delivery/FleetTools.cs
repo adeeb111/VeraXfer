@@ -65,7 +65,7 @@ public static class FleetCheck
                 var expected = kind == DeviceHash.Sha512 ? sha512 : sha256;
                 if (expected == null) return new(d.Name, path, FleetState.NotChecked, null, "Needs the SHA-512 of your file");
                 var answer = await device.RunCheckAsync(DeviceCheck.Command(template, path), limit.Token).ConfigureAwait(false);
-                var got = DeviceCheck.Extract(answer, kind);
+                var got = Deployment.CliError(answer ?? "") != null ? null : DeviceCheck.Extract(answer, kind, path);
                 if (got == null) return new(d.Name, path, FleetState.Missing, null, "No hash in the device's answer (file missing?)");
                 return Compare(d, path, got, expected);
             }
@@ -150,13 +150,46 @@ public static class ConfigBackup
         "! Last configuration change", "! NVRAM config last updated", "! Time:", "Building configuration", "Current configuration :",
     };
 
-    public static string Folder(string device) => Path.Combine(AppPaths.Root, "backups", SafeName(device));
+    /// <summary>
+    /// One folder per device. A name that had to be changed to be a folder name (pe/1 and pe:1 both become pe_1) gets a
+    /// short tag from the real name, so two devices never share, or prune, each other's copies.
+    /// </summary>
+    public static string Folder(string device)
+    {
+        var safe = SafeName(device);
+        /* Windows folder names ignore case, so "R1" and "r1" would share one too: capitals also get the tag. */
+        if (safe != device || device.Any(char.IsUpper))
+            safe += "-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(device)))[..8].ToLowerInvariant();
+        return Path.Combine(AppPaths.Root, "backups", safe);
+    }
+
+    /// <summary>
+    /// Copies kept under the folder name used before the tag existed move to the new folder the first time the device
+    /// is backed up or listed, so its history and pruning carry on.
+    /// </summary>
+    private static string Ready(string device)
+    {
+        var folder = Folder(device);
+        var legacy = Path.Combine(AppPaths.Root, "backups", SafeName(device));
+        if (!Directory.Exists(folder) && !string.Equals(legacy, folder, StringComparison.OrdinalIgnoreCase) && Directory.Exists(legacy))
+        {
+            try { Directory.Move(legacy, folder); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return folder;
+    }
+
+    private static readonly string[] Reserved = { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
 
     public static string SafeName(string name)
     {
         var invalid = Path.GetInvalidFileNameChars();
         var s = new string(name.Select(c => invalid.Contains(c) || char.IsControl(c) || c is '/' or '\\' or ':' ? '_' : c).ToArray()).Trim(' ', '.');
-        return s.Length == 0 ? "device" : s.Length > 80 ? s[..80] : s;
+        s = s.Length == 0 ? "device" : s.Length > 80 ? s[..80] : s;
+        /* "NUL", "con.txt", "COM1" are devices on Windows, not files: a device called NUL still gets a real file. */
+        var stem = s.Split('.')[0];
+        return Reserved.Contains(stem, StringComparer.OrdinalIgnoreCase) ? "_" + s : s;
     }
 
     public static void CheckCommand(string command)
@@ -173,33 +206,95 @@ public static class ConfigBackup
 
     public static List<BackupFile> List(string device)
     {
-        var folder = Folder(device);
+        var folder = Ready(device);
         if (!Directory.Exists(folder)) return new();
+        /* Newest first by the time in the name, then the copy number: "…-10" is newer than "…-2" and "…" (the first). */
         return new DirectoryInfo(folder).EnumerateFiles("*.txt")
             .Select(f => new BackupFile(f.FullName, f.LastWriteTime, f.Length))
-            .OrderByDescending(f => f.Path, StringComparer.Ordinal)
+            .OrderByDescending(f => Order(f.Path))
+            .ThenByDescending(f => f.Path, StringComparer.Ordinal)
             .ToList();
     }
+
+    private static (string Stamp, int Copy) Order(string path)
+    {
+        var name = Path.GetFileNameWithoutExtension(path);
+        var dash = name.Length > 15 ? name.IndexOf('-', 15) : -1;
+        return dash > 0 && int.TryParse(name[(dash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? (name[..dash], n) : (name, 1);
+    }
+
+    /* One save at a time per device in this app: a manual "Back up now" during a scheduled run can't overwrite a copy. */
+    private static readonly object StoreLock = new();
 
     /// <summary>Saves the config when it differs from the newest copy; keeps the newest <paramref name="keep"/> copies.</summary>
     public static BackupResult Store(string device, string config, int keep, DateTime now)
     {
         if (config.Length > MaxBytes) return new(device, BackupOutcome.Failed, "The answer was larger than 32 MB; not kept.");
         if (string.IsNullOrWhiteSpace(config)) return new(device, BackupOutcome.Failed, "The device printed nothing.");
+        lock (StoreLock) return StoreLocked(device, config, keep, now);
+    }
+
+    private static BackupResult StoreLocked(string device, string config, int keep, DateTime now)
+    {
         var existing = List(device);
         if (existing.Count > 0 && Normalize(File.ReadAllText(existing[0].Path)) == Normalize(config))
             return new(device, BackupOutcome.Unchanged, "No change since " + existing[0].Taken.ToString("g", CultureInfo.CurrentCulture), existing[0].Path);
-        var folder = Folder(device);
+        var folder = Ready(device);
         Directory.CreateDirectory(folder);
-        var file = Path.Combine(folder, now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".txt");
-        for (var n = 2; File.Exists(file); n++) file = Path.Combine(folder, now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + $"-{n}.txt");
-        File.WriteAllText(file, config);
-        foreach (var old in List(device).Skip(Math.Max(1, keep)))
+        var stamp = now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        /* The clock went back (daylight saving ends, or it was corrected): the new copy still sorts newest, so it is
+           never the one pruned and the next "Unchanged" compares against it. */
+        if (existing.Count > 0 && Order(existing[0].Path).Stamp is var newest && string.CompareOrdinal(stamp, newest) < 0) stamp = newest;
+        var file = Path.Combine(folder, stamp + ".txt");
+        for (var n = 2; File.Exists(file); n++) file = Path.Combine(folder, stamp + $"-{n}.txt");
+        SafeFile.WriteAllBytesAtomic(file, System.Text.Encoding.UTF8.GetBytes(config));
+        var pinned = Pinned(folder);
+        foreach (var old in List(device).Skip(Math.Max(1, keep)).Where(f => !pinned.Contains(Path.GetFileName(f.Path))))
         {
             try { File.Delete(old.Path); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
         return new(device, BackupOutcome.Saved, existing.Count == 0 ? "First copy" : "Changed", file);
+    }
+
+    /// <summary>A pinned copy (taken before a deployment, for its rollback) is not pruned for 30 days, whatever a backup plan keeps.</summary>
+    public static readonly TimeSpan PinFor = TimeSpan.FromDays(30);
+    private const string PinsFile = ".kept-for-deployments";
+
+    private static HashSet<string> Pinned(string folder)
+    {
+        var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var file = Path.Combine(folder, PinsFile);
+        try
+        {
+            if (!File.Exists(file)) return keep;
+            foreach (var line in File.ReadAllLines(file))
+                if (line.Split('\t') is [var stamp, var name] && DateTime.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at)
+                    && DateTime.UtcNow - at < PinFor) keep.Add(name);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return keep;
+    }
+
+    /// <summary>Keeps this copy out of pruning for 30 days (stale pins are dropped as new ones are added).</summary>
+    public static void Pin(string device, string backupFile)
+    {
+        lock (StoreLock)
+        {
+            var folder = Ready(device);
+            var file = Path.Combine(folder, PinsFile);
+            var lines = new List<string>();
+            try
+            {
+                if (File.Exists(file))
+                    lines.AddRange(File.ReadAllLines(file).Where(l => l.Split('\t') is [var stamp, _]
+                        && DateTime.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) && DateTime.UtcNow - at < PinFor));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            lines.Add($"{DateTime.UtcNow:O}\t{Path.GetFileName(backupFile)}");
+            try { SafeFile.WriteAllBytesAtomic(file, System.Text.Encoding.UTF8.GetBytes(string.Join("\n", lines) + "\n")); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     public static async Task<BackupResult> TakeAsync(DestinationProfile d, Func<DestinationProfile, IDeliveryTarget> connect, string command, int keep, CancellationToken ct)
@@ -280,11 +375,15 @@ public static class ZtpHints
 
     /// <summary>Option 67: the bare name for TFTP, the full address for HTTP.</summary>
     public static string Option67(IPAddress server, string file, bool http, int httpPort) =>
-        http ? $"http://{server}:{httpPort.ToString(CultureInfo.InvariantCulture)}/{Uri.EscapeDataString(file)}" : file;
+        /* An IPv6 address goes in brackets in an address, or its colons would be read as the port. */
+        http ? $"http://{(server.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? $"[{server}]" : server.ToString())}:{httpPort.ToString(CultureInfo.InvariantCulture)}/{Uri.EscapeDataString(file)}" : file;
 
-    /// <summary>The same as lines for an ISC dhcpd or Kea config, to copy.</summary>
-    public static string DhcpdLines(IPAddress server, string file, bool http, int httpPort) =>
-        $"option tftp-server-name \"{Option66(server)}\";\noption bootfile-name \"{Option67(server, file, http, httpPort)}\";";
+    /// <summary>The same as lines for an ISC dhcpd or Kea config, to copy. A name with a quote can't go in one.</summary>
+    public static string DhcpdLines(IPAddress server, string file, bool http, int httpPort)
+    {
+        if (file.Contains('"') || file.Contains('\\') || file.Any(char.IsControl)) throw new ArgumentException("That file name can't go in a DHCP config line; rename it.");
+        return $"option tftp-server-name \"{Option66(server)}\";\noption bootfile-name \"{Option67(server, file, http, httpPort)}\";";
+    }
 }
 
 // ---- Device import -------------------------------------------------------------------------------
@@ -410,7 +509,8 @@ public static class DeviceImport
         else if (k.Contains("cisco") || k.Contains("csr") || k.Contains("xrv") || k.Contains("c8000") || k.Contains("cat9kv"))
         {
             d.RemoteFolder = "/";
-            d.DeviceCheckCommand = "verify /sha512 {path}";
+            /* SFTP shows the boot flash as "/", but the CLI wants a file system name: bootflash:/x, not /x. */
+            d.DeviceCheckCommand = "verify /sha512 bootflash:{path}";
             d.DeviceCheckHash = DeviceHash.Sha512;
         }
         else if (k.Contains("sros") || k.Contains("vr-sros"))

@@ -57,12 +57,16 @@ internal sealed partial class MainForm : Form
     private readonly System.Windows.Forms.Timer _certTimer = new() { Interval = 6 * 60 * 60 * 1000 };
     private readonly CancellationTokenSource _pipeCts = new();
     private readonly List<TransferJob> _pausedBySleep = new();
+    private readonly List<NotifyIcon> _balloons = new();
+    private static readonly byte[] QueueEntropy = System.Text.Encoding.UTF8.GetBytes("VeraXfer.queue.v1");
     private ClipboardWatcher? _clipboard;
     private string? _bannerUrl;
     private string? _lastClipboard;
     private string _section = "Transfers";
     private int _tick;
     private string _adapterText = "";
+    private string _diskText = "";
+    private bool _readingSystem;
 
     public MainForm()
     {
@@ -78,7 +82,12 @@ internal sealed partial class MainForm : Form
 
         _manager = new JobManager();
         /* Passwords: this session's memory, then the encrypted store only for servers set to Remember, then ask. */
-        _store = new DpapiSecretStore { AskMasterPassword = AskMasterPassword };
+        _store = new DpapiSecretStore { AskMasterPassword = AskMasterPassword, OnWindowThread = () => IsHandleCreated && !InvokeRequired };
+        /* Download addresses with a signed token or a password are kept in the queue encrypted for this Windows user. */
+        QueueStore.Protect = url => Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(
+            System.Text.Encoding.UTF8.GetBytes(url), QueueEntropy, System.Security.Cryptography.DataProtectionScope.CurrentUser));
+        QueueStore.Unprotect = text => System.Text.Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(
+            Convert.FromBase64String(text), QueueEntropy, System.Security.Cryptography.DataProtectionScope.CurrentUser));
         _broker = new SecretBroker(_store) { Ask = AskSecret };
         _manager.Secrets = _broker;
         _manager.HostKeys.ApproveNewHost = ApproveHost;
@@ -94,6 +103,7 @@ internal sealed partial class MainForm : Form
         _explorer = new ExplorerView(_manager, _lab);
         _destinations = new DestinationsView(_manager);
         _destinations.LabServerRequested += (_, _) => ShowLab();
+        _destinations.DeploymentRequested += (_, _) => OpenDeploymentStudio(null);
         _history = new HistoryView(_manager);
         _certificates = new CertificatesView(_manager);
 
@@ -109,9 +119,11 @@ internal sealed partial class MainForm : Form
         Controls.Add(_nav);
 
         _statusBar.StopLabClicked += async (_, _) => await _lab.StopAsync("Stopped.");
+        _lab.StateChanged += (_, _) => UpdateStatusBar();
         _statusBar.LabClicked += (_, _) => ShowLab();
-        _manager.JobAdded += (_, job) => { if (IsHandleCreated) BeginInvoke(new Action(() => AddRow(job))); };
-        _manager.JobChanged += (_, job) => { if (IsHandleCreated && _passportFor.ContainsKey(job.Id)) BeginInvoke(new Action(() => WritePassportIfDone(job))); };
+        /* From transfer threads: never throws back into a transfer, even while the window closes. */
+        _manager.JobAdded += (_, job) => PostToWindow(() => AddRow(job));
+        _manager.JobChanged += (_, job) => { if (_passportFor.ContainsKey(job.Id)) PostToWindow(() => WritePassportIfDone(job)); };
         _timer.Tick += (_, _) => OnTick();
         /* Runs while minimised too: polite mode matters most when the window is out of sight. */
         _politeTimer.Tick += (_, _) => PoliteTick();
@@ -122,6 +134,8 @@ internal sealed partial class MainForm : Form
 
         /* Files to upload, or links from a browser to download. While dragging, an outline says which. */
         DragEnter += (_, e) => OnDragIn(e);
+        /* Leaving the window (or Esc) always takes the overlay away, wherever the drag came in. */
+        DragLeave += (_, _) => { if (!ClientRectangle.Contains(PointToClient(Cursor.Position))) _drop.Visible = false; };
         _drop.DragEnter += (_, e) => OnDragIn(e);
         _drop.DragOver += (_, e) => e.Effect = DropKind(e.Data) != null ? DragDropEffects.Copy : DragDropEffects.None;
         _drop.DragLeave += (_, _) => _drop.Visible = false;
@@ -130,9 +144,13 @@ internal sealed partial class MainForm : Form
         Controls.Add(_drop);
 
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        /* Locking Windows locks saved passwords too: laptops with Modern Standby may never send "suspend". */
+        SystemEvents.SessionSwitch += OnSessionSwitch;
         Load += (_, _) =>
         {
             _manager.RestoreQueue();
+            RemoteEdit.CleanLeftovers(_manager.Jobs.Select(j => j.LocalPath));
+            NativeHost.RepairIfMoved();
             /* Certificate reminders: shortly after start, then every 6 hours. */
             _certTimer.Tick += async (_, _) => { await RemindCertificatesAsync(); await CheckReleasesAsync(); };
             _certTimer.Start();
@@ -194,17 +212,22 @@ internal sealed partial class MainForm : Form
 
     private void BuildNav()
     {
-        _nav.Controls.Add(new LogoMark { Location = new Point(20, 16) });
-        var y = 62;
+        /* Sized for the display's scale, so the labels never clip at 125% or 150%. */
+        int Px(int v) => LogicalToDeviceUnits(v);
+        _nav.Width = Px(68);
+        _header.Height = Px(64);
+        _statusBar.Height = Px(30);
+        _nav.Controls.Add(new LogoMark { Location = new Point(Px(20), Px(16)) });
+        var y = Px(62);
         foreach (var (name, label, glyph) in NavSections)
         {
-            var b = new RailItem { Text = label, Glyph = glyph, Location = new Point(0, y), AccessibleName = name == "Destinations" ? "Servers (destinations)" : name };
+            var b = new RailItem { Text = label, Glyph = glyph, Location = new Point(0, y), Size = new Size(Px(68), Px(58)), AccessibleName = name == "Destinations" ? "Servers (destinations)" : name };
             b.Click += (_, _) => ShowSection(name);
             _navButtons[name] = b;
             _nav.Controls.Add(b);
-            y += 60;
+            y += Px(60);
         }
-        var settings = new RailItem { Text = "Settings", Glyph = Glyph.Settings, Dock = DockStyle.Bottom };
+        var settings = new RailItem { Text = "Settings", Glyph = Glyph.Settings, Dock = DockStyle.Bottom, Height = Px(58) };
         settings.Click += (_, _) =>
         {
             using var dlg = new SettingsDialog(_manager, _store);
@@ -214,6 +237,22 @@ internal sealed partial class MainForm : Form
         };
         _nav.Controls.Add(settings);
         _nav.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 10, BackColor = Theme.Sidebar });
+        /* On a short window or at 150%, the sections share the room above Settings instead of running under it. */
+        void Lay()
+        {
+            var top = Px(62);
+            var room = Math.Max(0, settings.Top - 10 - top);
+            var step = Math.Clamp(room / NavSections.Length, Px(34), Px(60));
+            var height = Math.Min(Px(58), step - Px(2));
+            var at = top;
+            foreach (var (name, _, _) in NavSections)
+            {
+                _navButtons[name].SetBounds(0, at, Px(68), height);
+                at += step;
+            }
+        }
+        _nav.Resize += (_, _) => Lay();
+        _nav.DpiChangedAfterParent += (_, _) => { _nav.Width = Px(68); settings.Height = Px(58); Lay(); };
     }
 
     private void BuildHeader()
@@ -234,6 +273,7 @@ internal sealed partial class MainForm : Form
         menu.Items.Add("Send to many…", null, (_, _) => { using var dlg = new SendManyDialog(_manager); dlg.ShowDialog(this); });
         menu.Items.Add("Import a list…", null, (_, _) => ImportManifest());
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Deployment Studio…", null, (_, _) => OpenDeploymentStudio(null));
         menu.Items.Add("Microsoft Store or winget…", null, (_, _) => OpenStore());
         var sums = new ToolStripMenuItem("Checksums");
         sums.DropDownItems.Add("Make a SHA256SUMS list for a folder…", null, async (_, _) => await ChecksumDialog.MakeAsync(this));
@@ -247,7 +287,7 @@ internal sealed partial class MainForm : Form
             _manager.SaveSettings();
             ApplyUnits();
         };
-        new ToolTip().SetToolTip(_graph, "Total speed, last minute. Click to switch MB/s and Mbps.");
+        Ui.Tip(_graph, "Total speed, last minute. Click to switch MB/s and Mbps.");
         _units.SelectedIndex = _manager.Settings.SpeedInBits ? 1 : 0;
         Units.Bits = _manager.Settings.SpeedInBits;
         _units.SelectionChanged += (_, _) =>
@@ -264,6 +304,7 @@ internal sealed partial class MainForm : Form
     /// <summary>A link (or several) typed or pasted in the box: the usual Add download window, filled in.</summary>
     private void PasteGo()
     {
+        _userAddedAt = DateTime.UtcNow;
         var text = _paste.Text.Trim();
         _paste.Clear();
         var links = text.Split(new[] { ' ', '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries)
@@ -294,6 +335,15 @@ internal sealed partial class MainForm : Form
     /// Title on the left; what the section needs next to it. Transfers: the paste box, Add and the speed graph (the graph
     /// goes first when the window is narrow). Explorer: quick connect. Network: the unit switch.
     /// </summary>
+    /// <summary>Moved to a screen with another scale: header, status bar and rail are sized for it again.</summary>
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        _header.Height = LogicalToDeviceUnits(64);
+        _statusBar.Height = LogicalToDeviceUnits(30);
+        LayoutHeader();
+    }
+
     private void LayoutHeader()
     {
         var w = _header.Width;
@@ -303,7 +353,8 @@ internal sealed partial class MainForm : Form
         var mid = (_header.Height - 38) / 2;
         var transfers = _section == "Transfers";
         _pasteBox.Visible = _add.Visible = transfers;
-        _graph.Visible = transfers && w - x > 760;
+        /* The graph only when the paste box and Add still get their minimum beside it (sizes at this screen's scale). */
+        _graph.Visible = transfers && w - x - _graph.Width - 20 - 24 - _add.Width - 8 >= LogicalToDeviceUnits(160);
         _units.Visible = _section == "Network";
         _explorer.HeaderBar.Visible = _section == "Explorer";
         if (transfers)
@@ -348,12 +399,19 @@ internal sealed partial class MainForm : Form
         _table.SelectionChanged += (_, _) => _details.Refresh(_table.Selected);
         _table.OpenRequested += (_, job) => OpenInspector(job);
         _table.ToggleRequested += (_, job) => { TransferActions.TogglePause(_manager, job); ApplyFilter(); };
-        _table.MenuRequested += (_, m) => TransferActions.Menu(this, _manager, m.Job, handlers).Show(_table, m.At);
+        _table.MenuRequested += (_, m) =>
+        {
+            var menu = TransferActions.Menu(this, _manager, m.Job, handlers);
+            if (m.Job.State == JobState.Completed && m.Job.LocalPath is { } path && File.Exists(path))
+                menu.Items.Insert(2, new ToolStripMenuItem("Deploy to devices…", null, (_, _) => OpenDeploymentStudio(path)));
+            menu.Show(_table, m.At);
+        };
         _table.ShowAllRequested += (_, _) => _tabs.ShowAll();
         _tabs.FilterChanged += (_, _) => ApplyFilter();
         /* Files and links can be dropped straight onto the list, as its empty state says. */
         _table.AllowDrop = true;
         _table.DragEnter += (_, e) => OnDragIn(e);
+        _table.DragLeave += (_, _) => { if (!_drop.ClientRectangle.Contains(_drop.PointToClient(Cursor.Position))) _drop.Visible = false; };
 
         _listCard.Controls.Add(_table);
         _listCard.Controls.Add(_tabs);
@@ -385,6 +443,16 @@ internal sealed partial class MainForm : Form
         LayoutHeader();
     }
 
+    private DeploymentStudio? _studio;
+
+    /// <summary>One Deployment Studio window; asking again brings it forward (with the new file, when it is idle).</summary>
+    private void OpenDeploymentStudio(string? file)
+    {
+        if (_studio is { IsDisposed: false }) { _studio.Activate(); return; }
+        _studio = new DeploymentStudio(_manager, file);
+        _studio.Show(this);
+    }
+
     /// <summary>The lab server lives in Explorer's bottom panel; the status bar and Servers menu bring it up.</summary>
     private void ShowLab()
     {
@@ -403,6 +471,7 @@ internal sealed partial class MainForm : Form
 
     private void AddDownload(string? url)
     {
+        _userAddedAt = DateTime.UtcNow;
         using var dlg = new AddDownloadDialog(_manager, url);
         if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Request == null) return;
         if (dlg.Expanded is { } range)
@@ -469,16 +538,31 @@ internal sealed partial class MainForm : Form
         _drop.BringToFront();
     }
 
+    /// <summary>
+    /// What was dropped is copied out at once and handled just after the drop ends: questions and pickers open then,
+    /// so File Explorer or the browser isn't frozen waiting for the drag to finish.
+    /// </summary>
     private void OnDrop(IDataObject? data)
     {
+        _drop.Visible = false;
         if (data == null) return;
-        if (data.GetData(DataFormats.FileDrop) is string[] files) { UploadFiles(files); return; }
-        var links = DroppedLinks(data);
+        var files = data.GetData(DataFormats.FileDrop) as string[];
+        var links = files == null ? DroppedLinks(data) : new List<string>();
+        BeginInvoke(new Action(() => HandleDrop(files, links)));
+    }
+
+    private void HandleDrop(string[]? files, List<string> links)
+    {
+        _userAddedAt = DateTime.UtcNow;
+        if (files != null) { UploadFiles(files); return; }
         if (links.Count == 1) { QueueUrl(links[0], null, null, null); return; }
         if (links.Count == 0) return;
         using var pick = new LinksDialog(links.Select(l => new Uri(l)), $"{links.Count} links");
         if (pick.ShowDialog(this) == DialogResult.OK) foreach (var u in pick.Chosen) QueueUrl(u.ToString(), null, null, null);
     }
+
+    /* When you last added something yourself: those transfers get selected, background ones don't. */
+    private DateTime _userAddedAt;
 
     /// <summary>The "Download all links" bookmark copied a list: show it to tick from. Nothing starts on its own.</summary>
     public void ShowLinksFromClipboard()
@@ -568,6 +652,7 @@ internal sealed partial class MainForm : Form
 
     private void UploadFiles(IEnumerable<string> files)
     {
+        _userAddedAt = DateTime.UtcNow;
         var all = files.ToList();
         var list = all.Where(File.Exists).ToList();
         /* Folders are not uploaded (yet): say so instead of doing nothing. */
@@ -590,6 +675,7 @@ internal sealed partial class MainForm : Form
 
     private void ImportManifest()
     {
+        _userAddedAt = DateTime.UtcNow;
         using var dlg = new OpenFileDialog
         {
             Filter = "Transfer list or Metalink (*.csv;*.json;*.meta4;*.metalink)|*.csv;*.json;*.meta4;*.metalink",
@@ -655,8 +741,9 @@ internal sealed partial class MainForm : Form
     private void AddRow(TransferJob job)
     {
         ApplyFilter();
-        /* A transfer you just added is the one you want to look at. */
-        _table.SelectJob(job);
+        /* A transfer you just added is the one you want to look at; one added in the background (watch folder, browser)
+           doesn't take the details panel away from what you were reading. */
+        if (_table.Selected == null || DateTime.UtcNow - _userAddedAt < TimeSpan.FromSeconds(30)) _table.SelectJob(job);
     }
 
     private void OpenDoctor(TransferJob job)
@@ -737,27 +824,45 @@ internal sealed partial class MainForm : Form
         {
             $"{jobs.Count} transfer{(jobs.Count == 1 ? "" : "s")} · {jobs.Count(j => j.State is JobState.Running or JobState.Delivering)} running · {jobs.Count(j => j.State == JobState.Queued)} queued",
         };
-        try
+        if (_diskText.Length > 0) parts.Add(_diskText);
+        /* Free space and the adapter are read away from the window: a sleeping network drive or a slow adapter list
+           can take seconds, and the window must not stop while it does. */
+        if (!_readingSystem && (_tick % 100 == 0 || _adapterText.Length == 0 || _tick % 50 == 0))
         {
-            var root = Path.GetPathRoot(_manager.Settings.DefaultFolder);
-            if (!string.IsNullOrEmpty(root))
+            _readingSystem = true;
+            var folder = _manager.Settings.DefaultFolder;
+            var withAdapter = _tick % 100 == 0 || _adapterText.Length == 0;
+            _ = Task.Run(() =>
             {
-                var drive = new DriveInfo(root);
-                if (drive.IsReady) parts.Add($"{root.TrimEnd('\\')} {TransferRow.Format(drive.AvailableFreeSpace)} free");
-            }
+                var disk = "";
+                try
+                {
+                    var root = Path.GetPathRoot(folder);
+                    if (!string.IsNullOrEmpty(root) && new DriveInfo(root) is { IsReady: true } drive)
+                        disk = $"{root.TrimEnd('\\')} {TransferRow.Format(drive.AvailableFreeSpace)} free";
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+                string? adapter = null;
+                if (withAdapter)
+                {
+                    var link = _manager.Links.Discover().FirstOrDefault();
+                    adapter = link == null ? "No network" : link.SpeedBps switch
+                    {
+                        >= 1_000_000_000 => $"{link.Name} · {link.SpeedBps / 1e9:0.#} Gb/s",
+                        > 0 => $"{link.Name} · {link.SpeedBps / 1e6:0} Mb/s",
+                        _ => link.Name,
+                    };
+                }
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke(new Action(() =>
+                {
+                    _diskText = disk;
+                    if (adapter != null) _adapterText = adapter;
+                    _readingSystem = false;
+                }));
+            });
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
-        if (_tick % 100 == 0 || _adapterText.Length == 0)
-        {
-            var link = _manager.Links.Discover().FirstOrDefault();
-            _adapterText = link == null ? "No network" : link.SpeedBps switch
-            {
-                >= 1_000_000_000 => $"{link.Name} · {link.SpeedBps / 1e9:0.#} Gb/s",
-                > 0 => $"{link.Name} · {link.SpeedBps / 1e6:0} Mb/s",
-                _ => link.Name,
-            };
-        }
-        parts.Add(_adapterText);
+        if (_adapterText.Length > 0) parts.Add(_adapterText);
         _statusBar.Set(string.Join("     ", parts), _lab.Running ? _lab.Summary : null);
     }
 
@@ -767,6 +872,8 @@ internal sealed partial class MainForm : Form
     /// <summary>A download stopped because its site asks for a sign-in: ask once, then retry with it (for that site only).</summary>
     private void AskSignInIfNeeded(IReadOnlyList<TransferJob> jobs)
     {
+        /* Not over another question (a dialog or message box disables this window) or in the middle of a drag: asked on a later tick. */
+        if (!CanFocus || MouseButtons != MouseButtons.None || Application.OpenForms.Cast<Form>().Any(f => f.Modal)) return;
         var job = jobs.FirstOrDefault(j => j.State == JobState.Failed && j.Downloader?.SignInChallenge is { } c && !_signInAsked.Contains(c));
         if (job?.Downloader?.SignInChallenge is not { } challenge) return;
         _signInAsked.Add(challenge);
@@ -861,6 +968,7 @@ internal sealed partial class MainForm : Form
         if (due.Count == 0 || IsDisposed) return;
         _manager.SaveSettings();
         var icon = new NotifyIcon { Icon = Icon ?? SystemIcons.Information, Visible = true, Text = "VeraXfer" };
+        _balloons.Add(icon);
         icon.BalloonTipClicked += (_, _) => { ShowSection("Certificates"); Activate(); };
         icon.BalloonTipClosed += (_, _) => icon.Dispose();
         icon.ShowBalloonTip(10_000, due.Count == 1 ? "A certificate expires soon" : $"{due.Count} certificates expire soon",
@@ -875,6 +983,11 @@ internal sealed partial class MainForm : Form
 
     // ---- sleep / wake ------------------------------------------------------------------
 
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect) _store.Lock();
+    }
+
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
         /* Unplugged or plugged in: the "pause on battery" setting decides (a download you start on battery runs). */
@@ -883,7 +996,8 @@ internal sealed partial class MainForm : Form
         if (e.Mode == PowerModes.Suspend)
         {
             _store.Lock();
-            // Pausing flushes data and checkpoints; transfers continue after wake.
+            /* Nothing queued starts while the PC goes to sleep. Pausing flushes data and checkpoints; transfers continue after wake. */
+            _manager.Hold(true);
             foreach (var j in _manager.Jobs.Where(j => j.State is JobState.Running or JobState.Delivering))
             {
                 _pausedBySleep.Add(j);
@@ -897,7 +1011,7 @@ internal sealed partial class MainForm : Form
             _ = Task.Run(async () =>
             {
                 await Task.Delay(TimeSpan.FromSeconds(5)); /* let the network come back */
-                foreach (var j in jobs) _manager.Resume(j);
+                _manager.ResumeAfterSleep(jobs, SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline);
             });
         }
     }
@@ -918,6 +1032,7 @@ internal sealed partial class MainForm : Form
                 if ((failed == 0 && changed == 0) || IsDisposed) continue;
                 /* Only news is shown: a config changed, or a device couldn't be read. */
                 var icon = new NotifyIcon { Icon = Icon ?? SystemIcons.Information, Visible = true, Text = "VeraXfer" };
+                _balloons.Add(icon);
                 icon.BalloonTipClosed += (_, _) => icon.Dispose();
                 icon.ShowBalloonTip(10_000, $"Config backup: {plan.Name}",
                     (changed > 0 ? $"{changed} changed" : "") + (changed > 0 && failed > 0 ? " · " : "") + (failed > 0 ? $"{failed} couldn't be read" : ""),
@@ -928,13 +1043,23 @@ internal sealed partial class MainForm : Form
         finally { _backupRunning = false; }
     }
 
-    private void PoliteTick()
+    private bool _politeReading;
+
+    /// <summary>Once a second: the adapters' counters are read off the window's thread (VPN clients can make that slow).</summary>
+    private async void PoliteTick()
     {
-        if (!_manager.Settings.PoliteNetwork && !_manager.Polite.Yielding) { _adapterBytes.Clear(); return; }
-        var now = DateTime.UtcNow;
-        var delta = AdapterDelta();
-        if (_lastAdapterRead != default) _manager.PoliteTick(delta, (now - _lastAdapterRead).TotalSeconds);
-        _lastAdapterRead = now;
+        if (!_manager.Settings.PoliteNetwork && !_manager.Polite.Yielding) { lock (_adapterBytes) _adapterBytes.Clear(); return; }
+        if (_politeReading) return;
+        _politeReading = true;
+        try
+        {
+            var now = DateTime.UtcNow;
+            var delta = await Task.Run(AdapterDelta);
+            if (_lastAdapterRead != default) _manager.PoliteTick(delta, (now - _lastAdapterRead).TotalSeconds);
+            _lastAdapterRead = now;
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException) { }
+        finally { _politeReading = false; }
     }
 
     private readonly Dictionary<string, long> _adapterBytes = new();
@@ -945,6 +1070,11 @@ internal sealed partial class MainForm : Form
     /// resets adds nothing instead of a huge jump.
     /// </summary>
     private long AdapterDelta()
+    {
+        lock (_adapterBytes) return AdapterDeltaLocked();
+    }
+
+    private long AdapterDeltaLocked()
     {
         long delta = 0;
         var seen = new HashSet<string>();
@@ -1018,11 +1148,20 @@ internal sealed partial class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        /* Windows shutting down or signing out (or Task Manager) is never held up by a question: everything pauses and saves. */
+        if (e.CloseReason is CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)
+        {
+            SavePlacement();
+            base.OnFormClosing(e);
+            return;
+        }
         var busy = _manager.Jobs.Count(j => j.State is JobState.Delivering);
         var downloading = _manager.Jobs.Count(j => j.State is JobState.Running);
-        if ((busy > 0 || downloading > 0) && MessageBox.Show(this,
+        var unsent = RemoteEdit.Unsent();
+        if ((busy > 0 || downloading > 0 || unsent.Count > 0) && MessageBox.Show(this,
                 (busy > 0 ? $"{busy} delivery still running: closing stops it (the destination keeps its current file).\n" : "") +
                 (downloading > 0 ? $"{downloading} download{(downloading == 1 ? "" : "s")} running: paused, Resume continues next time.\n" : "") +
+                (unsent.Count > 0 ? $"Your last save of {string.Join(", ", unsent)} hasn't been sent to the server yet.\n" : "") +
                 "\nClose anyway?",
                 "VeraXfer", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
         {
@@ -1035,7 +1174,15 @@ internal sealed partial class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        /* The lab server stops with the app, whichever bottom tab was showing. */
+        _lab.Dispose();
+        foreach (var w in _folderWatches) w.Dispose();
+        /* A reminder still showing would otherwise leave its icon in the tray until the mouse passes over it. */
+        foreach (var b in _balloons.ToList()) b.Dispose();
+        _balloons.Clear();
+        _folderWatches.Clear();
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
         _pipeCts.Cancel();
         _clipboard?.Dispose();
         // Pausing flushes and checkpoints, so everything resumes next time. Give it up to 3 s.

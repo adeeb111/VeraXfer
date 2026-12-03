@@ -88,7 +88,7 @@ public sealed class WebDavTarget : IDeliveryTarget
         using (await Send(HttpMethod.Put, UriOf(probe), ct, r => r.Content = new ByteArrayContent("ok"u8.ToArray())).ConfigureAwait(false)) { }
         try { using (await Send(HttpMethod.Delete, UriOf(probe), ct, allow404: true).ConfigureAwait(false)) { } }
         catch (IOException) { }
-        return new DestinationCapabilities(Resume: false, RemoteHashMethod.ReadBackCompare, AtomicReplace: true, null, "", "https (TLS 1.2 or newer, Windows' certificate checks)");
+        return new DestinationCapabilities(Resume: false, RemoteHashMethod.ReadBackCompare, AtomicReplace: false, null, "", "https (TLS 1.2 or newer, Windows' certificate checks)");
     }
 
     public async Task<bool> ExistsAsync(string remotePath, CancellationToken ct)
@@ -137,15 +137,43 @@ public sealed class WebDavTarget : IDeliveryTarget
                }).ConfigureAwait(false)) { }
     }
 
+    /// <summary>
+    /// WebDAV's MOVE with Overwrite: T deletes the old file first (RFC 4918), so a failure in between would leave
+    /// nothing. Instead the current file is moved aside, the new one moved in, and the old one put back if that fails.
+    /// </summary>
     public async Task<bool> PublishAsync(string stagedPath, string finalPath, CancellationToken ct)
     {
-        /* MOVE with Overwrite: T replaces in one step on the server. */
-        using (await Send(new HttpMethod("MOVE"), UriOf(stagedPath), ct, r =>
+        string? aside = null;
+        if (await ExistsAsync(finalPath, ct).ConfigureAwait(false))
+        {
+            aside = finalPath + ".vx-old-" + Guid.NewGuid().ToString("N")[..8];
+            await MoveAsync(finalPath, aside, ct).ConfigureAwait(false);
+        }
+        try { await MoveAsync(stagedPath, finalPath, ct).ConfigureAwait(false); }
+        catch
+        {
+            if (aside != null)
+            {
+                try { await MoveAsync(aside, finalPath, CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception restore) { throw new IOException($"The new file couldn't be put in place and the old one couldn't be put back: it is at {aside} on {Profile.Name}. ({restore.Message})"); }
+            }
+            throw;
+        }
+        if (aside != null)
+        {
+            try { await DeleteAsync(aside, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception) { }
+        }
+        return false;
+    }
+
+    private async Task MoveAsync(string from, string to, CancellationToken ct)
+    {
+        using (await Send(new HttpMethod("MOVE"), UriOf(from), ct, r =>
                {
-                   r.Headers.TryAddWithoutValidation("Destination", UriOf(finalPath).AbsoluteUri);
-                   r.Headers.TryAddWithoutValidation("Overwrite", "T");
+                   r.Headers.TryAddWithoutValidation("Destination", UriOf(to).AbsoluteUri);
+                   r.Headers.TryAddWithoutValidation("Overwrite", "F");
                }).ConfigureAwait(false)) { }
-        return true;
     }
 
     public async Task DeleteAsync(string remotePath, CancellationToken ct)

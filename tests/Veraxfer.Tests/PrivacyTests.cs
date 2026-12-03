@@ -10,7 +10,7 @@ public class HistoryDeleteTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("vxhist").FullName;
     public HistoryDeleteTests() => Environment.SetEnvironmentVariable("VERAXFER_DATA", _dir);
-    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
 
     [Fact]
     public void Records_can_be_deleted_one_by_one_or_all_at_once()

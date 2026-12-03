@@ -45,7 +45,7 @@ internal sealed class SoftwareCheckDialog : Form
         {
             var attest = Ui.Button(gh != null ? "Verify build attestation" : "Build attestation: needs GitHub CLI", width: 260, icon: Glyph.Shield);
             attest.Enabled = gh != null;
-            new ToolTip().SetToolTip(attest, "Runs: gh attestation verify <file> --repo " + owner + "/" + repo);
+            Ui.Tip(attest, "Runs: gh attestation verify <file> --repo " + owner + "/" + repo);
             attest.Click += async (_, _) =>
             {
                 attest.Enabled = false;
@@ -54,7 +54,7 @@ internal sealed class SoftwareCheckDialog : Form
                 if (IsDisposed) return;
                 attest.Text = ok ? "Built by " + owner + "/" + repo + "'s workflow" : "No valid attestation";
                 attest.ForeColor = ok ? Theme.Success : Theme.Failure;
-                new ToolTip().SetToolTip(attest, text);
+                Ui.Tip(attest, text);
             };
             bottom.Controls.Add(attest);
         }

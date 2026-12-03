@@ -54,7 +54,7 @@ public sealed class DeliveryTests : IDisposable
         return run;
     }
 
-    [Fact]
+    [ServerFact("VX_SFTP_HOST")]
     public async Task Sftp_delivers_verifies_backs_up_and_skips()
     {
         if (Sftp() is not { } p) return;
@@ -83,7 +83,7 @@ public sealed class DeliveryTests : IDisposable
         Assert.Empty(leftovers); /* no staged or probe files left behind */
     }
 
-    [Fact]
+    [ServerFact("VX_SFTP_HOST")]
     public async Task Hostile_file_name_is_delivered_safely()
     {
         if (Sftp() is not { } p) return;
@@ -95,7 +95,7 @@ public sealed class DeliveryTests : IDisposable
         Assert.False(await t.ExistsAsync(RemotePath.Combine(p.RemoteFolder, "pwned"), CancellationToken.None));
     }
 
-    [Fact]
+    [ServerFact("VX_SFTP_HOST")]
     public async Task Scp_delivers_and_verifies()
     {
         if (Sftp(DeliveryProtocol.Scp) is not { } p) return;
@@ -105,7 +105,7 @@ public sealed class DeliveryTests : IDisposable
         Assert.Equal(RemoteCheckLevel.Verified, run.Check);
     }
 
-    [Fact]
+    [ServerFact("VX_SFTP_HOST")]
     public async Task Changed_host_key_stops_the_connection()
     {
         if (Sftp() is not { } p) return;
@@ -123,7 +123,7 @@ public sealed class DeliveryTests : IDisposable
         Assert.Contains("key", run.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
+    [ServerFact("VX_FTP_HOST")]
     public async Task Ftp_delivers_with_size_or_readback_check()
     {
         if (Env("VX_FTP_HOST") is not { } host) return;
@@ -140,7 +140,7 @@ public sealed class DeliveryTests : IDisposable
         Assert.False(run.AtomicPublish);
     }
 
-    [Fact]
+    [ServerFact("VX_SFTP_HOST")]
     public async Task Dry_run_changes_nothing()
     {
         if (Sftp() is not { } p) return;

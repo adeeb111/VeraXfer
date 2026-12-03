@@ -46,9 +46,10 @@ internal sealed class RailItem : PillButton
         }
         var iconColor = _selected ? Color.FromArgb(165, 165, 255) : Theme.SidebarText;
         var textColor = _selected ? Color.White : Color.FromArgb(148, 163, 184);
-        TextRenderer.DrawText(g, Glyph, Theme.IconRail, new Rectangle(0, 9, Width, 24), iconColor,
+        /* Icon in the upper part, label in the lower: proportions, so it stays right at any display scale. */
+        TextRenderer.DrawText(g, Glyph, Theme.IconRail, new Rectangle(0, Height * 9 / 58, Width, Height * 24 / 58), iconColor,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-        TextRenderer.DrawText(g, Text, Font, new Rectangle(0, 34, Width, 16), textColor,
+        TextRenderer.DrawText(g, Text, Font, new Rectangle(0, Height * 33 / 58, Width, Height * 19 / 58), textColor,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
     }
 }
@@ -75,6 +76,12 @@ internal sealed class SpeedGraph : Control
         AccessibleName = "Speed, last minute";
     }
 
+    private int P(int v) => (int)Math.Round(v * DeviceDpi / 96f);
+
+    /* Sized for this screen's scaling, so the two figures never clip at 125% or 150%. */
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Size = new Size(P(330), P(44)); }
+    protected override void OnDpiChangedAfterParent(EventArgs e) { base.OnDpiChangedAfterParent(e); Size = new Size(P(330), P(44)); }
+
     public void Push(double down, double up)
     {
         Array.Copy(_down, 1, _down, 0, Samples - 1);
@@ -92,8 +99,9 @@ internal sealed class SpeedGraph : Control
         var g = e.Graphics;
         g.Clear(BackColor);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        const int textW = 118;
-        var area = new RectangleF(0, 6, Math.Max(40, Width - textW - 12), Height - 12);
+        /* The text column fits the widest figure it can show, at this screen's scaling. */
+        var textW = Math.Max(P(118), TextRenderer.MeasureText("↓ 999.9 Mbps", Theme.BodyStrong).Width + P(6));
+        var area = new RectangleF(0, P(6), Math.Max(P(40), Width - textW - P(12)), Height - P(12));
         var max = Math.Max(1d, Math.Max(_down.Max(), _up.Max()) * 1.15);
         PointF At(double[] series, int i) =>
             new(area.Left + i * area.Width / (Samples - 1), area.Bottom - (float)(series[i] / max * area.Height));
@@ -111,11 +119,13 @@ internal sealed class SpeedGraph : Control
         using (var line = new Pen(Theme.Accent, 1.6f)) g.DrawLines(line, down);
         using (var upPen = new Pen(UpLine, 1.3f)) g.DrawLines(upPen, Enumerable.Range(0, Samples).Select(i => At(_up, i)).ToArray());
 
-        var x = (int)area.Right + 12;
-        TextRenderer.DrawText(g, "↓", Theme.BodyStrong, new Point(x, 3), Theme.Accent);
-        TextRenderer.DrawText(g, Units.Speed(_lastDown).Trim(), Theme.BodyStrong, new Point(x + 14, 3), Theme.Text);
-        TextRenderer.DrawText(g, "↑", Theme.Small, new Point(x + 1, 23), UpLine);
-        TextRenderer.DrawText(g, Units.Speed(_lastUp).Trim(), Theme.Small, new Point(x + 14, 23), Theme.Muted);
+        var x = (int)area.Right + P(12);
+        var half = Height / 2;
+        var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        TextRenderer.DrawText(g, "↓", Theme.BodyStrong, new Rectangle(x, 0, P(14), half), Theme.Accent, flags);
+        TextRenderer.DrawText(g, Units.Speed(_lastDown).Trim(), Theme.BodyStrong, new Rectangle(x + P(14), 0, Width - x - P(14), half), Theme.Text, flags);
+        TextRenderer.DrawText(g, "↑", Theme.Small, new Rectangle(x + 1, half, P(14), Height - half), UpLine, flags);
+        TextRenderer.DrawText(g, Units.Speed(_lastUp).Trim(), Theme.Small, new Rectangle(x + P(14), half, Width - x - P(14), Height - half), Theme.Muted, flags);
     }
 }
 
@@ -134,8 +144,10 @@ internal sealed class AppStatusBar : Control
 
     public AppStatusBar()
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw
+                 | ControlStyles.Selectable, true);
         Height = 30;
+        TabStop = false;
         Dock = DockStyle.Bottom;
         BackColor = Theme.Sidebar;
         Font = Theme.Small;
@@ -148,7 +160,9 @@ internal sealed class AppStatusBar : Control
         if (left == _left && lab == _lab) return;
         _left = left;
         _lab = lab;
-        AccessibleName = lab == null ? left : $"{left}. {lab}";
+        AccessibleName = lab == null ? left : $"{left}. {lab}. Press Enter to stop the lab server.";
+        /* Reachable with Tab only while there is something to stop. */
+        TabStop = lab != null;
         Invalidate();
     }
 
@@ -162,8 +176,8 @@ internal sealed class AppStatusBar : Control
         _labArea = _stopArea = RectangleF.Empty;
         if (_lab != null)
         {
-            const float stopW = 48;
-            _stopArea = new RectangleF(right - stopW, 5, stopW, Height - 10);
+            var stopW = 48f * DeviceDpi / 96f;
+            _stopArea = new RectangleF(right - stopW, Height * 0.17f, stopW, Height * 0.66f);
             using (var path = Theme.Rounded(_stopArea, 5))
             {
                 using var b = new SolidBrush(_hoverStop ? Color.FromArgb(52, 64, 90) : Theme.Sidebar);
@@ -172,6 +186,12 @@ internal sealed class AppStatusBar : Control
                 g.DrawPath(p, path);
             }
             TextRenderer.DrawText(g, "Stop", Theme.Small, Rectangle.Round(_stopArea), Color.White, TextFormatFlags.HorizontalCenter | flags);
+            if (Focused)
+            {
+                using var ring = Theme.Rounded(new RectangleF(_stopArea.X - 2, _stopArea.Y - 2, _stopArea.Width + 4, _stopArea.Height + 4), 6);
+                using var rp = new Pen(Color.FromArgb(165, 165, 255), 1.5f);
+                g.DrawPath(rp, ring);
+            }
             var textW = TextRenderer.MeasureText(_lab, Font).Width;
             var textX = _stopArea.Left - 10 - textW;
             TextRenderer.DrawText(g, _lab, Font, new Rectangle((int)textX, 0, textW + 2, Height), Theme.SidebarText, flags);
@@ -195,6 +215,15 @@ internal sealed class AppStatusBar : Control
         base.OnMouseLeave(e);
         if (_hoverStop) { _hoverStop = false; Invalidate(); }
     }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (_lab != null && e.KeyCode is Keys.Enter or Keys.Space) { StopLabClicked?.Invoke(this, EventArgs.Empty); e.Handled = true; }
+    }
+
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
 
     protected override void OnMouseClick(MouseEventArgs e)
     {
