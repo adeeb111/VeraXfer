@@ -3,10 +3,13 @@ VeraXfer @VERSION@
 1. Run VeraXfer.exe. No install or admin rights needed. Windows may warn that the
    publisher is unknown (the build is not signed yet): More info > Run anyway.
 2. Add download: paste a link. Copying a file link also offers a download.
-3. Destinations: add an SFTP, SCP or FTP(S) server, then Upload files or
-   "Then deliver to" when adding a download.
+3. Destinations: add an SFTP, SCP, FTP(S), share, WebDAV or S3 destination, then
+   Upload files or "Then deliver to" when adding a download.
 4. Browser: Settings > Connect browser, then in Chrome or Edge open the extensions page,
    turn on Developer mode, choose "Load unpacked" and pick the browser-extension folder.
-5. vxcli.exe is the command-line tool: vxcli links, vxcli compare <url>, vxcli get <url>.
+5. Deploy an image to devices: the menu beside the address box > Deployment Studio,
+   or right-click a finished download > Deploy to devices.
+6. vxcli.exe is the command-line tool: vxcli links, vxcli compare <url>, vxcli get <url>.
 
 Your data lives in %LOCALAPPDATA%\VeraXfer. Problems are logged to crash.log there.
+How it all works: VeraXfer-Theory-of-Everything.pdf in the docs folder on GitHub.
