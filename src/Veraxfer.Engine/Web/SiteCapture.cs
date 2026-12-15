@@ -38,7 +38,7 @@ public enum CapturePhase { Pages, Files, Packing, Checking }
 public sealed record CaptureProgress(CapturePhase Phase, int Pages, int Files, int Waiting, int Missing, long Bytes, string Current);
 
 public sealed record CaptureResult(string Path, int Pages, int Files, long Bytes, long FileSize, int SharedFiles, long SharedBytes,
-    IReadOnlyList<MissingFile> Missing, WebChanges? Changes, int RenderedPages, int PagesNeedingScripts);
+    IReadOnlyList<MissingFile> Missing, WebChanges? Changes, int RenderedPages, int PagesNeedingScripts, string? WhyNotFinished = null);
 
 /// <summary>
 /// Captures a website you own or may copy into one .brickweb file: pages level by level within the limits, then the files
@@ -98,7 +98,18 @@ public sealed class SiteCapture
     {
         var work = WorkFolder(output);
         LocalFiles.EnsureNotLink(work);
-        if (File.Exists(Path.Combine(work, "capture.json"))) Directory.Delete(work, true);
+        if (File.Exists(Path.Combine(work, "capture.json"))) Clear(work);
+    }
+
+    /// <summary>
+    /// Removes the files a capture makes, one by one by their names, then the folder if nothing else is in it. Anything
+    /// somebody put there stays, and nothing below it is ever looked at.
+    /// </summary>
+    private static void Clear(string work)
+    {
+        foreach (var f in Directory.GetFiles(work))
+            if (Path.GetFileName(f) is var n && (n is "capture.json" or "fetched.jsonl" || BrickWeb.Hash().IsMatch(n) || (n.EndsWith(".part", StringComparison.Ordinal) && n[..^5].All(char.IsAsciiDigit)))) File.Delete(f);
+        if (!Directory.EnumerateFileSystemEntries(work).Any()) Directory.Delete(work);
     }
 
     // ---- addresses -------------------------------------------------------------------------------
@@ -175,7 +186,7 @@ public sealed class SiteCapture
 
             bool MayBeLocal(string host) => _o.AllowLocal && _hosts.Contains(host);
             using var web = new WebFetcher(_work, _limiter, MayBeLocal);
-            using var renderer = new PageRenderer(_work, MayBeLocal);
+            using var renderer = new PageRenderer(MayBeLocal, web.AnsweredOn);
 
             var wanted = new Dictionary<string, Wanted>(StringComparer.Ordinal);
             var start = await PagesAsync(web, renderer, wanted, ct).ConfigureAwait(false);
@@ -186,7 +197,7 @@ public sealed class SiteCapture
             var result = await PackAsync(web, index, start, was, ct).ConfigureAwait(false);
             await held.DisposeAsync().ConfigureAwait(false);
             held = null;
-            try { Directory.Delete(_work, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            try { Clear(_work); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             return result;
         }
         finally
@@ -208,7 +219,7 @@ public sealed class SiteCapture
             {
                 /* Another website or other choices: started over, but never from under a capture that is running. */
                 Hold().Dispose();
-                Directory.Delete(_work, true);
+                Clear(_work);
             }
         }
         Directory.CreateDirectory(_work);
@@ -239,6 +250,7 @@ public sealed class SiteCapture
     }
 
     private FileStream? _log;
+    private string? _whyNot;
 
     private void Note(Fetched f)
     {
@@ -391,7 +403,11 @@ public sealed class SiteCapture
         if (f.Rendered || _o.Render == RenderPages.Never) return f;
         var html = await TextAsync(web, f, ct).ConfigureAwait(false);
         if (_o.Render == RenderPages.WhenNeeded && !NeedsScripts(new WebPage(html, new Uri(f.Final)))) return f;
-        if (await renderer.RenderAsync(new Uri(f.Final), html, ct).ConfigureAwait(false) is not { } done) return f;
+        if (await renderer.RenderAsync(new Uri(f.Final), html, ct).ConfigureAwait(false) is not { } done)
+        {
+            _whyNot = renderer.Problem;
+            return f;
+        }
         var (sha, size) = await web.KeepAsync(Encoding.UTF8.GetBytes(done), ct).ConfigureAwait(false);
         f = f with { Sha256 = sha, Size = size, Charset = "utf-8", Rendered = true };
         Note(f);
@@ -551,7 +567,7 @@ public sealed class SiteCapture
         }
         var once = index.Files.Values.DistinctBy(f => f.Sha256).ToList();
         CaptureResult Result(long size) => new(_o.Output, _pages, index.Files.Count - _pages, once.Sum(f => f.Size), size,
-            index.Files.Count - once.Count, index.Files.Values.Sum(f => f.Size) - once.Sum(f => f.Size), index.Missing, changes, _rendered, _needScripts);
+            index.Files.Count - once.Count, index.Files.Values.Sum(f => f.Size) - once.Sum(f => f.Size), index.Missing, changes, _rendered, _needScripts, _whyNot);
         if (changes is { Any: false }) return Result(new FileInfo(_o.Output).Length);
 
         var at = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);

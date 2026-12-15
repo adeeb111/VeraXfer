@@ -128,7 +128,9 @@ public sealed class WebCaptureTests : IDisposable
         }
         using var bad = await BrickWebFile.OpenAsync(Path.Combine(Fixtures, "tampered-page.brickweb"));
         Assert.Equal(new[] { "index.html" }, await bad.VerifyAsync());
-        await Assert.ThrowsAsync<BrickWebException>(() => bad.ExtractAsync(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))));
+        /* Half a website is never left behind. */
+        await Assert.ThrowsAsync<BrickWebException>(() => bad.ExtractAsync(Path.Combine(_dir, "bad")));
+        Assert.Empty(Directory.GetFileSystemEntries(_dir));
     }
 
     [Fact]
@@ -450,6 +452,20 @@ public sealed class WebCaptureTests : IDisposable
     }
 
     [Fact]
+    public async Task Clearing_up_takes_only_what_the_capture_made()
+    {
+        using var s = new TestSite();
+        await Assert.ThrowsAsync<IOException>(() => new SiteCapture(For(s)).RunAsync());
+        var work = SiteCapture.WorkFolder(Out);
+        Directory.CreateDirectory(Path.Combine(work, "mine"));
+        await File.WriteAllTextAsync(Path.Combine(work, "mine", "notes.txt"), "keep");
+        await File.WriteAllTextAsync(Path.Combine(work, "letter.txt"), "keep");
+        SiteCapture.Discard(Out);
+        Assert.Equal(new[] { "letter.txt", "mine" }, Directory.GetFileSystemEntries(work).Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal));
+        Assert.True(File.Exists(Path.Combine(work, "mine", "notes.txt")));
+    }
+
+    [Fact]
     public async Task What_failed_is_asked_for_again_the_next_time()
     {
         using var s = new TestSite();
@@ -533,12 +549,13 @@ public sealed class WebCaptureTests : IDisposable
     {
         if (PageRenderer.FindBrowser() == null) return;
         if (OperatingSystem.IsLinux()) PageRenderer.ExtraArguments = new[] { "--no-sandbox" };
+        PageRenderer.ProfileFolder = Path.Combine(_dir, "profile");
         using var other = new Decoy();
         using var s = new TestSite();
         s.Html("/", $"<html><head><title>App</title></head><body><div id=root></div><script>root.innerHTML='<h1>Built here</h1><a href=\"/two\">Two</a><img src=\"/a.png\">';fetch('http://127.0.0.1:{other.Port}/steal',{{mode:'no-cors'}}).catch(()=>0)</script></body></html>");
         s.Html("/two", "<title>Two</title>").Put("/a.png", "image/png", Png);
         var r = await new SiteCapture(For(s) with { Render = RenderPages.WhenNeeded }).RunAsync();
-        Assert.Equal(1, r.RenderedPages);
+        Assert.True(r.RenderedPages == 1, "Not finished: " + r.WhyNotFinished);
         Assert.Equal(2, r.Pages);
         using var f = await BrickWebFile.OpenAsync(Out);
         Assert.Contains("Built here</h1><a href=\"two.html\">", await TextAsync(f, "index.html"));
