@@ -199,7 +199,7 @@ if (command == "web")
         var r = await new SiteCapture(options, limiter).RunAsync(progress, cancel.Token);
         foreach (var m in r.Missing) Console.WriteLine($"MISSING  {m.Url}  {m.Reason}{(m.From != null ? "  (on " + m.From + ")" : "")}");
         if (r.RenderedPages > 0) Console.WriteLine($"Finished by a browser: {r.RenderedPages} page(s)");
-        if (r.PagesNeedingScripts > 0) Console.WriteLine($"May look empty offline: {r.PagesNeedingScripts} page(s) that build themselves with scripts");
+        if (r.PagesNeedingScripts > 0) Console.WriteLine($"May look empty offline: {r.PagesNeedingScripts} page(s) that build themselves with scripts{(r.WhyNotFinished is { Length: > 0 } w ? " (" + w + ")" : "")}");
         if (r.Changes is { } c) Console.WriteLine(c.Any ? $"Changes: {c.Added} new, {c.Changed} changed, {c.Gone} gone" : "Changes: none, so the file was left as it is");
         Console.WriteLine($"Captured: {r.Pages} pages, {r.Files} files, {Size(r.Bytes)} in {Size(r.FileSize)}{(r.SharedFiles > 0 ? $"; {r.SharedFiles} repeats kept once ({Size(r.SharedBytes)} saved)" : "")}");
         Console.WriteLine($"File: {r.Path}");

@@ -35,6 +35,10 @@ internal sealed class WebFetcher : IDisposable
     private readonly RateLimiter? _limiter;
     private readonly Func<string, bool> _mayBeLocal;
     private int _temp;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, IPAddress> _answered = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The address a website really answered on. A name can have several, and the first may be dead (often the IPv6 one, or the IPv4 one).</summary>
+    public IPAddress? AnsweredOn(string host) => _answered.GetValueOrDefault(host);
 
     /// <param name="mayBeLocal">Hosts allowed to be on the local network (the website itself, when you said so).</param>
     public WebFetcher(string folder, RateLimiter? limiter, Func<string, bool> mayBeLocal)
@@ -74,6 +78,7 @@ internal sealed class WebFetcher : IDisposable
         try
         {
             await socket.ConnectAsync(addresses, ctx.DnsEndPoint.Port, ct).ConfigureAwait(false);
+            if (!proxy && socket.RemoteEndPoint is IPEndPoint there) _answered[asked.IdnHost] = there.Address.IsIPv4MappedToIPv6 ? there.Address.MapToIPv4() : there.Address;
             return new NetworkStream(socket, ownsSocket: true);
         }
         catch { socket.Dispose(); throw; }

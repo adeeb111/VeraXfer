@@ -334,9 +334,27 @@ public sealed class BrickWebFile : IDisposable
         }
         catch
         {
-            try { Directory.Delete(work, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            Undo(work);
             throw;
         }
+    }
+
+    /// <summary>Takes away what a failed extraction wrote: this website's own files by name, then their folders once empty.</summary>
+    private void Undo(string work)
+    {
+        try
+        {
+            var folders = new HashSet<string>(StringComparer.Ordinal) { work };
+            foreach (var path in Index.Files.Keys)
+            {
+                var file = Path.Combine(work, path.Replace('/', Path.DirectorySeparatorChar));
+                System.IO.File.Delete(file);
+                for (var d = Path.GetDirectoryName(file)!; d.Length > work.Length; d = Path.GetDirectoryName(d)!) folders.Add(d);
+            }
+            foreach (var d in folders.OrderByDescending(d => d.Length))
+                if (Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any()) Directory.Delete(d);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     public void Dispose() => File.Dispose();
