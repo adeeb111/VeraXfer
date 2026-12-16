@@ -962,7 +962,14 @@ public sealed class RemoteControlTests : IDisposable
         }
 
         public RemoteWant Want(string what, params string[] paths) => new(what, "", new[] { Pc }, Array.Empty<RemoteRouter>(), paths);
-        public void Dispose() { Transfers.Dispose(); Manager.Dispose(); Link.Dispose(); }
+        public void Dispose()
+        {
+            Transfers.Dispose();
+            Manager.Dispose();
+            Link.Dispose();
+            /* A job says it is done just before it writes that down: wait for the job itself, not for the word. */
+            Assert.True(Task.WaitAll(Manager.Jobs.Select(j => j.Running).OfType<Task>().ToArray(), TimeSpan.FromSeconds(30)));
+        }
     }
 
     private static byte[] Noise(int size) => System.Security.Cryptography.RandomNumberGenerator.GetBytes(size);
