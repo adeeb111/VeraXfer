@@ -4,13 +4,13 @@ using Veraxfer.Engine.Verify;
 
 namespace Veraxfer.Engine.Delivery;
 
-/// <summary>Share = a Windows network share or folder; WebDav over https; S3 = Amazon S3 or a compatible store (MinIO, Wasabi…).</summary>
-public enum DeliveryProtocol { Sftp, Scp, Ftp, Ftps, Share, WebDav, S3 }
+/// <summary>Share = a Windows network share or folder; WebDav over https; S3 = Amazon S3 or a compatible store (MinIO, Wasabi…); RemotePc = one of your own PCs added under Remote.</summary>
+public enum DeliveryProtocol { Sftp, Scp, Ftp, Ftps, Share, WebDav, S3, RemotePc }
 /// <summary>Agent: keys stay in the Windows OpenSSH agent (or Pageant); VeraXfer never reads them.</summary>
 public enum AuthMethod { Password, PrivateKey, Agent }
 public enum ProxyKind { None, Socks5, Http }
 public enum DeliveryStep { Waiting, Preflight, SkipIfPresent, Stage, VerifyRemote, Backup, Publish, Done, Failed }
-public enum RemoteHashMethod { None, SshExecSha256, FtpHashCommand, ReadBackCompare, StoredChecksum }
+public enum RemoteHashMethod { None, SshExecSha256, FtpHashCommand, ReadBackCompare, StoredChecksum, RemotePc }
 public enum RemoteCheckLevel { NotChecked = 0, SizeOnly = 1, Verified = 2 }
 
 /// <summary>A saved server. Passwords and key passphrases live in the secret store, never here.</summary>
@@ -27,6 +27,12 @@ public sealed class DestinationProfile
     public string? JumpHost { get; set; }
     public int JumpPort { get; set; } = 22;
     public string? JumpUser { get; set; }
+    /// <summary>Reach this server from one of your own PCs added under Remote (its id there); null goes from this PC.</summary>
+    public string? ViaPc { get; set; }
+    public string? ViaPcName { get; set; }
+    /// <summary>The name its key is remembered under: 10.0.0.1 behind one PC isn't 10.0.0.1 behind another.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string KeyHost => ViaPc == null ? Host : $"{Host} behind {ViaPcName} ({ViaPc[..Math.Min(8, ViaPc.Length)]})";
     public string? LinkId { get; set; }
     public RemoteCheckLevel MinimumCheck { get; set; } = RemoteCheckLevel.Verified;
     public bool KeepBackup { get; set; } = true;
@@ -65,7 +71,15 @@ public sealed class DestinationProfile
 
     public string SecretKey => OneOffId != null ? $"oneoff:{OneOffId}" : $"dest:{Name}";
     public string JumpSecretKey => OneOffId != null ? $"oneoff-jump:{OneOffId}" : $"jump:{Name}";
-    public override string ToString() => $"{Name} ({Protocol.ToString().ToUpperInvariant()} {Username}@{Host})";
+    /// <summary>Where it is, in words for a list.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Place => Protocol switch
+    {
+        DeliveryProtocol.Share => "(this PC's network)",
+        DeliveryProtocol.RemotePc => "(your own PC)",
+        _ => $"{Username}@{Host}:{Port}" + (ViaPc == null ? "" : $" via {ViaPcName}"),
+    };
+    public override string ToString() => Protocol == DeliveryProtocol.RemotePc ? $"{Name} (your PC)" : $"{Name} ({Protocol.ToString().ToUpperInvariant()} {Username}@{Host})";
 }
 
 /// <summary>What a destination can actually do, discovered at preflight, never assumed.</summary>

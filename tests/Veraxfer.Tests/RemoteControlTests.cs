@@ -1,0 +1,1051 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using Veraxfer.Engine.Delivery;
+using Veraxfer.Engine.Jobs;
+using Veraxfer.Engine.Remote;
+using Veraxfer.Engine.Store;
+using Veraxfer.Remote;
+using Xunit;
+
+namespace Veraxfer.Tests;
+
+/// <summary>A screen made here: grey, with a square that can move.</summary>
+internal sealed class TestScreen(int w, int h) : IScreen
+{
+    public int SquareX { get; set; } = 10;
+    public bool Hidden { get; set; }
+    public (double X, double Y) Pointer { get; set; }
+
+    public bool Grab(ref byte[] pixels, out int width, out int height)
+    {
+        (width, height) = (w, h);
+        if (Hidden) return false;
+        if (pixels.Length != w * h * 4) pixels = new byte[w * h * 4];
+        Array.Fill(pixels, (byte)200);
+        for (var y = 10; y < Math.Min(40, h); y++)
+            for (var x = SquareX; x < Math.Min(SquareX + 30, w); x++) { pixels[(y * w + x) * 4] = 0; pixels[(y * w + x) * 4 + 1] = 30; }
+        return true;
+    }
+}
+
+internal sealed class TestInput : IInput
+{
+    public System.Collections.Concurrent.ConcurrentQueue<string> Did { get; } = new();
+    public void Move(double x, double y) => Did.Enqueue(FormattableString.Invariant($"move {x:0.00} {y:0.00}"));
+    public void Button(int button, bool down) => Did.Enqueue($"button {button} {(down ? "down" : "up")}");
+    public void Wheel(int across, int down) => Did.Enqueue($"wheel {across} {down}");
+    public void Key(string code, bool down) => Did.Enqueue($"key {code} {(down ? "down" : "up")}");
+    public void Type(string text) => Did.Enqueue("type " + text);
+}
+
+internal sealed class TestClipboard : IClipboard
+{
+    public uint Version { get; private set; } = 1;
+    public string? Text { get; private set; }
+    public IReadOnlyList<string> Files { get; private set; } = Array.Empty<string>();
+    public (string? Text, IReadOnlyList<string> Files) Read() => (Text, Files);
+    public void SetText(string text) { Text = text; Version++; }
+    public void CopyFiles(params string[] files) { Text = null; Files = files; Version++; }
+}
+
+/// <summary>Something that only writes down what it was started with.</summary>
+internal sealed class TestTerminal : ITerminal
+{
+    public int? ExitCode => 0;
+    public ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct) => ValueTask.FromResult(0);
+    public Task WriteAsync(ReadOnlyMemory<byte> b, CancellationToken ct) => Task.CompletedTask;
+    public void Resize(int columns, int rows) { }
+    public void Dispose() { }
+}
+
+/// <summary>Sits between two PCs with a certificate of its own, as somebody on the same network could.</summary>
+internal sealed class InTheMiddle(Identity own, int to)
+{
+    public Task RunAsync(TcpListener l, CancellationToken ct) => Web.ServeAsync(l, async (s, c) =>
+    {
+        await using var near = await Secure.AcceptAsync(s, own, c);
+        var (far, _) = await Secure.ConnectAsync("127.0.0.1", to, null, c);
+        await using var _2 = far;
+        await Task.WhenAny(near.CopyToAsync(far, c), far.CopyToAsync(near, c));
+    }, ct);
+}
+
+public sealed class RemoteControlTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("vx-remote-").FullName;
+    private readonly CancellationTokenSource _off = new();
+    private readonly TcpListener _listener = Web.Listen();
+    private readonly TestScreen _screen = new(300, 200);
+    private readonly TestInput _input = new();
+    private readonly TestClipboard _clipboard = new();
+    private readonly List<List<string>> _started = new();
+    private readonly Devices _devices;
+    private readonly Identity _me;
+    private readonly Terminals _terminals;
+    private readonly Host _host;
+
+    private static byte[] Turn(byte[] b, bool on) => b.Select(x => (byte)(x ^ 0x5a)).ToArray();
+
+    public RemoteControlTests()
+    {
+        Environment.SetEnvironmentVariable("VERAXFER_DATA", Path.Combine(_dir, "data"));
+        _devices = new Devices(Path.Combine(_dir, "devices.json"));
+        _me = Identity.Load(Path.Combine(_dir, "me.bin"), Turn);
+        _terminals = new Terminals((a, _, _) => { _started.Add(a); return new TestTerminal(); }, _ => throw new TerminalException("COM9 isn't there."), () => new[] { "COM3" });
+        _host = new Host("lab", _me, _devices, _screen, _input, _clipboard, Files, _terminals);
+        _ = _host.RunAsync(_listener, _off.Token);
+    }
+
+    public void Dispose()
+    {
+        _off.Cancel();
+        _listener.Stop();
+        _off.Dispose();
+        _me.Dispose();
+        foreach (var f in Directory.GetFiles(_dir, "*", SearchOption.AllDirectories)) File.Delete(f);
+        foreach (var d in Directory.GetDirectories(_dir, "*", SearchOption.AllDirectories).OrderByDescending(d => d.Length)) Directory.Delete(d);
+        Directory.Delete(_dir);
+    }
+
+    private string Files => Path.Combine(_dir, "files");
+
+    private int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+    private async Task<System.Net.Security.SslStream> LineAsync() => (await Secure.ConnectAsync("127.0.0.1", Port, _me.Id, CancellationToken.None)).Line;
+
+    private async Task<(int Code, string Text)> SendAsync(string request, string body = "")
+    {
+        using var ms = new MemoryStream();
+        try
+        {
+            await using var s = await LineAsync();
+            await s.WriteAsync(Encoding.Latin1.GetBytes(request.ReplaceLineEndings("\r\n") + (body.Length > 0 ? $"Content-Length: {body.Length}\r\n" : "") + "\r\n" + body));
+            await s.CopyToAsync(ms).WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        catch (IOException) { }
+        var text = Encoding.UTF8.GetString(ms.ToArray());
+        return (text.Length == 0 ? 0 : int.Parse(text.Split(' ')[1], System.Globalization.CultureInfo.InvariantCulture), text);
+    }
+
+    private static string Ask(string method, string path, string? key = null, string more = "") => $"{method} {path} HTTP/1.1\nHost: veraxfer\n" + (key != null ? $"X-Key: {key}\n" : "") + more;
+
+    private async Task<WebSocket?> OpenAsync(string path, string? key, string more = "")
+    {
+        var s = await LineAsync();
+        await s.WriteAsync(Encoding.Latin1.GetBytes((Ask("GET", path, key, more) + "Upgrade: websocket\nConnection: Upgrade\nSec-WebSocket-Version: 13\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\n\n").ReplaceLineEndings("\r\n")));
+        var head = new StringBuilder();
+        var one = new byte[1];
+        while (!head.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal)) { if (await s.ReadAsync(one) == 0) break; head.Append((char)one[0]); }
+        if (!head.ToString().StartsWith("HTTP/1.1 101", StringComparison.Ordinal)) { await s.DisposeAsync(); return null; }
+        Assert.Contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", head.ToString());
+        return WebSocket.CreateFromStream(s, new WebSocketCreationOptions());
+    }
+
+    private Task<WebSocket?> LiveAsync(string? key, string more = "") => OpenAsync("/live", key, more);
+
+    private static Task SayAsync(WebSocket ws, object o) => ws.SendAsync(JsonSerializer.SerializeToUtf8Bytes(o), WebSocketMessageType.Text, true, CancellationToken.None);
+
+    private static async Task<(WebSocketMessageType Type, byte[] Data)> HearAsync(WebSocket ws, bool shown = true)
+    {
+        using var ms = new MemoryStream();
+        var b = new byte[65536];
+        while (true)
+        {
+            ValueWebSocketReceiveResult m;
+            try { m = await ws.ReceiveAsync(b.AsMemory(), CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(10)); }
+            /* Ended from the PC: the line is cut at once, without a goodbye. */
+            catch (WebSocketException) { return (WebSocketMessageType.Close, Array.Empty<byte>()); }
+            ms.Write(b, 0, m.Count);
+            if (!m.EndOfMessage) continue;
+            /* As the page does: the next update only comes once this one is on screen. */
+            if (shown && m.MessageType == WebSocketMessageType.Binary && ws.State == WebSocketState.Open)
+                try { await SayAsync(ws, new { t = "shown", n = BinaryPrimitives.ReadUInt32LittleEndian(ms.ToArray()) }); } catch (WebSocketException) { }
+            return (m.MessageType, ms.ToArray());
+        }
+    }
+
+    private static async Task<byte[]> PictureAsync(WebSocket ws, bool shown = true)
+    {
+        while (true) if (await HearAsync(ws, shown) is { Type: WebSocketMessageType.Binary } m) return m.Data;
+    }
+
+    private async Task UntilAsync(Func<bool> done)
+    {
+        for (var i = 0; i < 200 && !done(); i++) await Task.Delay(20);
+        Assert.True(done(), "Waited too long. Input so far: " + string.Join(", ", _input.Did));
+    }
+
+    // ---- who gets in -----------------------------------------------------------------------------
+
+    /// <summary>Asks to be let in, as the other PC does. Gives what the PC said last.</summary>
+    private async Task<(string Code, JsonElement? Said)> PairAsync(string name = "Desk", bool honest = true)
+    {
+        using var ws = (await OpenAsync("/pair", null))!;
+        var mine = Secure.Number();
+        await SayAsync(ws, new { name, seal = Secure.Seal(mine) });
+        var first = await Wire.HearAsync(ws, CancellationToken.None);
+        if (Wire.Text(first, "error").Length > 0) return ("", first);
+        await SayAsync(ws, new { number = Convert.ToHexString(honest ? mine : Secure.Number()) });
+        return (Secure.Code(_me.Id, mine, Convert.FromHexString(Wire.Text(first, "number"))), await Wire.HearAsync(ws, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Without_a_key_there_is_nothing_to_see()
+    {
+        var (_, key) = _devices.Add("Desk", true);
+        foreach (var path in new[] { "/", "/live", "/ports", "/term?kind=ssh&host=a&user=b", "/file/x", "/../devices.json" })
+        {
+            Assert.Equal(401, (await SendAsync(Ask("GET", path))).Code);
+            Assert.Equal(401, (await SendAsync(Ask("GET", path, new string('A', 64)))).Code);
+        }
+        Assert.Equal(404, (await SendAsync(Ask("GET", "/", key))).Code);
+        /* A web page that got hold of everything still says that it is a web page. */
+        Assert.Null(await LiveAsync(key, "Origin: https://evil.example\n"));
+        Assert.Null(await LiveAsync(key, "Sec-Fetch-Site: cross-site\n"));
+        /* Not encrypted: not a word comes back. */
+        using var c = new TcpClient();
+        await c.ConnectAsync(IPAddress.Loopback, Port);
+        await c.GetStream().WriteAsync("GET / HTTP/1.1\r\nHost: a\r\n\r\n"u8.ToArray());
+        using var ms = new MemoryStream();
+        try { await c.GetStream().CopyToAsync(ms).WaitAsync(TimeSpan.FromSeconds(15)); } catch (IOException) { }
+        Assert.DoesNotContain("HTTP", Encoding.Latin1.GetString(ms.ToArray()));
+    }
+
+    [Theory]
+    [InlineData("GET / HTTP/1.1\nHost: a\nHost: b\n")]
+    [InlineData("GET / HTTP/1.1\nX-Key: a\nX-Key : x\n")]
+    [InlineData("POST /file HTTP/1.1\nTransfer-Encoding: chunked\n")]
+    [InlineData("POST /file HTTP/1.1\nContent-Length: -1\n")]
+    [InlineData("nonsense\n")]
+    public async Task Requests_two_programs_could_read_differently_get_no_answer(string request) => Assert.Equal(0, (await SendAsync(request)).Code);
+
+    [Fact]
+    public async Task A_PC_gets_in_only_after_you_allow_it_and_until_you_forget_it()
+    {
+        Ask? asked = null;
+        var yes = false;
+        _host.Asked += a => { asked = a; _host.Answer(a.Id, yes, false); };
+        var (code, said) = await PairAsync("<b>My PC</b>\u202e");
+        Assert.Equal("no", Wire.Text(said, "error"));
+        Assert.Equal(code, asked!.Code);
+        Assert.Equal("bMy PCb", asked.Name);
+        Assert.Equal("127.0.0.1", asked.From);
+        Assert.Empty(_devices.All);
+
+        yes = true;
+        var key = Wire.Text((await PairAsync()).Said, "key");
+        Assert.Equal(64, key.Length);
+        Assert.DoesNotContain(key, await File.ReadAllTextAsync(Path.Combine(_dir, "devices.json")));
+        using var ws = await LiveAsync(key);
+        Assert.NotNull(ws);
+        _host.Forget(_devices.All[0].Id);
+        while ((await HearAsync(ws!)).Type != WebSocketMessageType.Close) { }
+        Assert.Null(await LiveAsync(key));
+    }
+
+    [Fact]
+    public async Task Changing_the_number_after_the_seal_is_never_even_asked_about()
+    {
+        var asked = 0;
+        _host.Asked += _ => asked++;
+        Assert.Null((await PairAsync(honest: false)).Said);
+        Assert.Equal(0, asked);
+    }
+
+    [Fact]
+    public async Task Asking_again_and_again_is_stopped()
+    {
+        _host.Asked += a => _host.Answer(a.Id, false, false);
+        for (var i = 0; i < 5; i++) Assert.Equal("no", Wire.Text((await PairAsync()).Said, "error"));
+        Assert.Equal("wait", Wire.Text((await PairAsync()).Said, "error"));
+    }
+
+    [Fact]
+    public async Task Somebody_in_between_makes_the_codes_differ_and_later_gets_no_line_at_all()
+    {
+        using var theirs = Identity.Load(Path.Combine(_dir, "them.bin"), Turn);
+        using var l = Web.Listen();
+        _ = new InTheMiddle(theirs, Port).RunAsync(l, _off.Token);
+        var port = ((IPEndPoint)l.LocalEndpoint).Port;
+        string? there = null;
+        _host.Asked += a => { there = a.Code; _host.Answer(a.Id, false, false); };
+        var desk = new DeskUnderTest(this);
+        var lines = await desk.AddAsync("127.0.0.1:" + port);
+        Assert.NotNull(there);
+        Assert.DoesNotContain(there!, lines);
+        Assert.Contains("\"code\"", lines);
+        /* Once known, only the very same certificate will do. */
+        await Assert.ThrowsAsync<System.Security.Authentication.AuthenticationException>(() => Secure.ConnectAsync("127.0.0.1", port, _me.Id, CancellationToken.None));
+    }
+
+    [Fact]
+    public void A_PC_keeps_its_certificate_and_its_key_is_never_on_disk_in_the_open()
+    {
+        var file = Path.Combine(_dir, "me.bin");
+        using (var again = Identity.Load(file, Turn)) Assert.Equal(_me.Id, again.Id);
+        Assert.ThrowsAny<System.Security.Cryptography.CryptographicException>(() => new System.Security.Cryptography.X509Certificates.X509Certificate2(File.ReadAllBytes(file)).Dispose());
+        File.WriteAllText(file, "damaged");
+        using var fresh = Identity.Load(file, Turn);
+        Assert.NotEqual(_me.Id, fresh.Id);
+    }
+
+    [Theory]
+    [InlineData("office-pc", "office-pc", 7444)]
+    [InlineData(" 192.168.1.20 ", "192.168.1.20", 7444)]
+    [InlineData("192.168.1.20:8000", "192.168.1.20", 8000)]
+    [InlineData("fe80::1", "fe80::1", 7444)]
+    [InlineData("[fe80::1]:8000", "fe80::1", 8000)]
+    [InlineData("a b", null, 0)]
+    [InlineData("user@pc", null, 0)]
+    [InlineData("pc/path", null, 0)]
+    [InlineData("", null, 0)]
+    public void Reads_the_address_you_type(string typed, string? host, int port)
+    {
+        var a = Secure.ReadAddress(typed);
+        Assert.Equal(host, a?.Host);
+        Assert.Equal(port, a?.Port ?? 0);
+    }
+
+    [Fact]
+    public async Task PCs_find_each_other_and_nonsense_is_ignored()
+    {
+        using var u = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        _ = Nearby.AnswerAsync(u, _me.Id, "lab <pc>", 7444, _off.Token);
+        var to = (IPEndPoint)u.Client.LocalEndPoint!;
+        var found = await Nearby.FindAsync(new[] { (IPAddress.Loopback, to) }, new HashSet<IPAddress>(), CancellationToken.None);
+        Assert.Equal(new Found(_me.Id, "lab pc", "127.0.0.1"), Assert.Single(found));
+        using var other = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        await other.SendAsync("hello"u8.ToArray(), to);
+        await Assert.ThrowsAsync<TimeoutException>(() => other.ReceiveAsync().WaitAsync(TimeSpan.FromMilliseconds(200)));
+        foreach (var bad in new[] { "", "[]", "{\"id\":5}", "{\"id\":\"x\",\"name\":\"a\",\"port\":1}" }) Assert.Null(Nearby.Read(Encoding.UTF8.GetBytes(bad), IPAddress.Loopback));
+    }
+
+    [Fact]
+    public void A_device_unused_for_a_month_is_asked_for_again()
+    {
+        var (_, key) = _devices.Add("Old", true);
+        var file = Path.Combine(_dir, "devices.json");
+        var old = JsonSerializer.Deserialize<List<Device>>(File.ReadAllText(file))!.Select(d => d with { LastSeen = DateTime.UtcNow.AddDays(-31) });
+        File.WriteAllText(file, JsonSerializer.Serialize(old));
+        Assert.Null(new Devices(file).Find(key));
+        File.WriteAllText(file, "{ damaged");
+        Assert.Empty(new Devices(file).All);
+    }
+
+    // ---- what a session can do -------------------------------------------------------------------
+
+    [Fact]
+    public async Task View_only_means_no_touching_at_all()
+    {
+        var (_, key) = _devices.Add("Phone", false);
+        using var ws = (await LiveAsync(key))!;
+        await SayAsync(ws, new { t = "move", x = 0.5, y = 0.5 });
+        await SayAsync(ws, new { t = "button", b = 0, down = true });
+        await SayAsync(ws, new { t = "key", code = "KeyA", down = true });
+        await SayAsync(ws, new { t = "text", s = "hello" });
+        await PictureAsync(ws);
+        await Task.Delay(200);
+        Assert.Empty(_input.Did);
+    }
+
+    [Fact]
+    public async Task Control_works_stops_when_you_say_and_lets_go_of_everything()
+    {
+        var (_, key) = _devices.Add("Phone", true);
+        using var ws = (await LiveAsync(key))!;
+        await SayAsync(ws, new { t = "move", x = 0.25, y = 2.0 });
+        await SayAsync(ws, new { t = "key", code = "ShiftLeft", down = true });
+        await SayAsync(ws, new { t = "key", code = "NoSuchKey", down = true });
+        await UntilAsync(() => _input.Did.Contains("key ShiftLeft down"));
+        Assert.DoesNotContain(_input.Did, d => d.Contains("NoSuchKey", StringComparison.Ordinal));
+        /* Turned to view only on the PC in the middle of it. */
+        _host.ControlAllowed = false;
+        await SayAsync(ws, new { t = "key", code = "KeyA", down = true });
+        await UntilAsync(() => _input.Did.Contains("key ShiftLeft up"));
+        Assert.DoesNotContain("key KeyA down", _input.Did);
+        _host.ControlAllowed = true;
+        await SayAsync(ws, new { t = "button", b = 0, down = true });
+        await UntilAsync(() => _input.Did.Contains("button 0 down"));
+        /* The line drops with the button still down. */
+        ws.Abort();
+        await UntilAsync(() => _input.Did.Contains("button 0 up"));
+    }
+
+    [Fact]
+    public async Task One_viewer_at_a_time()
+    {
+        var (_, key) = _devices.Add("Phone", true);
+        using var first = (await LiveAsync(key))!;
+        await PictureAsync(first);
+        using var second = (await LiveAsync(key))!;
+        Assert.Equal(WebSocketMessageType.Close, (await HearAsync(second)).Type);
+        Assert.Equal("busy", second.CloseStatusDescription);
+        Assert.Equal(WebSocketState.Open, first.State);
+        _host.Disconnect();
+        while ((await HearAsync(first)).Type != WebSocketMessageType.Close) { }
+    }
+
+    [Fact]
+    public async Task A_slow_viewer_is_never_sent_more_than_two_updates_ahead()
+    {
+        var (_, key) = _devices.Add("Phone", false);
+        using var ws = (await LiveAsync(key))!;
+        var got = 0;
+        var hear = Task.Run(async () => { while (true) { await PictureAsync(ws, shown: false); Interlocked.Increment(ref got); } });
+        for (var i = 0; i < 40; i++) { _screen.SquareX = 10 + i; await Task.Delay(25); }
+        Assert.Equal(2, Volatile.Read(ref got));
+        _ = hear.ContinueWith(t => t.Exception, TaskScheduler.Default);
+    }
+
+    // ---- several PCs, paste and files ------------------------------------------------------------
+
+    [Fact]
+    public async Task A_paste_is_there_before_the_keys_that_paste_it()
+    {
+        var (_, key) = _devices.Add("Desk", true);
+        using var ws = (await LiveAsync(key))!;
+        var text = string.Concat(Enumerable.Repeat("আমার config line\r\n", 20_000));
+        await SayAsync(ws, new { t = "paste", s = text });
+        await SayAsync(ws, new { t = "key", code = "KeyV", down = true });
+        await UntilAsync(() => _input.Did.Contains("key KeyV down"));
+        Assert.Equal(text, _clipboard.Text);
+    }
+
+    [Fact]
+    public async Task Only_what_you_copy_there_yourself_comes_back()
+    {
+        var (_, key) = _devices.Add("Desk", true);
+        using var ws = (await LiveAsync(key))!;
+        await PictureAsync(ws);
+        /* Somebody at that PC copies something: none of the viewer's business. */
+        _clipboard.SetText("their secret");
+        await Task.Delay(300);
+        await SayAsync(ws, new { t = "key", code = "KeyC", down = true });
+        await UntilAsync(() => _input.Did.Contains("key KeyC down"));
+        _clipboard.SetText("yours");
+        while (true)
+        {
+            var m = await HearAsync(ws);
+            var s = Encoding.UTF8.GetString(m.Data);
+            if (m.Type != WebSocketMessageType.Text || !s.Contains("copied", StringComparison.Ordinal)) continue;
+            Assert.Contains("yours", s);
+            break;
+        }
+    }
+
+    private static string W(string local) => Veraxfer.Remote.Files.Wire(local);
+    private static string Q(string s) => Uri.EscapeDataString(s);
+
+    [Fact]
+    public async Task Files_need_control_and_go_on_without_the_screen_until_stopped_there()
+    {
+        Directory.CreateDirectory(Files);
+        var (_, look) = _devices.Add("Looker", false);
+        var (_, key) = _devices.Add("Desk", true);
+        var there = new System.Collections.Concurrent.ConcurrentQueue<string?>();
+        _host.ViewerChanged += v => there.Enqueue(v?.Name);
+        var list = "/fs/list?path=" + Q(W(Files));
+        Assert.Equal(403, (await SendAsync(Ask("GET", list, look))).Code);
+        Assert.Equal(200, (await SendAsync(Ask("GET", list, key))).Code);
+        /* Nobody is watching the screen, and still the bar on that PC says who is at work. */
+        Assert.Contains("Desk", there.Select(x => x ?? ""));
+        _host.ControlAllowed = false;
+        Assert.Equal(403, (await SendAsync(Ask("GET", list, key))).Code);
+        _host.ControlAllowed = true;
+
+        /* Half of a file, then Stop on that PC: it ends there, and doesn't start again by itself. */
+        var staged = W(Files) + "/.vx-test.part";
+        Assert.Equal(200, (await SendAsync(Ask("POST", $"/fs/new?path={Q(staged)}&size=1000", key))).Code);
+        await using (var c = await LineAsync())
+        {
+            await c.WriteAsync(Encoding.Latin1.GetBytes((Ask("POST", $"/fs/write?path={Q(staged)}&at=0", key) + "Content-Length: 1000\n\nhalf").ReplaceLineEndings("\r\n")));
+            await Task.Delay(200);
+            _host.Disconnect();
+            Assert.Equal(0, await c.ReadAsync(new byte[1]).AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        Assert.Equal(403, (await SendAsync(Ask("GET", list, key))).Code);
+        /* Until you connect to it again. */
+        using (var ws = (await LiveAsync(key))!) await PictureAsync(ws);
+        Assert.Equal(200, (await SendAsync(Ask("GET", list, key))).Code);
+    }
+
+    [Fact]
+    public async Task Only_unfinished_files_are_written_and_never_through_a_link()
+    {
+        Directory.CreateDirectory(Files);
+        var (_, key) = _devices.Add("Desk", true);
+        var mine = Path.Combine(Files, "mine.txt");
+        await File.WriteAllTextAsync(mine, "mine");
+        async Task<int> Do(string what) => (await SendAsync(Ask("POST", "/fs/" + what, key), "x")).Code;
+        Assert.Equal(400, await Do($"new?path={Q(W(mine))}&size=1"));
+        Assert.Equal(400, await Do($"write?path={Q(W(mine))}&at=0"));
+        Assert.Equal(400, await Do($"publish?path={Q(W(mine))}&to={Q(W(mine) + "2")}"));
+        Assert.Equal(400, await Do($"delete?path={Q(W(Files) + "/../me.bin")}"));
+        Assert.Equal(400, await Do("delete?path=C:/x"));
+        Assert.Equal(400, (await SendAsync(Ask("GET", "/fs/stat?path=" + Q("//server/share/x:y"), key))).Code);
+        Assert.Equal("mine", await File.ReadAllTextAsync(mine));
+        if (OperatingSystem.IsWindows()) return;
+        var elsewhere = Directory.CreateDirectory(Path.Combine(_dir, "elsewhere")).FullName;
+        Directory.CreateSymbolicLink(Path.Combine(Files, "link"), elsewhere);
+        Assert.Equal(403, await Do($"new?path={Q(W(Files) + "/link/.vx-a.part")}&size=1"));
+        Assert.Equal(403, await Do($"mkdir?path={Q(W(Files) + "/link/a")}"));
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+        Directory.Delete(Path.Combine(Files, "link"));
+    }
+
+    [Theory]
+    [InlineData("capture.pcap", true)]
+    [InlineData("বাংলা.pdf", true)]
+    [InlineData(".vx-1.part", true)]
+    [InlineData("com10.txt", true)]
+    [InlineData("a:b", false)]
+    [InlineData("a.", false)]
+    [InlineData("a ", false)]
+    [InlineData("..", false)]
+    [InlineData("NUL.txt", false)]
+    [InlineData("com1.txt", false)]
+    [InlineData("a*", false)]
+    public void Names_Windows_would_change_or_misread_are_refused(string name, bool fits) => Assert.Equal(fits, Veraxfer.Remote.Files.IsName(name));
+
+    [Theory]
+    [InlineData("NUL.txt", "_NUL.txt")]
+    [InlineData("a<b>:c?.txt", "abc.txt")]
+    [InlineData("/etc/passwd", "passwd")]
+    [InlineData("...", "file")]
+    [InlineData("photo\u202egpj.exe", "photogpj.exe")]
+    [InlineData("বাংলা.pdf", "বাংলা.pdf")]
+    public void File_names_are_only_ever_names(string sent, string kept) => Assert.Equal(kept, Arrivals.CleanName(sent));
+
+    /// <summary>The window's program, with this test's PC as the one it controls.</summary>
+    private sealed class DeskUnderTest
+    {
+        private static readonly HttpClient Http = new();
+        private readonly Uri _at;
+        public Pcs Pcs { get; }
+        public string Word { get; }
+        public List<string> Told { get; } = new();
+        public string Address => _at.ToString();
+        public Desk Desk { get; }
+        public string Own => _at.GetLeftPart(UriPartial.Authority);
+
+        public DeskUnderTest(RemoteControlTests t, params Found[] nearby)
+        {
+            Pcs = new Pcs(Path.Combine(t._dir, "pcs.bin"), Turn);
+            Desk = new Desk(Pcs, Path.Combine(t._dir, "dropped"), t._terminals, _ => Task.FromResult<IReadOnlyList<Found>>(nearby), x => { lock (Told) Told.Add(JsonSerializer.Serialize(x)); });
+            _at = new Uri(Desk.Start(Web.Listen(), t._off.Token));
+            Word = _at.Fragment[1..];
+        }
+
+        public async Task<(int Code, string Text)> Api(string path, HttpContent body, string? word, string? origin = null)
+        {
+            using var m = new HttpRequestMessage(HttpMethod.Post, new Uri(_at, "/api/" + path)) { Content = body };
+            if (word != null) m.Headers.Add("X-Desk", word);
+            m.Headers.Add("Origin", origin ?? Own);
+            using var a = await Http.SendAsync(m);
+            return ((int)a.StatusCode, await a.Content.ReadAsStringAsync());
+        }
+
+        public async Task<string> AskAsync(string path, object body) => (await Api(path, new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(body)), Word)).Text;
+        public Task<string> AddAsync(string address) => AskAsync("add", new { address });
+
+        public async Task<ClientWebSocket> OpenAsync(string path, string? word = null, string? origin = null)
+        {
+            var ws = new ClientWebSocket();
+            ws.Options.SetRequestHeader("Origin", origin ?? Own);
+            ws.Options.AddSubProtocol("vxr");
+            ws.Options.AddSubProtocol(word ?? Word);
+            await ws.ConnectAsync(new Uri(Own.Replace("http", "ws", StringComparison.Ordinal) + path), CancellationToken.None);
+            return ws;
+        }
+    }
+
+    [Fact]
+    public async Task The_window_for_several_PCs_works_with_a_real_PC_and_nobody_else_can_use_it()
+    {
+        var desk = new DeskUnderTest(this, new Found(_me.Id, "lab", "127.0.0.1:" + Port));
+        /* Other programs and websites on this PC. */
+        Assert.Equal(403, (await desk.Api("pcs", new StringContent("{}"), null)).Code);
+        Assert.Equal(403, (await desk.Api("pcs", new StringContent("{}"), new string('A', desk.Word.Length))).Code);
+        Assert.Equal(403, (await desk.Api("pcs", new StringContent("{}"), desk.Word, "https://evil.example")).Code);
+        await Assert.ThrowsAsync<WebSocketException>(() => desk.OpenAsync("/term?pc=here&kind=ssh&host=a&user=b", new string('A', desk.Word.Length)));
+        await Assert.ThrowsAsync<WebSocketException>(() => desk.OpenAsync("/term?pc=here&kind=ssh&host=a&user=b", null, "https://evil.example"));
+        Assert.Empty(_started);
+
+        string? there = null;
+        _host.Asked += a => { there = a.Code; _host.Answer(a.Id, true, true); };
+        Assert.Contains("lab", await desk.AskAsync("nearby", new { }));
+        var added = await desk.AddAsync("127.0.0.1:" + Port);
+        Assert.Contains($"{{\"code\":\"{there}\"}}", added);
+        var pc = Assert.Single(desk.Pcs.All);
+        Assert.Equal(_me.Id, pc.Id);
+        Assert.DoesNotContain(pc.Key, added);
+        Assert.DoesNotContain(pc.Key, Encoding.Latin1.GetString(await File.ReadAllBytesAsync(Path.Combine(_dir, "pcs.bin"))));
+        Assert.Equal(pc, Assert.Single(new Pcs(Path.Combine(_dir, "pcs.bin"), Turn).All));
+
+        /* It has another address today: found again by its certificate. */
+        desk.Pcs.Set(pc with { Address = "127.0.0.1:1" });
+        using var ws = await desk.OpenAsync("/live?pc=" + pc.Id);
+        await PictureAsync(ws);
+        Assert.Equal(pc.Address, desk.Pcs.Find(pc.Id)!.Address);
+
+        /* What you copy there is offered by its place there; asking for it is passed on to VeraXfer. */
+        Directory.CreateDirectory(Files);
+        var capture = Path.Combine(Files, "capture.pcap");
+        await File.WriteAllTextAsync(capture, "x");
+        await SayAsync(ws, new { t = "key", code = "KeyC", down = true });
+        await UntilAsync(() => _input.Did.Contains("key KeyC down"));
+        _clipboard.CopyFiles(capture, Files);
+        string offer;
+        do offer = Encoding.UTF8.GetString((await HearAsync(ws)).Data); while (!offer.Contains("\"files\"", StringComparison.Ordinal));
+        Assert.Contains("capture.pcap", offer);
+        Assert.Contains("\"folder\":true", offer);
+        await desk.AskAsync("do", new { what = "fetch", pcs = new[] { pc.Id, new string('0', 64) }, paths = new[] { W(capture) } });
+        lock (desk.Told) Assert.Contains("\"what\":\"fetch\"", desk.Told[^1]);
+        lock (desk.Told) Assert.DoesNotContain(new string('0', 64), desk.Told[^1]);
+        /* Only what was dropped on this window can be called dropped. */
+        Assert.Contains("there any more", await desk.AskAsync("do", new { what = "dropped", pcs = new[] { pc.Id }, paths = new[] { Path.Combine(_dir, "pcs.bin") } }));
+        var taken = JsonDocument.Parse((await desk.Api("drop?name=" + Q("../a b.txt"), new StringContent("hello"), desk.Word)).Text).RootElement.GetProperty("path").GetString()!;
+        Assert.Equal("a b.txt", Path.GetFileName(taken));
+        Assert.Equal("hello", await File.ReadAllTextAsync(taken));
+        Assert.Contains("ok", await desk.AskAsync("do", new { what = "dropped", pcs = new[] { pc.Id }, paths = new[] { taken } }));
+        Assert.Contains("COM3", await desk.AskAsync("ports", new { pc = pc.Id }));
+
+        /* Forgotten over there: the window says so and drops the key. */
+        _host.Forget(_devices.All[0].Id);
+        using var after = await desk.OpenAsync("/live?pc=" + pc.Id);
+        Assert.Equal(WebSocketMessageType.Close, (await HearAsync(after)).Type);
+        Assert.Equal("again", after.CloseStatusDescription);
+        Assert.Empty(desk.Pcs.All);
+    }
+
+    // ---- routers and switches --------------------------------------------------------------------
+
+    private static Target? Read(string query) => Target.Read(new Request("GET", "/term", query, new Dictionary<string, string>(), 0, Stream.Null, Array.Empty<byte>()));
+
+    [Theory]
+    [InlineData("kind=ssh&host=10.0.0.1&user=admin", true)]
+    [InlineData("kind=ssh&host=2001:db8::1&user=admin", true)]
+    [InlineData("kind=telnet&host=sar-1.lab&port=2001", true)]
+    [InlineData("kind=console&host=COM12&speed=9600", true)]
+    [InlineData("kind=ssh&host=-oProxyCommand%3Dcalc&user=admin", false)]
+    [InlineData("kind=ssh&host=10.0.0.1&user=-oProxyCommand%3Dcalc", false)]
+    [InlineData("kind=ssh&host=a%20b&user=admin", false)]
+    [InlineData("kind=ssh&host=a%0Ab&user=admin", false)]
+    [InlineData("kind=ssh&host=a&user=x%22%20-oProxyCommand%3Dcalc", false)]
+    [InlineData("kind=ssh&host=a&user=admin&port=0", false)]
+    [InlineData("kind=ssh&host=a&user=admin&port=-1", false)]
+    [InlineData("kind=console&host=..%5Cpipe%5Cx", false)]
+    [InlineData("kind=calc&host=a&user=b", false)]
+    public void Only_plain_names_reach_a_command_line(string query, bool fits) => Assert.Equal(fits, Read(query) != null);
+
+    [Fact]
+    public void Old_encryption_only_when_asked_and_the_address_is_never_an_option()
+    {
+        var plain = Read("kind=ssh&host=10.0.0.1&user=admin")!.Arguments();
+        Assert.Equal(new[] { "--", "10.0.0.1" }, plain.TakeLast(2));
+        Assert.DoesNotContain(plain, a => a.Contains("sha1", StringComparison.Ordinal));
+        Assert.Contains(Read("kind=ssh&host=10.0.0.1&user=admin&old=1")!.Arguments(), a => a.Contains("group14-sha1", StringComparison.Ordinal));
+    }
+
+    /// <summary>A router that speaks telnet: it asks what telnets ask, echoes, and doubles the byte that needs it.</summary>
+    private static async Task<(int Port, System.Collections.Concurrent.ConcurrentQueue<byte> Got)> RouterAsync(CancellationToken ct)
+    {
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        var got = new System.Collections.Concurrent.ConcurrentQueue<byte>();
+        _ = Web.ServeAsync(l, async (s, c) =>
+        {
+            /* WILL echo, WILL go-ahead, DO type, DO size, DO linemode, WILL status, then a prompt with byte 255 and a bare return in it. */
+            await s.WriteAsync(new byte[] { 255, 251, 1, 255, 251, 3, 255, 253, 24, 255, 253, 31, 255, 253, 34, 255, 251, 5 }, c);
+            await s.WriteAsync("A:sar-1# "u8.ToArray().Concat(new byte[] { 255, 255, 13, 0 }).ToArray(), c);
+            var b = new byte[1000];
+            while (await s.ReadAsync(b, c) is var n and > 0) foreach (var x in b[..n]) got.Enqueue(x);
+        }, ct);
+        await Task.Yield();
+        return (((IPEndPoint)l.LocalEndpoint).Port, got);
+    }
+
+    [Fact]
+    public async Task A_router_is_reached_through_the_PC_only_while_you_control_it()
+    {
+        var (port, got) = await RouterAsync(_off.Token);
+        var (_, key) = _devices.Add("Desk", true);
+        var path = $"/term?kind=telnet&host=127.0.0.1&port={port}&cols=100&rows=40";
+        using (var early = (await OpenAsync(path, key))!)
+        {
+            Assert.Equal(WebSocketMessageType.Close, (await HearAsync(early)).Type);
+            Assert.Contains("Connect to that PC first", early.CloseStatusDescription);
+        }
+        using var live = (await LiveAsync(key))!;
+        await PictureAsync(live);
+        using var term = (await OpenAsync(path, key))!;
+        var shown = new List<byte>();
+        while (shown.Count < 11) shown.AddRange((await HearAsync(term, false)).Data);
+        Assert.Equal("A:sar-1# "u8.ToArray().Concat(new byte[] { 255, 13 }), shown);
+        await term.SendAsync(new byte[] { (byte)'l', (byte)'s', 13, 255 }, WebSocketMessageType.Binary, true, CancellationToken.None);
+        await UntilAsync(() => got.Contains((byte)'s') && got.TakeLast(2).All(x => x == 255));
+        /* What it agreed to: echo and go-ahead yes, type and size yes (100 by 40), line mode and status no. */
+        var said = Convert.ToHexString(got.ToArray());
+        foreach (var part in new[] { "FFFD01", "FFFD03", "FFFB18", "FFFB1F", "FFFA1F00640028FFF0", "FFFC22", "FFFE05", "6C730D0AFFFF" }) Assert.Contains(part, said);
+
+        /* Taken away in the middle of it: nothing more gets through. */
+        _host.ControlAllowed = false;
+        var before = got.Count;
+        await term.SendAsync("reboot\r"u8.ToArray(), WebSocketMessageType.Binary, true, CancellationToken.None);
+        await Task.Delay(200);
+        Assert.Equal(before, got.Count);
+        _host.ControlAllowed = true;
+        _host.Disconnect();
+        while ((await HearAsync(term, false)).Type != WebSocketMessageType.Close) { }
+    }
+
+    [Fact]
+    public async Task Says_why_a_router_cannot_be_opened()
+    {
+        var desk = new DeskUnderTest(this);
+        async Task<string> Why(string query) { using var ws = await desk.OpenAsync("/term?pc=here&" + query); while ((await HearAsync(ws, false)).Type != WebSocketMessageType.Close) { } return ws.CloseStatusDescription ?? ""; }
+        Assert.Contains("doesn't answer on port 1", await Why("kind=telnet&host=127.0.0.1&port=1"));
+        Assert.Contains("COM9 isn't there", await Why("kind=console&host=COM9"));
+        Assert.Contains("Check the address", await Why("kind=ssh&host=-x&user=a"));
+        Assert.Equal("", await Why("kind=ssh&host=a&user=a"));
+        Assert.Equal("a", Assert.Single(_started)[^1]);
+    }
+
+    [Fact]
+    public void Routers_are_remembered_without_passwords()
+    {
+        var file = Path.Combine(_dir, "pcs.bin");
+        var r = new Router("here", "ssh", "10.0.0.1", 22, "admin", false, 115200);
+        var pcs = new Pcs(file, Turn);
+        pcs.Set(r, true);
+        pcs.Set(r with { Host = "10.0.0.2" }, true);
+        pcs.Set(r with { Old = true }, true);
+        Assert.Equal(new[] { "10.0.0.1", "10.0.0.2" }, new Pcs(file, Turn).Routers.Select(x => x.Host));
+        pcs.Set(r, false);
+        Assert.Equal("10.0.0.2", Assert.Single(new Pcs(file, Turn).Routers).Host);
+    }
+
+    [Fact]
+    public async Task A_real_Windows_console_program_runs_in_a_terminal()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var t = new ProgramTerminal(Path.Combine(Environment.SystemDirectory, "cmd.exe"), new[] { "/q" }, 80, 24);
+        var seen = new StringBuilder();
+        var b = new byte[4096];
+        async Task Until(string words) { while (!seen.ToString().Contains(words, StringComparison.Ordinal)) { var n = await t.ReadAsync(b, CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(20)); Assert.True(n > 0, seen.ToString()); seen.Append(Encoding.UTF8.GetString(b, 0, n)); } }
+        await Until(">");
+        await t.WriteAsync("set /a 6*7000\r"u8.ToArray(), CancellationToken.None);
+        await Until("42000");
+        t.Resize(120, 40);
+        await t.WriteAsync("exit 3\r"u8.ToArray(), CancellationToken.None);
+        while (await t.ReadAsync(b, CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(20)) > 0) { }
+        Assert.Equal(3, t.ExitCode);
+    }
+
+    [Fact]
+    public void Windows_keeps_secrets_for_this_user()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var kept = ForThisUser.Change("secret"u8.ToArray(), true);
+        Assert.DoesNotContain("secret", Encoding.Latin1.GetString(kept));
+        Assert.Equal("secret"u8.ToArray(), ForThisUser.Change(kept, false));
+        Assert.NotNull(SerialTerminal.Ports());
+    }
+
+    // ---- one transfer engine ----------------------------------------------------------------------
+
+    /// <summary>VeraXfer itself on one side, a real PC program on the other, and everything in between.</summary>
+    private sealed class Both : IDisposable
+    {
+        public JobManager Manager { get; }
+        public RemoteLink Link { get; } = new();
+        public RemoteGateway Gateway { get; }
+        public RemoteTransfers Transfers { get; }
+        public DeskUnderTest Desk { get; }
+        public string Pc { get; }
+        public string Here { get; }
+
+        public Both(RemoteControlTests t)
+        {
+            Desk = new DeskUnderTest(t, new Found(t._me.Id, "lab", "127.0.0.1:" + t.Port));
+            var (_, key) = t._devices.Add("Desk", true);
+            Pc = t._me.Id;
+            Desk.Pcs.Set(new Pc(Pc, "lab", "127.0.0.1:" + t.Port, key, W(t.Files)));
+            Here = Directory.CreateDirectory(Path.Combine(t._dir, "here")).FullName;
+            Directory.CreateDirectory(t.Files);
+            Gateway = new RemoteGateway(Link, () => Link.Take(JsonSerializer.Serialize(new { t = "desk", address = Desk.Address })));
+            Manager = new JobManager(new Settings { DefaultFolder = Here });
+            Manager.TargetFactory = p => new RemotePcTarget(p, Gateway) { UploadLimiter = Manager.UploadLimiter };
+            Transfers = new RemoteTransfers(Manager, Link, Path.Combine(t._dir, "dropped"));
+            Link.Take(JsonSerializer.Serialize(new { t = "pcs", pcs = new[] { new { id = Pc, name = "lab", home = W(t.Files) } } }));
+        }
+
+        public RemoteWant Want(string what, params string[] paths) => new(what, "", new[] { Pc }, Array.Empty<RemoteRouter>(), paths);
+        public void Dispose() { Transfers.Dispose(); Manager.Dispose(); Link.Dispose(); }
+    }
+
+    private static byte[] Noise(int size) { var b = new byte[size]; new Random(size).NextBytes(b); return b; }
+
+    private static async Task EndAsync(TransferJob j)
+    {
+        for (var i = 0; i < 1500 && j.State is JobState.Queued or JobState.Running or JobState.Delivering; i++) await Task.Delay(20);
+        Assert.True(j.State == JobState.Completed, $"{j.State}: {j.Error} {string.Join("; ", j.Deliveries.Select(d => d.Message))}");
+    }
+
+    [Fact]
+    public async Task A_PC_is_a_server_and_a_large_file_pauses_and_goes_on_where_it_was()
+    {
+        using var v = new Both(this);
+        var server = Assert.Single(v.Manager.Settings.Destinations);
+        Assert.Equal(("lab", DeliveryProtocol.RemotePc), (server.Name, server.Protocol));
+
+        var big = Noise(80_000_000);
+        var file = Path.Combine(v.Here, "capture.pcap");
+        await File.WriteAllBytesAsync(file, big);
+        v.Manager.UploadLimiter.LimitMbps = 400;
+        await v.Transfers.DoAsync(v.Want("dropped", file));
+        var job = Assert.Single(v.Manager.Jobs);
+        await UntilAsync(() => job.Deliveries[0].BytesSent >= 16 << 20);
+        v.Manager.Pause(job);
+        await UntilAsync(() => job.State == JobState.Paused);
+        var sent = UploadRecordOf(job);
+        Assert.True(sent > 0);
+        Assert.False(File.Exists(Path.Combine(Files, "capture.pcap")));
+        Assert.Contains("paused", JsonSerializer.Serialize(RemoteTransfers.Rows(v.Manager.Jobs)));
+        v.Manager.UploadLimiter.LimitMbps = null;
+        v.Manager.Resume(job);
+        await EndAsync(job);
+        Assert.Contains("Sent and checked", JsonSerializer.Serialize(RemoteTransfers.Rows(v.Manager.Jobs)));
+        Assert.Equal(RemoteCheckLevel.Verified, job.Deliveries[0].Check);
+        Assert.Equal(big, await File.ReadAllBytesAsync(Path.Combine(Files, "capture.pcap")));
+        Assert.Empty(Directory.GetFiles(Files, ".vx-*"));
+
+        /* The same again: nothing to send. Another one of that name: the old one is kept beside it. */
+        await v.Transfers.DoAsync(v.Want("dropped", file));
+        await EndAsync(v.Manager.Jobs[^1]);
+        Assert.True(v.Manager.Jobs[^1].Deliveries[0].Skipped);
+        await File.WriteAllTextAsync(file, "new");
+        await v.Transfers.DoAsync(v.Want("dropped", file));
+        await EndAsync(v.Manager.Jobs[^1]);
+        Assert.Equal("new", await File.ReadAllTextAsync(Path.Combine(Files, "capture.pcap")));
+        Assert.Single(Directory.GetFiles(Files, "capture.pcap.bak-*"));
+    }
+
+    private static int UploadRecordOf(TransferJob j) =>
+        UploadRecord.LoadOrNew(UploadRecord.KeyFor(j.LocalSha256!, j.Deliveries[0].Destination.Name, j.Deliveries[0].RemotePath!), 80_000_000, 16 << 20).Done.Count;
+
+    [Fact]
+    public async Task Folders_go_there_and_come_back_whole()
+    {
+        using var v = new Both(this);
+        var logs = Directory.CreateDirectory(Path.Combine(v.Here, "logs", "deep", "empty")).Parent!.Parent!.FullName;
+        await File.WriteAllTextAsync(Path.Combine(logs, "a.txt"), "a");
+        await File.WriteAllBytesAsync(Path.Combine(logs, "deep", "nothing.bin"), Array.Empty<byte>());
+        await v.Transfers.DoAsync(v.Want("dropped", logs));
+        foreach (var j in v.Manager.Jobs) await EndAsync(j);
+        Assert.Equal("a", await File.ReadAllTextAsync(Path.Combine(Files, "logs", "a.txt")));
+        Assert.Equal(0, new FileInfo(Path.Combine(Files, "logs", "deep", "nothing.bin")).Length);
+        Assert.True(Directory.Exists(Path.Combine(Files, "logs", "deep", "empty")));
+
+        var big = Noise(5_000_000);
+        await File.WriteAllBytesAsync(Path.Combine(Files, "logs", "big.bin"), big);
+        var before = v.Manager.Jobs.Count;
+        await v.Transfers.DoAsync(v.Want("fetch", W(Path.Combine(Files, "logs")), W(Path.Combine(Files, "logs", "big.bin"))));
+        Assert.Equal(before + 4, v.Manager.Jobs.Count);
+        foreach (var j in v.Manager.Jobs) await EndAsync(j);
+        Assert.Equal(big, await File.ReadAllBytesAsync(Path.Combine(v.Here, "big.bin")));
+        Assert.Equal(big, await File.ReadAllBytesAsync(Path.Combine(v.Here, "logs (1)", "big.bin")));
+    }
+
+    [Fact]
+    public async Task A_dropped_file_is_deleted_here_once_it_is_there()
+    {
+        using var v = new Both(this);
+        var copy = JsonDocument.Parse((await v.Desk.Api("drop?name=photo.jpg", new StringContent("picture"), v.Desk.Word)).Text).RootElement.GetProperty("path").GetString()!;
+        await v.Transfers.DoAsync(v.Want("dropped", copy));
+        await EndAsync(v.Manager.Jobs[0]);
+        Assert.Equal("picture", await File.ReadAllTextAsync(Path.Combine(Files, "photo.jpg")));
+        await UntilAsync(() => !Directory.Exists(Path.GetDirectoryName(copy)));
+    }
+
+    [Fact]
+    public async Task Explorer_can_walk_a_PC_and_a_removed_PC_takes_its_servers_along()
+    {
+        using var v = new Both(this);
+        var pc = v.Manager.Settings.Destinations[0];
+        await using (var t = v.Manager.TargetFactory!(pc))
+        {
+            Assert.True((await t.PreflightAsync(0, CancellationToken.None)).FreeBytes > 0);
+            await t.CreateFolderAsync(W(Files) + "/new", CancellationToken.None);
+            var e = Assert.Single(await t.ListAsync(W(Files), CancellationToken.None));
+            Assert.Equal(("new", true, W(Files) + "/new"), (e.Name, e.IsDirectory, e.FullPath));
+            await t.DeleteEmptyFolderAsync(e.FullPath, CancellationToken.None);
+            Assert.NotNull(await t.ListAsync("/", CancellationToken.None));
+            await Assert.ThrowsAsync<FileNotFoundException>(() => t.ListAsync(W(Files) + "/gone", CancellationToken.None));
+        }
+        var router = v.Transfers.RouterServer(new RemoteRouter(v.Pc, "lab", "10.0.0.1", 22, "admin", "sftp", false, "cf3:/"));
+        Assert.Equal(("10.0.0.1 via lab", v.Pc, "cf3:/"), (router.Name, router.ViaPc, router.RemoteFolder));
+        Assert.Contains("behind lab", router.KeyHost);
+        Assert.Equal(router, v.Transfers.RouterServer(new RemoteRouter(v.Pc, "lab", "10.0.0.1", 22, "admin", "sftp", false, "cf3:/")));
+        Assert.Equal(v.Pc, JobManager.WithFolder(router, "/x").ViaPc);
+        v.Transfers.KeepServers(Array.Empty<RemotePc>());
+        Assert.Empty(v.Manager.Settings.Destinations);
+    }
+
+    [Fact]
+    public async Task The_way_to_a_router_needs_the_word_and_comes_out_at_that_PC()
+    {
+        using var v = new Both(this);
+        var route = v.Gateway.RouteFor(new DestinationProfile { ViaPc = v.Pc, ViaPcName = "lab", Host = "x" })!;
+        Assert.Null(v.Gateway.RouteFor(new DestinationProfile { Host = "x" }));
+        var (port, got) = await RouterAsync(_off.Token);
+        async Task<(string Answer, NetworkStream Line)> Connect(string user, string word, string to)
+        {
+            var c = new TcpClient();
+            await c.ConnectAsync(route.Host, route.Port);
+            /* As SSH.NET asks; FluentFTP says HTTP/1.1 and adds two more lines. */
+            await c.GetStream().WriteAsync(Encoding.ASCII.GetBytes($"CONNECT {to} HTTP/1.0\r\nProxy-Authorization: Basic {Convert.ToBase64String(Encoding.ASCII.GetBytes(user + ":" + word))}\r\n\r\n"));
+            var head = new StringBuilder();
+            var one = new byte[1];
+            while (!head.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal) && await c.GetStream().ReadAsync(one) > 0) head.Append((char)one[0]);
+            return (head.ToString(), c.GetStream());
+        }
+        Assert.StartsWith("HTTP/1.1 407", (await Connect(route.User, new string('A', route.Password.Length), "127.0.0.1:" + port)).Answer);
+        Assert.StartsWith("HTTP/1.1 403", (await Connect(new string('0', 64), route.Password, "127.0.0.1:" + port)).Answer);
+        Assert.StartsWith("HTTP/1.1 502", (await Connect(route.User, route.Password, "127.0.0.1:1")).Answer);
+        var (answer, line) = await Connect(route.User, route.Password, "127.0.0.1:" + port);
+        Assert.StartsWith("HTTP/1.1 200", answer);
+        var first = new byte[18];
+        await line.ReadExactlyAsync(first);
+        Assert.Equal(255, first[0]);
+        await line.WriteAsync("hello"u8.ToArray());
+        await UntilAsync(() => got.Contains((byte)'o'));
+    }
+
+#if !NO_SSH
+    /// <summary>VeraXfer's own SFTP and SCP to a real SSH server that is reached from the other PC.</summary>
+    [ServerFact("VX_VIA_PORT")]
+    public async Task VeraXfers_own_SFTP_and_SCP_work_through_a_PC()
+    {
+        using var v = new Both(this);
+        var secrets = new MemorySecretStore();
+        var keys = new HostKeyStore(Path.Combine(_dir, "known.json")) { ApproveNewHost = (_, _) => true };
+        v.Manager.Secrets = secrets;
+        v.Manager.TargetFactory = Veraxfer.Delivery.DeliveryTargets.Factory(secrets, keys, gateway: v.Gateway);
+        var file = Path.Combine(v.Here, "image.bin");
+        await File.WriteAllBytesAsync(file, Noise(40_000_000));
+        foreach (var with in new[] { "sftp", "scp" })
+        {
+            var r = new RemoteRouter(v.Pc, "lab", "127.0.0.1", int.Parse(Environment.GetEnvironmentVariable("VX_VIA_PORT")!, System.Globalization.CultureInfo.InvariantCulture), Environment.GetEnvironmentVariable("VX_VIA_USER")!, with, false, Environment.GetEnvironmentVariable("VX_VIA_FOLDER")! + "/" + with);
+            var server = v.Transfers.RouterServer(r);
+            secrets.Set(server.SecretKey, Environment.GetEnvironmentVariable("VX_VIA_PASSWORD"));
+            await v.Transfers.DoAsync(new RemoteWant("dropped", "", Array.Empty<string>(), new[] { r }, new[] { file }));
+            await EndAsync(v.Manager.Jobs[^1]);
+            Assert.Equal(RemoteCheckLevel.Verified, v.Manager.Jobs[^1].Deliveries[0].Check);
+            Assert.NotNull(keys.Known(server.KeyHost, r.Port));
+            await v.Transfers.DoAsync(new RemoteWant("fetch", "", Array.Empty<string>(), new[] { r }, new[] { r.Folder + "/image.bin" }));
+            await EndAsync(v.Manager.Jobs[^1]);
+        }
+        Assert.Equal(3, Directory.GetFiles(v.Here, "image*.bin").Length);
+    }
+#endif
+
+    // ---- the picture -----------------------------------------------------------------------------
+
+    [Fact]
+    public void Only_what_changed_is_sent_and_then_once_more_sharp()
+    {
+        var screen = new TestScreen(300, 200);
+        var f = new FrameMaker();
+        var t = DateTime.UtcNow;
+        static uint Pieces(byte[] m) => BinaryPrimitives.ReadUInt32LittleEndian(m.AsSpan(8));
+        Assert.Equal(FrameMaker.Result.Update, f.Next(screen, 1, t, out var all));
+        Assert.Equal(1u, Pieces(all));
+        Assert.Equal(FrameMaker.Result.Nothing, f.Next(screen, 2, t.AddMilliseconds(100), out _));
+        for (var i = 0; i < 10; i++) f.Next(screen, 3, t.AddSeconds(1 + i), out _);
+        Assert.Equal(FrameMaker.Result.Nothing, f.Next(screen, 4, t.AddSeconds(20), out _));
+        screen.SquareX = 12;
+        Assert.Equal(FrameMaker.Result.Update, f.Next(screen, 5, t.AddSeconds(21), out var part));
+        Assert.Equal(64, BinaryPrimitives.ReadUInt16LittleEndian(part.AsSpan(16)));
+        Assert.Equal(64, BinaryPrimitives.ReadUInt16LittleEndian(part.AsSpan(18)));
+        Assert.True(part.Length < all.Length);
+        Assert.Equal(FrameMaker.Result.Update, f.Next(screen, 6, t.AddSeconds(22), out var sharp));
+        Assert.True(sharp.Length > part.Length);
+        Assert.Equal(FrameMaker.Result.Nothing, f.Next(screen, 7, t.AddSeconds(23), out _));
+        screen.Hidden = true;
+        Assert.Equal(FrameMaker.Result.Hidden, f.Next(screen, 8, t.AddSeconds(24), out _));
+    }
+
+    [Fact]
+    public void Joined_tiles_cover_every_change_exactly_once()
+    {
+        var r = new Random(7);
+        for (var round = 0; round < 300; round++)
+        {
+            int w = r.Next(1, 700), h = r.Next(1, 700), across = (w + 63) / 64, down = (h + 63) / 64;
+            var dirty = Enumerable.Range(0, across * down).Select(_ => r.Next(3) > 0).ToArray();
+            var seen = new int[across * down];
+            foreach (var a in FrameMaker.Join(dirty, across, down, w, h))
+            {
+                Assert.True(a.X + a.W <= w && a.Y + a.H <= h);
+                for (var y = a.Y / 64; y * 64 < a.Y + a.H; y++) for (var x = a.X / 64; x * 64 < a.X + a.W; x++) seen[y * across + x]++;
+            }
+            Assert.Equal(dirty.Select(d => d ? 1 : 0), seen);
+        }
+    }
+
+    // ---- around it -------------------------------------------------------------------------------
+
+    [Fact]
+    public void VeraXfer_understands_the_remote_program_and_shrugs_at_nonsense()
+    {
+        using var link = new Veraxfer.Engine.Remote.RemoteLink();
+        Veraxfer.Engine.Remote.RemoteAsk? asked = null;
+        link.Asked += (_, a) => asked = a;
+        link.Take("{\"t\":\"on\",\"address\":\"office-pc\",\"until\":\"2026-12-16T10:00:00Z\"}");
+        Assert.True(link.On);
+        link.Take("{\"t\":\"desk\",\"address\":\"http://127.0.0.1:5000/#word\"}");
+        Assert.Equal("http://127.0.0.1:5000/#word", link.Address);
+        link.Take("{\"t\":\"ask\",\"id\":\"1\",\"name\":\"Phone\",\"from\":\"192.168.1.5\",\"code\":\"123456\"}");
+        Assert.Equal("123456", asked!.Code);
+        link.Take("{\"t\":\"viewer\",\"id\":\"9\",\"name\":\"Phone\",\"control\":true}");
+        Assert.Equal("Phone", link.Viewer!.Name);
+        foreach (var bad in new[] { "", "[]", "{\"t\":\"devices\"}", "{\"t\":5}", "not json" }) link.Take(bad);
+        link.Take("{\"t\":\"viewer\",\"id\":null,\"name\":null,\"control\":false}");
+        Assert.Null(link.Viewer);
+    }
+
+    [Theory]
+    [InlineData("KeyA", 0x1e)]
+    [InlineData("KeyZ", 0x2c)]
+    [InlineData("Enter", 0x1c)]
+    [InlineData("Space", 0x39)]
+    [InlineData("F10", 0x44)]
+    [InlineData("Numpad7", 0x47)]
+    [InlineData("NumpadDecimal", 0x53)]
+    [InlineData("ArrowLeft", 0x14b)]
+    [InlineData("AltRight", 0x138)]
+    public void Keys_have_the_scan_codes_Windows_knows(string code, int scan) => Assert.Equal(scan, Keys.Scan(code));
+
+    [Fact]
+    public void Windows_gets_input_in_the_size_it_expects()
+    {
+#pragma warning disable CA1416 /* Only its layout is looked at. */
+        if (IntPtr.Size == 8) Assert.Equal(40, System.Runtime.InteropServices.Marshal.SizeOf<WindowsInput.Input>());
+#pragma warning restore CA1416
+    }
+
+    [Fact]
+    public void A_real_Windows_screen_can_be_seen()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var s = new WindowsScreen();
+        var pixels = Array.Empty<byte>();
+        Assert.True(s.Grab(ref pixels, out var w, out var h));
+        Assert.Equal(w * h * 4, pixels.Length);
+    }
+}

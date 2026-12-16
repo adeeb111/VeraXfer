@@ -11,6 +11,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Veraxfer.Remote\Veraxfer.Remote.csproj" />
     <ProjectReference Include="..\..\src\Veraxfer.Delivery\Veraxfer.Delivery.csproj" />
   </ItemGroup>
 </Project>
