@@ -17,7 +17,10 @@ written by the scheduled scan on the `main` branch).
 
 ## What VeraXfer does and does not do
 
-- No telemetry and no listening network ports. While it runs, VeraXfer watches the clipboard for copied download
+- No telemetry. VeraXfer listens on the network only while you turn on one of two things, each for a limited time: the
+  Lab server (read-only, one adapter) and Remote control (TCP and UDP 7444, on the one network you choose). Whether
+  anybody can reach them also depends on your firewall. What Remote control opens, and what keeps it closed, is in
+  [docs/security/REMOTE-CONTROL.md](docs/security/REMOTE-CONTROL.md). While it runs, VeraXfer watches the clipboard for copied download
   links (Settings can turn this off) and accepts browser hand-offs on a local named pipe for the current Windows
   user only, checked from both ends. A jump-host tunnel binds 127.0.0.1 only, for the life of the transfer.
 - Passwords are asked for when needed and kept in memory; they are stored (encrypted with Windows DPAPI for the

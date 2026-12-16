@@ -96,7 +96,7 @@ public sealed class RemoteControlTests : IDisposable
         _devices = new Devices(Path.Combine(_dir, "devices.json"));
         _me = Identity.Load(Path.Combine(_dir, "me.bin"), Turn);
         _terminals = new Terminals((a, _, _) => { _started.Add(a); return new TestTerminal(); }, _ => throw new TerminalException("COM9 isn't there."), () => new[] { "COM3" });
-        _host = new Host("lab", _me, _devices, _screen, _input, _clipboard, Files, _terminals);
+        _host = new Host("lab", _me, _devices, _screen, _input, _clipboard, Files, _terminals, new Reach(ownToo: true));
         _ = _host.RunAsync(_listener, _off.Token);
     }
 
@@ -200,7 +200,7 @@ public sealed class RemoteControlTests : IDisposable
     [Fact]
     public async Task Without_a_key_there_is_nothing_to_see()
     {
-        var (_, key) = _devices.Add("Desk", true);
+        var (_, key) = _devices.Add("Desk", Rights.Everything);
         foreach (var path in new[] { "/", "/live", "/ports", "/term?kind=ssh&host=a&user=b", "/file/x", "/../devices.json" })
         {
             Assert.Equal(401, (await SendAsync(Ask("GET", path))).Code);
@@ -232,7 +232,7 @@ public sealed class RemoteControlTests : IDisposable
     {
         Ask? asked = null;
         var yes = false;
-        _host.Asked += a => { asked = a; _host.Answer(a.Id, yes, false); };
+        _host.Asked += a => { asked = a; _host.Answer(a.Id, yes ? Rights.Look : null); };
         var (code, said) = await PairAsync("<b>My PC</b>\u202e");
         Assert.Equal("no", Wire.Text(said, "error"));
         Assert.Equal(code, asked!.Code);
@@ -263,7 +263,7 @@ public sealed class RemoteControlTests : IDisposable
     [Fact]
     public async Task Asking_again_and_again_is_stopped()
     {
-        _host.Asked += a => _host.Answer(a.Id, false, false);
+        _host.Asked += a => _host.Answer(a.Id, null);
         for (var i = 0; i < 5; i++) Assert.Equal("no", Wire.Text((await PairAsync()).Said, "error"));
         Assert.Equal("wait", Wire.Text((await PairAsync()).Said, "error"));
     }
@@ -276,7 +276,7 @@ public sealed class RemoteControlTests : IDisposable
         _ = new InTheMiddle(theirs, Port).RunAsync(l, _off.Token);
         var port = ((IPEndPoint)l.LocalEndpoint).Port;
         string? there = null;
-        _host.Asked += a => { there = a.Code; _host.Answer(a.Id, false, false); };
+        _host.Asked += a => { there = a.Code; _host.Answer(a.Id, null); };
         var desk = new DeskUnderTest(this);
         var lines = await desk.AddAsync("127.0.0.1:" + port);
         Assert.NotNull(there);
@@ -331,7 +331,7 @@ public sealed class RemoteControlTests : IDisposable
     [Fact]
     public void A_device_unused_for_a_month_is_asked_for_again()
     {
-        var (_, key) = _devices.Add("Old", true);
+        var (_, key) = _devices.Add("Old", Rights.Everything);
         var file = Path.Combine(_dir, "devices.json");
         var old = JsonSerializer.Deserialize<List<Device>>(File.ReadAllText(file))!.Select(d => d with { LastSeen = DateTime.UtcNow.AddDays(-31) });
         File.WriteAllText(file, JsonSerializer.Serialize(old));
@@ -345,7 +345,7 @@ public sealed class RemoteControlTests : IDisposable
     [Fact]
     public async Task View_only_means_no_touching_at_all()
     {
-        var (_, key) = _devices.Add("Phone", false);
+        var (_, key) = _devices.Add("Phone", Rights.Look);
         using var ws = (await LiveAsync(key))!;
         await SayAsync(ws, new { t = "move", x = 0.5, y = 0.5 });
         await SayAsync(ws, new { t = "button", b = 0, down = true });
@@ -359,7 +359,7 @@ public sealed class RemoteControlTests : IDisposable
     [Fact]
     public async Task Control_works_stops_when_you_say_and_lets_go_of_everything()
     {
-        var (_, key) = _devices.Add("Phone", true);
+        var (_, key) = _devices.Add("Phone", Rights.Everything);
         using var ws = (await LiveAsync(key))!;
         await SayAsync(ws, new { t = "move", x = 0.25, y = 2.0 });
         await SayAsync(ws, new { t = "key", code = "ShiftLeft", down = true });
@@ -382,7 +382,7 @@ public sealed class RemoteControlTests : IDisposable
     [Fact]
     public async Task One_viewer_at_a_time()
     {
-        var (_, key) = _devices.Add("Phone", true);
+        var (_, key) = _devices.Add("Phone", Rights.Everything);
         using var first = (await LiveAsync(key))!;
         await PictureAsync(first);
         using var second = (await LiveAsync(key))!;
@@ -396,7 +396,7 @@ public sealed class RemoteControlTests : IDisposable
     [Fact]
     public async Task A_slow_viewer_is_never_sent_more_than_two_updates_ahead()
     {
-        var (_, key) = _devices.Add("Phone", false);
+        var (_, key) = _devices.Add("Phone", Rights.Look);
         using var ws = (await LiveAsync(key))!;
         var got = 0;
         var hear = Task.Run(async () => { while (true) { await PictureAsync(ws, shown: false); Interlocked.Increment(ref got); } });
@@ -410,7 +410,7 @@ public sealed class RemoteControlTests : IDisposable
     [Fact]
     public async Task A_paste_is_there_before_the_keys_that_paste_it()
     {
-        var (_, key) = _devices.Add("Desk", true);
+        var (_, key) = _devices.Add("Desk", Rights.Everything);
         using var ws = (await LiveAsync(key))!;
         var text = string.Concat(Enumerable.Repeat("আমার config line\r\n", 20_000));
         await SayAsync(ws, new { t = "paste", s = text });
@@ -422,7 +422,7 @@ public sealed class RemoteControlTests : IDisposable
     [Fact]
     public async Task Only_what_you_copy_there_yourself_comes_back()
     {
-        var (_, key) = _devices.Add("Desk", true);
+        var (_, key) = _devices.Add("Desk", Rights.Everything);
         using var ws = (await LiveAsync(key))!;
         await PictureAsync(ws);
         /* Somebody at that PC copies something: none of the viewer's business. */
@@ -448,10 +448,10 @@ public sealed class RemoteControlTests : IDisposable
     public async Task Files_need_control_and_go_on_without_the_screen_until_stopped_there()
     {
         Directory.CreateDirectory(Files);
-        var (_, look) = _devices.Add("Looker", false);
-        var (_, key) = _devices.Add("Desk", true);
+        var (_, look) = _devices.Add("Looker", Rights.Look);
+        var (_, key) = _devices.Add("Desk", Rights.Everything);
         var there = new System.Collections.Concurrent.ConcurrentQueue<string?>();
-        _host.ViewerChanged += v => there.Enqueue(v?.Name);
+        _host.ViewerChanged += (v, _) => there.Enqueue(v?.Name);
         var list = "/fs/list?path=" + Q(W(Files));
         Assert.Equal(403, (await SendAsync(Ask("GET", list, look))).Code);
         Assert.Equal(200, (await SendAsync(Ask("GET", list, key))).Code);
@@ -481,7 +481,7 @@ public sealed class RemoteControlTests : IDisposable
     public async Task Only_unfinished_files_are_written_and_never_through_a_link()
     {
         Directory.CreateDirectory(Files);
-        var (_, key) = _devices.Add("Desk", true);
+        var (_, key) = _devices.Add("Desk", Rights.Everything);
         var mine = Path.Combine(Files, "mine.txt");
         await File.WriteAllTextAsync(mine, "mine");
         async Task<int> Do(string what) => (await SendAsync(Ask("POST", "/fs/" + what, key), "x")).Code;
@@ -492,6 +492,20 @@ public sealed class RemoteControlTests : IDisposable
         Assert.Equal(400, await Do("delete?path=C:/x"));
         Assert.Equal(400, (await SendAsync(Ask("GET", "/fs/stat?path=" + Q("//server/share/x:y"), key))).Code);
         Assert.Equal("mine", await File.ReadAllTextAsync(mine));
+        /* Into place only as what it was said to be, and only through there. */
+        var part = Path.Combine(Files, ".vx-a.part");
+        await File.WriteAllTextAsync(part, "real");
+        var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("real"u8));
+        Assert.Equal(400, await Do($"publish?path={Q(W(part))}&to={Q(W(mine))}"));
+        Assert.Equal(422, await Do($"publish?path={Q(W(part))}&to={Q(W(mine))}&sha256={new string('0', 64)}"));
+        Assert.Equal(400, await Do($"move?path={Q(W(part))}&to={Q(W(mine))}"));
+        Assert.Equal("mine", await File.ReadAllTextAsync(mine));
+        Assert.Contains(sha.ToLowerInvariant(), (await SendAsync(Ask("GET", "/fs/hash?path=" + Q(W(part)), key))).Text);
+        Assert.Equal(200, (await SendAsync(Ask("POST", $"/fs/write?path={Q(W(part))}&at=0", key), "fake")).Code);
+        Assert.Equal(422, await Do($"publish?path={Q(W(part))}&to={Q(W(mine))}&sha256={sha}"));
+        Assert.Equal(200, (await SendAsync(Ask("POST", $"/fs/write?path={Q(W(part))}&at=0", key), "real")).Code);
+        Assert.Equal(200, await Do($"publish?path={Q(W(part))}&to={Q(W(mine))}&sha256={sha}"));
+        Assert.Equal("real", await File.ReadAllTextAsync(mine));
         if (OperatingSystem.IsWindows()) return;
         var elsewhere = Directory.CreateDirectory(Path.Combine(_dir, "elsewhere")).FullName;
         Directory.CreateSymbolicLink(Path.Combine(Files, "link"), elsewhere);
@@ -499,6 +513,163 @@ public sealed class RemoteControlTests : IDisposable
         Assert.Equal(403, await Do($"mkdir?path={Q(W(Files) + "/link/a")}"));
         Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
         Directory.Delete(Path.Combine(Files, "link"));
+    }
+
+    // ---- what a PC may do ------------------------------------------------------------------------
+
+    [Fact]
+    public async Task The_downloads_folder_means_nothing_outside_it()
+    {
+        Directory.CreateDirectory(Path.Combine(Files, "in"));
+        await File.WriteAllTextAsync(Path.Combine(Files, "in", "a.txt"), "a");
+        var secret = Path.Combine(_dir, "secret.txt");
+        await File.WriteAllTextAsync(secret, "secret");
+        Directory.CreateDirectory(Files + "2");
+        var (d, key) = _devices.Add("Desk", Rights.Everything with { Files = "folder" });
+        async Task<int> Get(string what, string path) => (await SendAsync(Ask("GET", $"/fs/{what}?at=0&path={Q(path)}", key))).Code;
+        Assert.Equal(200, await Get("list", W(Files)));
+        Assert.Equal(200, await Get("read", W(Files) + "/in/a.txt"));
+        foreach (var path in new[] { "/", W(_dir), W(secret), W(Files) + "2" })
+            foreach (var what in new[] { "list", "stat", "read", "hash" }) Assert.Equal(403, await Get(what, path));
+        Assert.Equal(403, (await SendAsync(Ask("POST", $"/fs/copy?path={Q(W(secret))}&to={Q(W(Files) + "/s.txt")}", key), "x")).Code);
+        Assert.Equal(403, (await SendAsync(Ask("POST", $"/fs/move?path={Q(W(Files) + "/in/a.txt")}&to={Q(W(_dir) + "/a.txt")}", key), "x")).Code);
+        if (!OperatingSystem.IsWindows())
+        {
+            /* A link inside the folder is no way out of it, also for reading. */
+            File.CreateSymbolicLink(Path.Combine(Files, "way-out.txt"), secret);
+            Directory.CreateSymbolicLink(Path.Combine(Files, "way-out"), _dir);
+            Assert.Equal(403, await Get("read", W(Files) + "/way-out.txt"));
+            Assert.Equal(403, await Get("read", W(Files) + "/way-out/secret.txt"));
+            File.Delete(Path.Combine(Files, "way-out.txt"));
+            Directory.Delete(Path.Combine(Files, "way-out"));
+        }
+        /* Copied there, but outside the folder: not even its name goes over. */
+        using var ws = (await LiveAsync(key))!;
+        await SayAsync(ws, new { t = "key", code = "KeyC", down = true });
+        await UntilAsync(() => _input.Did.Contains("key KeyC down"));
+        _clipboard.CopyFiles(secret, Path.Combine(Files, "in", "a.txt"));
+        string offer;
+        do offer = Encoding.UTF8.GetString((await HearAsync(ws)).Data); while (!offer.Contains("\"t\":\"files\"", StringComparison.Ordinal));
+        Assert.Contains("a.txt", offer);
+        Assert.DoesNotContain("secret", offer);
+        Assert.Equal("folder", d.May.Files);
+    }
+
+    [Fact]
+    public async Task Each_right_is_its_own()
+    {
+        Directory.CreateDirectory(Files);
+        var none = Rights.Everything with { Files = "none", Network = "none", Paste = false, Copy = false };
+        var (d, key) = _devices.Add("Desk", none);
+        using (var ws = (await LiveAsync(key))!)
+        {
+            await SayAsync(ws, new { t = "paste", s = "not wanted" });
+            await SayAsync(ws, new { t = "key", code = "KeyC", down = true });
+            await UntilAsync(() => _input.Did.Contains("key KeyC down"));
+            Assert.Null(_clipboard.Text);
+            _clipboard.SetText("stays here");
+            for (var i = 0; i < 12; i++)
+            {
+                _screen.SquareX = 20 + i;
+                if (await HearAsync(ws) is { Type: WebSocketMessageType.Text } m) Assert.DoesNotContain("stays here", Encoding.UTF8.GetString(m.Data));
+            }
+            Assert.Equal(403, (await SendAsync(Ask("GET", "/fs/list?path=" + Q(W(Files)), key))).Code);
+            Assert.Equal(403, (await SendAsync(Ask("GET", "/tunnel?host=127.0.0.1&port=22", key))).Code);
+            Assert.DoesNotContain("COM3", (await SendAsync(Ask("GET", "/ports", key))).Text);
+            using var term = (await OpenAsync("/term?kind=console&host=COM3", key))!;
+            Assert.Contains("Not allowed", (await HearAsync(term)).Type == WebSocketMessageType.Close ? term.CloseStatusDescription! : "");
+
+            /* Changed on that PC in the middle of it: cut off, and the new choice holds from then on, also after a restart. */
+            _host.Change(d.Id, none with { Files = "folder", Unwatched = false });
+            while ((await HearAsync(ws)).Type != WebSocketMessageType.Close) { }
+        }
+        Assert.Equal("folder", Assert.Single(new Devices(Path.Combine(_dir, "devices.json")).All).May.Files);
+        var list = Ask("GET", "/fs/list?path=" + Q(W(Files)), key);
+        /* Only with the screen open here, as it was set. */
+        await UntilAsync(() => SendAsync(list).GetAwaiter().GetResult().Code == 403);
+        using (var ws = (await LiveAsync(key))!)
+        {
+            await PictureAsync(ws);
+            Assert.Equal(200, (await SendAsync(list)).Code);
+        }
+        await UntilAsync(() => SendAsync(list).GetAwaiter().GetResult().Code == 403);
+        Assert.Equal(Rights.Look with { Files = "none" }, (Rights.Look with { Files = "everything", Network = "x" }).Strict());
+    }
+
+    [Theory]
+    [InlineData("devices", "10.1.2.3", 22, true)]
+    [InlineData("devices", "192.168.0.9", 21, true)]
+    [InlineData("devices", "100.64.0.1", 23, true)]
+    [InlineData("devices", "fd00::1", 22, true)]
+    [InlineData("devices", "10.1.2.3", 445, false)]
+    [InlineData("devices", "10.1.2.3", 50000, false)]
+    [InlineData("devices", "8.8.8.8", 22, false)]
+    [InlineData("devices", "::ffff:8.8.8.8", 22, false)]
+    [InlineData("any", "8.8.8.8", 443, true)]
+    [InlineData("any", "127.0.0.1", 22, false)]
+    [InlineData("any", "127.9.9.9", 22, false)]
+    [InlineData("any", "::ffff:127.0.0.1", 22, false)]
+    [InlineData("any", "::1", 22, false)]
+    [InlineData("any", "localhost", 22, false)]
+    [InlineData("any", "0.0.0.0", 22, false)]
+    [InlineData("any", "169.254.169.254", 80, false)]
+    [InlineData("any", "224.0.0.1", 22, false)]
+    [InlineData("none", "10.1.2.3", 22, false)]
+    public async Task Only_the_addresses_that_were_allowed_are_reached(string network, string host, int port, bool reached)
+    {
+        var (d, _) = _devices.Add("Desk", Rights.Look with { Network = network });
+        var reach = new Reach();
+        if (reached) Assert.NotNull(await reach.FindAsync(d, host, port, CancellationToken.None));
+        else await Assert.ThrowsAsync<NotAllowedException>(() => reach.FindAsync(d, host, port, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task FTP_data_ports_are_open_only_while_signed_in_to_that_server()
+    {
+        var (d, _) = _devices.Add("Desk", Rights.Look with { Network = "devices" });
+        var (other, _) = _devices.Add("Other", Rights.Look with { Network = "devices" });
+        var reach = new Reach();
+        var server = IPAddress.Parse("10.1.2.3");
+        using (reach.Ftp(d, server, 21))
+        {
+            Assert.NotNull(await reach.FindAsync(d, "10.1.2.3", 50000, CancellationToken.None));
+            foreach (var (who, host, port) in new[] { (d, "10.1.2.4", 50000), (d, "10.1.2.3", 445), (other, "10.1.2.3", 50000) })
+                await Assert.ThrowsAsync<NotAllowedException>(() => reach.FindAsync(who, host, port, CancellationToken.None));
+        }
+        await Assert.ThrowsAsync<NotAllowedException>(() => reach.FindAsync(d, "10.1.2.3", 50000, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("192.168.1.5", "192.168.1.2", true)]
+    [InlineData("10.8.0.3", "192.168.1.2", true)]
+    [InlineData("::ffff:192.168.1.5", "::ffff:192.168.1.2", true)]
+    [InlineData("8.8.8.8", "192.168.1.2", false)]
+    [InlineData("::ffff:8.8.8.8", "::ffff:192.168.1.2", false)]
+    [InlineData("2001:db8::1", "fd00::2", false)]
+    [InlineData("135.1.1.1", "135.2.2.2", true)]
+    public void Nobody_from_the_internet_gets_an_answer(string from, string to, bool answered) => Assert.Equal(answered, Reach.MayKnock(IPAddress.Parse(from), IPAddress.Parse(to)));
+
+    [Theory]
+    [InlineData("-1", false)]
+    [InlineData("+1", false)]
+    [InlineData(" 1 2", false)]
+    [InlineData("0x10", false)]
+    [InlineData("99999999999999999999", false)]
+    [InlineData("1,000", false)]
+    [InlineData("12", true)]
+    public async Task A_length_is_a_plain_number_or_the_request_is_refused(string length, bool read)
+    {
+        using var wire = new MemoryStream(Encoding.ASCII.GetBytes($"POST /x HTTP/1.1\r\nContent-Length: {length}\r\n\r\n"));
+        Assert.Equal(read, await Web.ReadAsync(wire, CancellationToken.None) != null);
+    }
+
+    [Fact]
+    public void Remote_control_is_offered_on_one_network_first_and_on_all_only_last()
+    {
+        var all = RemoteLink.Networks();
+        Assert.Equal("all", all[^1].Address);
+        Assert.Equal(1, all.Count(n => n.Address == "all"));
+        Assert.Equal("screen, control, clipboard, downloads folder", RemoteRights.Usual.InWords);
     }
 
     [Theory]
@@ -580,7 +751,7 @@ public sealed class RemoteControlTests : IDisposable
         Assert.Empty(_started);
 
         string? there = null;
-        _host.Asked += a => { there = a.Code; _host.Answer(a.Id, true, true); };
+        _host.Asked += a => { there = a.Code; _host.Answer(a.Id, Rights.Everything); };
         Assert.Contains("lab", await desk.AskAsync("nearby", new { }));
         var added = await desk.AddAsync("127.0.0.1:" + Port);
         Assert.Contains($"{{\"code\":\"{there}\"}}", added);
@@ -651,6 +822,8 @@ public sealed class RemoteControlTests : IDisposable
     {
         var plain = Read("kind=ssh&host=10.0.0.1&user=admin")!.Arguments();
         Assert.Equal(new[] { "--", "10.0.0.1" }, plain.TakeLast(2));
+        /* A checked address is what is connected to, and the name you typed is what its key is kept under. */
+        Assert.Equal(new[] { "HostKeyAlias=sar-1", "-e", "none", "-t", "--", "10.0.0.9" }, (Read("kind=ssh&host=sar-1&user=admin")! with { Address = "10.0.0.9" }).Arguments().TakeLast(6));
         Assert.DoesNotContain(plain, a => a.Contains("sha1", StringComparison.Ordinal));
         Assert.Contains(Read("kind=ssh&host=10.0.0.1&user=admin&old=1")!.Arguments(), a => a.Contains("group14-sha1", StringComparison.Ordinal));
     }
@@ -677,12 +850,12 @@ public sealed class RemoteControlTests : IDisposable
     public async Task A_router_is_reached_through_the_PC_only_while_you_control_it()
     {
         var (port, got) = await RouterAsync(_off.Token);
-        var (_, key) = _devices.Add("Desk", true);
+        var (_, key) = _devices.Add("Desk", Rights.Everything);
         var path = $"/term?kind=telnet&host=127.0.0.1&port={port}&cols=100&rows=40";
         using (var early = (await OpenAsync(path, key))!)
         {
             Assert.Equal(WebSocketMessageType.Close, (await HearAsync(early)).Type);
-            Assert.Contains("Connect to that PC first", early.CloseStatusDescription);
+            Assert.Contains("Connect to its screen first", early.CloseStatusDescription);
         }
         using var live = (await LiveAsync(key))!;
         await PictureAsync(live);
@@ -776,7 +949,7 @@ public sealed class RemoteControlTests : IDisposable
         public Both(RemoteControlTests t)
         {
             Desk = new DeskUnderTest(t, new Found(t._me.Id, "lab", "127.0.0.1:" + t.Port));
-            var (_, key) = t._devices.Add("Desk", true);
+            var (_, key) = t._devices.Add("Desk", Rights.Everything);
             Pc = t._me.Id;
             Desk.Pcs.Set(new Pc(Pc, "lab", "127.0.0.1:" + t.Port, key, W(t.Files)));
             Here = Directory.CreateDirectory(Path.Combine(t._dir, "here")).FullName;
@@ -887,7 +1060,14 @@ public sealed class RemoteControlTests : IDisposable
             await t.CreateFolderAsync(W(Files) + "/new", CancellationToken.None);
             var e = Assert.Single(await t.ListAsync(W(Files), CancellationToken.None));
             Assert.Equal(("new", true, W(Files) + "/new"), (e.Name, e.IsDirectory, e.FullPath));
-            await t.DeleteEmptyFolderAsync(e.FullPath, CancellationToken.None);
+            /* Explorer's rename and delete, for files and folders that are there already. */
+            Assert.Equal(W(Files) + "/newer", await RemoteFiles.RenameAsync(t, e, "newer", CancellationToken.None));
+            await File.WriteAllTextAsync(Path.Combine(Files, "old.txt"), "old");
+            await RemoteFiles.RenameAsync(t, (await t.ListAsync(W(Files), CancellationToken.None)).Single(x => x.Name == "old.txt"), "kept.txt", CancellationToken.None);
+            Assert.Equal("old", await File.ReadAllTextAsync(Path.Combine(Files, "kept.txt")));
+            await RemoteFiles.MoveAsideAsync(t, W(Files), (await t.ListAsync(W(Files), CancellationToken.None)).Where(x => x.Name == "kept.txt").ToList(), DateTime.UtcNow, CancellationToken.None);
+            Assert.False(File.Exists(Path.Combine(Files, "kept.txt")));
+            await t.DeleteEmptyFolderAsync(W(Files) + "/newer", CancellationToken.None);
             Assert.NotNull(await t.ListAsync("/", CancellationToken.None));
             await Assert.ThrowsAsync<FileNotFoundException>(() => t.ListAsync(W(Files) + "/gone", CancellationToken.None));
         }

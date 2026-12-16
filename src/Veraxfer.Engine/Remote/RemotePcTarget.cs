@@ -93,17 +93,20 @@ public sealed class RemotePcTarget : IDeliveryTarget, IParallelUpload
         await using var file = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 17, true);
         var size = file.Length;
         await DoAsync($"new?path={Q(remotePath)}&size={size}", ct).ConfigureAwait(false);
-        if (size == 0) return;
+        if (size == 0) { _sent[remotePath] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Array.Empty<byte>())); return; }
         using var body = new Counted(ThrottledStream.Wrap(file, UploadLimiter, ct), size, progress);
         await TellAsync(HttpMethod.Post, $"write?path={Q(remotePath)}&at=0", ct, body).ConfigureAwait(false);
+        _sent[remotePath] = body.Sha256;
     }
 
     /// <summary>A file sent as it is read, saying how far it is.</summary>
     private sealed class Counted(Stream from, long size, IProgress<long>? progress) : HttpContent
     {
+        public string Sha256 { get; private set; } = "";
         protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => SerializeToStreamAsync(stream, context, CancellationToken.None);
         protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken ct)
         {
+            using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
             var b = new byte[1 << 17];
             long done = 0;
             while (done < size)
@@ -111,14 +114,26 @@ public sealed class RemotePcTarget : IDeliveryTarget, IParallelUpload
                 var n = await from.ReadAsync(b.AsMemory(0, (int)Math.Min(b.Length, size - done)), ct).ConfigureAwait(false);
                 if (n == 0) throw new IOException("The file got shorter while it was sent.");
                 await stream.WriteAsync(b.AsMemory(0, n), ct).ConfigureAwait(false);
+                hash.AppendData(b, 0, n);
                 progress?.Report(done += n);
             }
+            Sha256 = Convert.ToHexString(hash.GetHashAndReset());
         }
         protected override bool TryComputeLength(out long length) { length = size; return true; }
     }
 
     public Task CopyAsync(string from, string to, CancellationToken ct) => DoAsync($"copy?path={Q(from)}&to={Q(to)}", ct);
-    public async Task<bool> PublishAsync(string stagedPath, string finalPath, CancellationToken ct) { await DoAsync($"publish?path={Q(stagedPath)}&to={Q(finalPath)}", ct).ConfigureAwait(false); return true; }
+
+    /// <summary>What each unfinished file has to be, worked out on this PC. The other one refuses to put anything else in place.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _sent = new(StringComparer.Ordinal);
+
+    public async Task<bool> PublishAsync(string stagedPath, string finalPath, CancellationToken ct)
+    {
+        /* Not something sent here: Explorer renames, or moves aside, a file that is there already. */
+        await DoAsync(_sent.TryGetValue(stagedPath, out var sha) ? $"publish?path={Q(stagedPath)}&to={Q(finalPath)}&sha256={sha}" : $"move?path={Q(stagedPath)}&to={Q(finalPath)}", ct).ConfigureAwait(false);
+        return true;
+    }
+
     public Task DeleteAsync(string remotePath, CancellationToken ct) => DoAsync("delete?path=" + Q(remotePath), ct);
     public Task CreateFolderAsync(string remotePath, CancellationToken ct) => DoAsync("mkdir?path=" + Q(remotePath), ct);
     public Task DeleteEmptyFolderAsync(string remotePath, CancellationToken ct) => DoAsync("rmdir?path=" + Q(remotePath), ct);
@@ -165,7 +180,12 @@ public sealed class RemotePcTarget : IDeliveryTarget, IParallelUpload
     /// <summary>16 MB, larger for huge files so there are never more than 4,096.</summary>
     public long PieceSize(long size) => Math.Max(16L << 20, (size + 4095) / 4096);
     public int MaxConnections => 4;
-    public Task BeginAsync(string remotePath, long size, UploadRecord record, bool resume, CancellationToken ct) => DoAsync($"new?path={Q(remotePath)}&size={size}{(resume ? "&keep=1" : "")}", ct);
+    public Task BeginAsync(string remotePath, long size, UploadRecord record, bool resume, CancellationToken ct)
+    {
+        _sent[remotePath] = record.FileSha256;
+        return DoAsync($"new?path={Q(remotePath)}&size={size}{(resume ? "&keep=1" : "")}", ct);
+    }
+
     public Task<IPieceWriter> OpenWriterAsync(CancellationToken ct) => Task.FromResult<IPieceWriter>(new Writer(this));
     public Task FinishAsync(string remotePath, UploadRecord record, CancellationToken ct) => Task.CompletedTask;
     public Task AbortAsync(string remotePath, UploadRecord record, CancellationToken ct) => Task.CompletedTask;

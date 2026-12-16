@@ -64,7 +64,9 @@ class Tile {
         this.wake.hidden = true;
         this.state.textContent = hidden ? 'Locked' : mode === 'control' ? '' : 'View only';
         this.leave.hidden = false;
-        this.net.hidden = this.give.hidden = this.look.hidden = this.task.hidden = mode !== 'control';
+        this.net.hidden = !this.screen.may.network;
+        this.give.hidden = this.look.hidden = !this.screen.may.files;
+        this.task.hidden = mode !== 'control';
         aim();
       },
       closed: (opened, reason) => {
@@ -73,8 +75,8 @@ class Tile {
       },
       copied: text => navigator.clipboard.writeText(text).then(() => toast(`Copied from ${this.short}`), () => this.offer('Text copied there', 'Copy here', () => navigator.clipboard.writeText(text))),
       files: list => this.offer(list.length === 1 ? list[0].folder ? list[0].name : `${list[0].name} · ${sizeOf(list[0].size)}` : `${list.length} items`, 'Save to this PC', () => want({ what: 'fetch', pcs: [this.id], paths: list.map(f => f.path) })),
-      dropped: files => { choose(this); if (this.on && this.screen.mode === 'control') drop(files, { pcs: [this.id] }); },
-      pasted: () => want({ what: 'paste', pcs: [this.id] }),
+      dropped: files => { choose(this); if (this.on && this.screen.may.files) drop(files, { pcs: [this.id] }); },
+      pasted: () => this.screen.may.files ? want({ what: 'paste', pcs: [this.id] }) : toast(`${this.short} doesn't share files with this PC.`),
     });
     this.off('');
     this.connect();
@@ -162,12 +164,12 @@ $('full').onclick = async () => {
 // ---- files: VeraXfer itself sends and fetches them; this only says what, and shows how it goes ----
 
 const want = body => api('do', body).catch(e => toast(e.message));
-const canTake = t => t.on && (t.kind === 'pc' ? t.screen.mode === 'control' : t.about.kind !== 'console');
+const canTake = t => t.on && (t.kind === 'pc' ? t.screen.may.files : t.about.kind !== 'console');
 let dropped = null;
 
 function openSending(to, files) {
   const all = [...tiles.values()].filter(canTake);
-  if (!all.length) return toast('Connect to a PC or a router first.');
+  if (!all.length) return toast('No PC or router here takes files now.');
   dropped = files || null;
   $('s-what').hidden = !dropped;
   $('s-what').textContent = dropped ? dropped.map(f => f.name).join(', ') : '';

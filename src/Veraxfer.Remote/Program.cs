@@ -5,11 +5,11 @@ using Veraxfer.Remote;
 
 /* Started by VeraXfer, with its questions and answers as lines on stdin and stdout: there is no port between the two
    programs. When VeraXfer closes or crashes, stdin ends, and so does this.
-     --list <file> --minutes <n> --files <folder>   lets PCs you allow see and control this one
+     --list <file> --minutes <n> --files <folder> --on <address or all>   lets PCs you allow use this one
      --desk <file> --dropped <folder>               the window from which you control your other PCs */
 if (!OperatingSystem.IsWindows()) { Console.Error.WriteLine("Remote control needs Windows."); return 2; }
 var minutes = 0;
-var hosting = args is ["--list", _, "--minutes", var time, "--files", _] && int.TryParse(time, out minutes) && minutes is >= 1 and <= 1440;
+var hosting = args is ["--list", _, "--minutes", var time, "--files", _, "--on", _] && int.TryParse(time, out minutes) && minutes is >= 1 and <= 1440;
 if ((!hosting && args is not ["--desk", _, "--dropped", _]) || !Console.IsInputRedirected)
 {
     Console.Error.WriteLine("VeraXfer starts this program: open VeraXfer and choose Remote.");
@@ -35,7 +35,8 @@ _ = Task.Run(() =>
             bool B(string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
             switch (S("t"))
             {
-                case "answer": host?.Answer(S("id"), B("allow"), B("control")); break;
+                case "answer": host?.Answer(S("id"), Read(o)); break;
+                case "change": if (Read(o) is { } may) host?.Change(S("id"), may); break;
                 case "disconnect": host?.Disconnect(); break;
                 case "control": if (host != null) host.ControlAllowed = B("on"); break;
                 case "forget": host?.Forget(S("id")); break;
@@ -48,34 +49,40 @@ _ = Task.Run(() =>
     off.Cancel();
 });
 
+static Rights? Read(JsonElement o) => o.TryGetProperty("may", out var m) && m.ValueKind == JsonValueKind.Object ? m.Deserialize<Rights>()?.Strict() : null;
+
 try
 {
-    if (hosting) await HostAsync(args[1], args[5]);
+    if (hosting) await HostAsync(args[1], args[5], args[7] == "all" ? null : IPAddress.Parse(args[7]));
     else await DeskAsync(args[1], args[3]);
     return 0;
 }
-catch (SocketException) { Tell(new { t = "off", why = $"Port {Secure.Port} is in use on this PC. Is remote control already on in another VeraXfer?" }); return 1; }
+catch (SocketException ex)
+{
+    Tell(new { t = "off", why = ex.SocketErrorCode == SocketError.AddressNotAvailable ? "This PC isn't on that network any more. Choose another one." : $"Port {Secure.Port} is in use on this PC. Is remote control already on in another VeraXfer?" });
+    return 1;
+}
 catch (OperationCanceledException) { Tell(new { t = "off", why = "" }); return 0; }
 
-async Task HostAsync(string list, string folder)
+async Task HostAsync(string list, string folder, IPAddress? on)
 {
     WindowsScreen.UseRealPixels();
     var devices = new Devices(list);
-    void TellDevices() => Tell(new { t = "devices", devices = devices.All.Select(d => new { id = d.Id, name = d.Name, control = d.Control, seen = d.LastSeen }) });
+    void TellDevices() => Tell(new { t = "devices", devices = devices.All.Select(d => new { id = d.Id, name = d.Name, may = d.May, seen = d.LastSeen }) });
     using var me = Identity.Load(Path.Combine(Path.GetDirectoryName(list)!, "remote-identity.bin"), ForThisUser.Change);
     using var screen = new WindowsScreen();
-    host = new Host(Environment.MachineName, me, devices, screen, new WindowsInput(), new WindowsClipboard(), folder, WindowsTerminals.Here());
+    host = new Host(Environment.MachineName, me, devices, screen, new WindowsInput(), new WindowsClipboard(), folder, WindowsTerminals.Here(), new Reach());
     host.Asked += a => Tell(new { t = "ask", id = a.Id, name = a.Name, from = a.From, code = a.Code });
     host.AskEnded += id => Tell(new { t = "ask-over", id });
-    host.ViewerChanged += v => Tell(new { t = "viewer", id = v?.Id, name = v?.Name, control = v?.Control ?? false });
+    host.ViewerChanged += (v, sees) => Tell(new { t = "viewer", id = v?.Id, name = v?.Name, control = v?.May.Control ?? false, screen = sees });
     host.DevicesChanged += TellDevices;
     host.FileArrived += (name, from) => Tell(new { t = "file", name, from });
-    using var listener = Web.ListenToOthers(Secure.Port);
-    using var calls = new UdpClient(new IPEndPoint(IPAddress.Any, Secure.Port));
+    using var listener = Web.ListenToOthers(on, Secure.Port);
+    using var calls = new UdpClient(new IPEndPoint(on ?? IPAddress.Any, Secure.Port));
     var run = host.RunAsync(listener, off.Token);
     _ = Nearby.AnswerAsync(calls, me.Id, Environment.MachineName, Secure.Port, off.Token);
     TellDevices();
-    var own = Nearby.Own().Select(a => a.Address.ToString()).Where(a => !a.StartsWith("169.254.", StringComparison.Ordinal)).Take(3);
+    var own = on != null ? new[] { on.ToString() }.AsEnumerable() : Nearby.Own().Select(a => a.Address.ToString()).Where(a => !a.StartsWith("169.254.", StringComparison.Ordinal)).Take(3);
     Tell(new { t = "on", address = string.Join(", ", own.Prepend(Environment.MachineName)), until = DateTime.UtcNow.AddMinutes(minutes) });
     try { await run; } catch (OperationCanceledException) { }
     /* A moment for the last key to be let go of and the viewer to be told. */

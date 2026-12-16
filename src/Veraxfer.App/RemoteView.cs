@@ -30,9 +30,11 @@ internal sealed class RemoteView : Panel
     private readonly TextBox _address = new() { ReadOnly = true, Width = 420, BorderStyle = BorderStyle.FixedSingle, Font = Theme.Mono, BackColor = Theme.Surface, AccessibleName = "Name and addresses of this PC", Margin = new Padding(0, 6, 8, 0) };
     private readonly Button _copy = Ui.Button("Copy", width: 90, icon: Glyph.Copy);
     private readonly FlowLayoutPanel _addressRow = Ui.Row();
-    private readonly CheckBox _control = new() { Text = "Let allowed PCs use the mouse, keyboard, files and terminals", Checked = true, AutoSize = true, Margin = new Padding(0, 6, 0, 8) };
-    private readonly ListView _devices = Ui.List(("PC", 260), ("May", 160), ("Last connected", 180));
+    private readonly ComboBox _network = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240, AccessibleName = "Network to let PCs in from", Margin = new Padding(0, 6, 8, 0) };
+    private readonly CheckBox _control = new() { Text = "Let PCs use what you allowed (off: they can only look)", Checked = true, AutoSize = true, Margin = new Padding(0, 6, 0, 8) };
+    private readonly ListView _devices = Ui.List(("PC", 200), ("May use", 340), ("Last connected", 150));
     private RemoteBar? _bar;
+    private RemoteViewer? _shown;
     private RemoteAskForm? _ask;
 
     /// <summary>On or off, or somebody came or left: the status bar follows.</summary>
@@ -62,6 +64,8 @@ internal sealed class RemoteView : Panel
         BackColor = Theme.Background;
         foreach (var (label, _) in Lengths) _length.Items.Add(label);
         _length.SelectedIndex = 0;
+        FillNetworks();
+        _network.DropDown += (_, _) => FillNetworks();
         _switch.Click += (_, _) => { if (On) _link.Stop(); else TurnOn(); };
         _copy.Click += (_, _) => { if (Ui.TrySetClipboard(_address.Text)) _note.Text = "Address copied."; };
         _control.CheckedChanged += (_, _) => _link.AllowControl(_control.Checked);
@@ -72,11 +76,18 @@ internal sealed class RemoteView : Panel
             if (_devices.SelectedItems.Count == 0 || _devices.SelectedItems[0].Tag is not RemoteDevice d) { _note.Text = "Choose a PC in the list first."; return; }
             _link.Forget(d.Id);
         };
+        var change = Ui.Button("What it may use", width: 150, icon: Glyph.Eye);
+        change.Click += (_, _) =>
+        {
+            if (_devices.SelectedItems.Count == 0 || _devices.SelectedItems[0].Tag is not RemoteDevice d) { _note.Text = "Choose a PC in the list first."; return; }
+            using var f = new RemoteRightsForm(d);
+            if (f.ShowDialog(this) == DialogResult.OK) _link.Change(d.Id, f.May);
+        };
         var first = Ui.Row();
-        first.Controls.AddRange(new Control[] { _state, new Label { Text = "Off after", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 10, 6, 0) }, _length, _switch });
+        first.Controls.AddRange(new Control[] { _state, new Label { Text = "Off after", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 10, 6, 0) }, _length, new Label { Text = "On", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 10, 6, 0) }, _network, _switch });
         _addressRow.Controls.AddRange(new Control[] { _address, _copy });
         var buttons = Ui.Row();
-        buttons.Controls.Add(forget);
+        buttons.Controls.AddRange(new Control[] { change, forget });
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         top.Controls.Add(Ui.Heading("Your other PCs"));
@@ -112,7 +123,17 @@ internal sealed class RemoteView : Panel
         /* The link answers through this window, so the window has to exist. */
         _ = Handle;
         _control.Checked = true;
-        _link.StartHere(Program, Path.Combine(AppPaths.Root, "remote-devices.json"), Lengths[_length.SelectedIndex].Minutes, _manager.Settings.DefaultFolder);
+        _link.StartHere(Program, Path.Combine(AppPaths.Root, "remote-devices.json"), Lengths[_length.SelectedIndex].Minutes, _manager.Settings.DefaultFolder, (_network.SelectedItem as RemoteNetwork)?.Address ?? "all");
+    }
+
+    private void FillNetworks()
+    {
+        var was = (_network.SelectedItem as RemoteNetwork)?.Address;
+        var all = RemoteLink.Networks();
+        _network.Items.Clear();
+        foreach (var n in all) _network.Items.Add(n);
+        /* The one with the way out; all of them only when you choose so. */
+        _network.SelectedIndex = Math.Max(0, all.ToList().FindIndex(n => n.Address == was));
     }
 
     private static string Program => Path.Combine(AppContext.BaseDirectory, "VeraXferRemote.exe");
@@ -171,7 +192,7 @@ internal sealed class RemoteView : Panel
         else _state.Set("Off", Theme.Muted, Theme.CellEmpty, null);
         _switch.Text = On ? "Turn off" : "Turn on";
         ((PillButton)_switch).IconGlyph = On ? Glyph.Stop : Glyph.Play;
-        _length.Enabled = !On;
+        _length.Enabled = _network.Enabled = !On;
         _addressRow.Visible = _control.Visible = _link.On;
         _address.Text = _link.Address;
         _note.Text = _link.On ? viewer != null ? $"{viewer.Name} is connected. Off at {_link.Until:HH:mm}.{(_link.LastFile.Length > 0 ? " Received " + _link.LastFile + "." : "")}" : $"On your other PC choose \"Control other PCs\" and add this one. If Windows asks about the network, allow it. Off at {_link.Until:HH:mm}."
@@ -179,16 +200,17 @@ internal sealed class RemoteView : Panel
 
         _devices.BeginUpdate();
         _devices.Items.Clear();
-        foreach (var d in _link.Devices) _devices.Items.Add(new ListViewItem(new[] { d.Name, d.Control ? "See and control" : "See only", d.LastSeen.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.CurrentCulture) }) { Tag = d });
+        foreach (var d in _link.Devices) _devices.Items.Add(new ListViewItem(new[] { d.Name, d.May.InWords, d.LastSeen.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.CurrentCulture) }) { Tag = d });
         _devices.EndUpdate();
 
+        if (_bar != null && viewer != _shown) { _bar.Close(); _bar.Dispose(); _bar = null; }
+        _shown = viewer;
         if (viewer != null && _bar == null)
         {
-            _bar = new RemoteBar(viewer.Name, viewer.Control);
+            _bar = new RemoteBar(viewer);
             _bar.StopClicked += (_, _) => _link.Disconnect();
             _bar.Show();
         }
-        else if (viewer == null && _bar != null) { _bar.Close(); _bar.Dispose(); _bar = null; }
         if (!_link.On) CloseAsk();
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -197,7 +219,7 @@ internal sealed class RemoteView : Panel
     {
         CloseAsk();
         _ask = new RemoteAskForm(a);
-        _ask.Answered += (_, answer) => { _link.Answer(a.Id, answer.Allow, answer.Control); CloseAsk(); };
+        _ask.Answered += (_, answer) => { _link.Answer(a.Id, answer); CloseAsk(); };
         _ask.Show();
         _ask.Activate();
     }
@@ -228,7 +250,8 @@ internal sealed class RemoteView : Panel
 internal sealed class RemoteAskForm : Form
 {
     public string AskId { get; }
-    public event EventHandler<(bool Allow, bool Control)>? Answered;
+    /// <summary>What it may use; null when it isn't allowed.</summary>
+    public event EventHandler<RemoteRights?>? Answered;
 
     public RemoteAskForm(RemoteAsk a)
     {
@@ -251,19 +274,95 @@ internal sealed class RemoteAskForm : Form
         stack.Controls.Add(new Label { Text = $"From {a.From}. Allow it only if your other PC shows this same code:", ForeColor = Theme.Muted, AutoSize = true });
         stack.Controls.Add(new Label { Text = a.Code.Length == 6 ? a.Code[..3] + " " + a.Code[3..] : a.Code, Font = Theme.Big, AutoSize = true, Margin = new Padding(0, 8, 0, 12) });
         var no = Ui.Button("Don't allow", width: 120);
-        var see = Ui.Button("See only", width: 110, icon: Glyph.Eye);
-        var control = Ui.Button("See and control", width: 150);
-        no.Click += (_, _) => Answered?.Invoke(this, (false, false));
-        see.Click += (_, _) => Answered?.Invoke(this, (true, false));
-        control.Click += (_, _) => Answered?.Invoke(this, (true, true));
+        var allow = Ui.Button("Allow", width: 110);
+        var choose = new RightsPicker(RemoteRights.Usual);
+        stack.Controls.Add(choose);
+        no.Click += (_, _) => Answered?.Invoke(this, null);
+        allow.Click += (_, _) => Answered?.Invoke(this, choose.May);
         var row = Ui.Row();
-        row.Controls.AddRange(new Control[] { no, see, control });
+        row.Controls.AddRange(new Control[] { no, allow });
         stack.Controls.Add(row);
         Controls.Add(stack);
         /* A stray Enter or Esc must never let anybody in. */
         CancelButton = no;
         ActiveControl = no;
-        FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) Answered?.Invoke(this, (false, false)); };
+        FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) Answered?.Invoke(this, null); };
+    }
+}
+
+/// <summary>The ticks for what a PC may use here. Seeing the screen is what allowing it means.</summary>
+internal sealed class RightsPicker : FlowLayoutPanel
+{
+    private static readonly string[] FileWords = { "No files", "Only the downloads folder", "All files on this PC" }, FileKeys = { "none", "folder", "all" };
+    private static readonly string[] NetworkWords = { "Nothing behind this PC", "Routers: SSH, Telnet, FTP on private addresses", "Any address and port" }, NetworkKeys = { "none", "devices", "any" };
+    private readonly CheckBox _control = Tick("Mouse and keyboard"), _paste = Tick("Paste into this PC"), _copy = Tick("Copy from this PC"), _unwatched = Tick("Transfers go on with the screen closed");
+    private readonly ComboBox _files = Pick(FileWords), _network = Pick(NetworkWords);
+
+    private static CheckBox Tick(string words) => new() { Text = words, AutoSize = true, Margin = new Padding(0, 3, 0, 3) };
+    private static ComboBox Pick(string[] words)
+    {
+        var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 340, Margin = new Padding(0, 4, 0, 4) };
+        c.Items.AddRange(words);
+        return c;
+    }
+
+    public RightsPicker(RemoteRights may)
+    {
+        FlowDirection = FlowDirection.TopDown;
+        WrapContents = false;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Margin = new Padding(0, 0, 0, 12);
+        _control.Checked = may.Control;
+        _paste.Checked = may.Paste;
+        _copy.Checked = may.Copy;
+        _unwatched.Checked = may.Unwatched;
+        _files.AccessibleName = "Files";
+        _network.AccessibleName = "Routers and servers behind this PC";
+        _files.SelectedIndex = Math.Max(0, Array.IndexOf(FileKeys, may.Files));
+        _network.SelectedIndex = Math.Max(0, Array.IndexOf(NetworkKeys, may.Network));
+        var plain = new Label { Text = "With mouse and keyboard it can do anything you can do here.", ForeColor = Theme.Muted, AutoSize = true, Margin = new Padding(0, 6, 0, 0) };
+        Controls.AddRange(new Control[] { _control, _paste, _copy, _files, _network, _unwatched, plain });
+        /* The clipboard is worked with the keyboard there. */
+        void Follow() { _paste.Enabled = _copy.Enabled = plain.Visible = _control.Checked; }
+        _control.CheckedChanged += (_, _) => Follow();
+        Follow();
+    }
+
+    public RemoteRights May => new(_control.Checked, _control.Checked && _paste.Checked, _control.Checked && _copy.Checked, FileKeys[_files.SelectedIndex], _unwatched.Checked, NetworkKeys[_network.SelectedIndex]);
+}
+
+/// <summary>Changes what a PC may use. It is cut off and comes back with the new choice.</summary>
+internal sealed class RemoteRightsForm : Form
+{
+    private readonly RightsPicker _pick;
+    public RemoteRights May => _pick.May;
+
+    public RemoteRightsForm(RemoteDevice d)
+    {
+        Text = "What it may use";
+        Font = Theme.Body;
+        BackColor = Theme.Surface;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.CenterParent;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Padding = new Padding(24, 16, 24, 20);
+        Theme.ApplyChrome(this, Theme.Surface);
+        var stack = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill };
+        stack.Controls.Add(new Label { Text = d.Name, Font = Theme.PageTitle, AutoSize = true, UseMnemonic = false, Margin = new Padding(0, 0, 0, 8) });
+        stack.Controls.Add(_pick = new RightsPicker(d.May));
+        var cancel = Ui.Button("Cancel", width: 110);
+        var save = Ui.Button("Save", primary: true, width: 110);
+        cancel.DialogResult = DialogResult.Cancel;
+        save.DialogResult = DialogResult.OK;
+        var row = Ui.Row();
+        row.Controls.AddRange(new Control[] { cancel, save });
+        stack.Controls.Add(row);
+        Controls.Add(stack);
+        CancelButton = cancel;
     }
 }
 
@@ -272,7 +371,7 @@ internal sealed class RemoteBar : Form
 {
     public event EventHandler? StopClicked;
 
-    public RemoteBar(string name, bool control)
+    public RemoteBar(RemoteViewer v)
     {
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -286,7 +385,7 @@ internal sealed class RemoteBar : Form
         AccessibleName = "Remote control is connected";
         var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = Theme.Sidebar };
         row.Controls.Add(new Label { Text = Glyph.Eye, Font = Theme.Icon, ForeColor = Color.White, AutoSize = true, Margin = new Padding(0, 8, 6, 0) });
-        row.Controls.Add(new Label { Text = $"{name} {(control ? "can see and control" : "can see")} this PC", ForeColor = Color.White, AutoSize = true, UseMnemonic = false, Margin = new Padding(0, 8, 14, 0) });
+        row.Controls.Add(new Label { Text = v.Screen ? $"{v.Name} {(v.Control ? "can see and control" : "can see")} this PC" : $"{v.Name} is transferring files", ForeColor = Color.White, AutoSize = true, UseMnemonic = false, Margin = new Padding(0, 8, 14, 0) });
         var stop = Ui.Button("Stop", width: 80, icon: Glyph.Stop);
         stop.BackColor = Theme.Sidebar;
         stop.Click += (_, _) => StopClicked?.Invoke(this, EventArgs.Empty);
