@@ -124,10 +124,10 @@ internal sealed partial class ExplorerView
     private void RenderTabs()
     {
         SaveTab();
-        _tabStrip.SetTabs(_tabs.Select(t => (t.Target != null && t.Profile != null ? t.Profile.Name : "New tab", t.Profile?.Host ?? "", t.Target != null)).ToList(), _tab);
+        _tabStrip.SetTabs(_tabs.Select(t => (t.Target != null && t.Profile != null ? t.Profile.Name : "New tab", t.Profile?.Protocol == DeliveryProtocol.RemotePc ? "your PC" : t.Profile?.Host ?? "", t.Target != null)).ToList(), _tab);
         var open = _tabs[_tab];
         _tabStrip.Info = open.Target != null && open.Profile is { } p
-            ? $"{p.Protocol.ToString().ToUpperInvariant()} · {p.Host}:{p.Port}" + (open.Caps?.Security is { Length: > 0 } sec ? $" · {sec}" : "")
+            ? (p.Protocol == DeliveryProtocol.RemotePc ? "Your PC" : $"{p.Protocol.ToString().ToUpperInvariant()} · {p.Host}:{p.Port}{(p.ViaPc == null ? "" : $" via {p.ViaPcName}")}") + (open.Caps?.Security is { Length: > 0 } sec ? $" · {sec}" : "")
               + (open.Caps?.HostKeyFingerprint is { Length: > 0 } ? " · host key checked" : "")
             : "";
         _qcGo.Text = _target != null ? "Reconnect" : "Connect";

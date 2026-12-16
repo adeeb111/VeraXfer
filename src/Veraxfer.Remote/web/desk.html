@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0B1220">
+<link rel="icon" href="data:,">
+<title>Remote PCs · VeraXfer</title>
+<link rel="stylesheet" href="/desk.css">
+<script src="/view.js" defer></script>
+<link rel="stylesheet" href="/xterm.css">
+<script src="/xterm.js" defer></script>
+<script src="/fit.js" defer></script>
+<script src="/desk.js" defer></script>
+<script src="/routers.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Remote PCs</h1>
+  <p id="target" role="status"></p>
+  <button id="layout" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="12" height="16" rx="1.5"/><path d="M19 4v4M19 10.5v3M19 16v4"/></svg>One large</button>
+  <button id="full"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>Full screen</button>
+  <button id="push" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 10h8M5 15h5M17 20v-9M13.5 14.5 17 11l3.5 3.5"/></svg>Run commands</button>
+  <button id="router"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 16.5h.01M10.5 16.5h.01M12 13V8M8.5 6.5a5 5 0 0 1 7 0M6 4a8.5 8.5 0 0 1 12 0"/></svg>Router or switch</button>
+  <button id="add"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add a PC</button>
+  <button id="send" class="main" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>Send files</button>
+</header>
+<main id="tiles"></main>
+<section id="work" hidden aria-label="Files"><ul id="transfers"></ul></section>
+<p id="toast" role="status" hidden></p>
+<dialog id="adding" aria-labelledby="adding-title">
+  <form method="dialog">
+    <h2 id="adding-title">Add a PC</h2>
+    <p id="add-say">On that PC, open VeraXfer, choose Remote and turn it on.</p>
+    <div id="found"></div>
+    <label for="pc-name">Or its address</label>
+    <input id="pc-name" autocomplete="off" spellcheck="false" placeholder="192.168.1.20 or office-pc">
+    <p id="add-code" hidden></p>
+    <div class="row"><button value="cancel" id="add-cancel">Close</button><button id="add-go" class="main" type="button">Ask to connect</button></div>
+  </form>
+</dialog>
+<dialog id="routing" aria-labelledby="routing-title">
+  <form id="routing-form">
+    <h2 id="routing-title">Router or switch</h2>
+    <div id="known"></div>
+    <div class="pair">
+      <div><label for="r-via">Reach it from</label><select id="r-via"></select></div>
+      <div><label for="r-kind">With</label><select id="r-kind"><option value="ssh">SSH</option><option value="telnet">Telnet</option><option value="console">Console cable</option></select></div>
+    </div>
+    <div class="pair" id="r-net">
+      <div class="wide"><label for="r-host">Its address</label><input id="r-host" autocomplete="off" spellcheck="false" placeholder="10.0.0.1"></div>
+      <div class="small"><label for="r-port">Port</label><input id="r-port" inputmode="numeric" autocomplete="off"></div>
+    </div>
+    <div class="pair" id="r-cable">
+      <div><label for="r-com">Cable</label><select id="r-com"></select></div>
+      <div><label for="r-speed">Speed</label><select id="r-speed"><option>115200</option><option>9600</option><option>19200</option><option>38400</option><option>57600</option></select></div>
+    </div>
+    <div id="r-login"><label for="r-user">User name</label><input id="r-user" autocomplete="off" spellcheck="false" placeholder="admin">
+      <label class="check"><input type="checkbox" id="r-old">Old software (allows weaker encryption)</label></div>
+    <p id="r-say" role="status"></p>
+    <div class="row"><button type="button" data-close>Close</button><button class="main" id="r-go">Open</button></div>
+  </form>
+</dialog>
+<dialog id="pushing" aria-labelledby="pushing-title">
+  <form id="pushing-form">
+    <h2 id="pushing-title">Run commands</h2>
+    <div id="p-to"></div>
+    <label for="p-text">Commands</label>
+    <textarea id="p-text" spellcheck="false" rows="12"></textarea>
+    <div class="under"><button type="button" id="p-load">Load a file</button><span id="p-count"></span></div>
+    <label class="check"><input type="checkbox" id="p-stop" checked>Stop at the first error</label>
+    <div class="row"><button type="button" data-close>Close</button><button class="main" id="p-go">Run</button></div>
+  </form>
+</dialog>
+<dialog id="sending" aria-labelledby="sending-title">
+  <form id="sending-form">
+    <h2 id="sending-title">Send files</h2>
+    <p id="s-what" hidden></p>
+    <div id="s-to"></div>
+    <div id="s-router" hidden>
+      <div class="pair">
+        <div><label for="s-with">To routers with</label><select id="s-with"><option value="sftp">SFTP</option><option value="scp">SCP</option><option value="ftp">FTP (not encrypted)</option></select></div>
+        <div><label for="s-folder">Folder there</label><input id="s-folder" autocomplete="off" spellcheck="false" value="cf3:/"></div>
+        <div><label for="s-user">User name</label><input id="s-user" autocomplete="off" spellcheck="false"></div>
+      </div>
+    </div>
+    <p id="s-say" role="status"></p>
+    <div class="row"><button type="button" data-close>Close</button><button type="button" id="s-go-folder">A folder</button><button type="button" id="s-go-paste">What I copied</button><button class="main" id="s-go">Choose files</button></div>
+  </form>
+</dialog>
+</body>
+</html>

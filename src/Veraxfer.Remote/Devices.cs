@@ -1,0 +1,85 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace Veraxfer.Remote;
+
+/// <summary>A PC you allowed. Only the hash of its key is kept, so this list lets nobody in.</summary>
+internal sealed record Device(string Id, string Name, string KeyHash, Rights May, DateTime Added, DateTime LastSeen);
+
+internal sealed class Devices
+{
+    /// <summary>A device not used for this long has to be allowed again.</summary>
+    internal static readonly TimeSpan Keep = TimeSpan.FromDays(30);
+    private readonly string _path;
+    private readonly List<Device> _all = new();
+    private readonly object _lock = new();
+
+    public Devices(string path)
+    {
+        _path = path;
+        try { if (File.Exists(path)) _all = JsonSerializer.Deserialize<List<Device>>(File.ReadAllText(path)) ?? new(); }
+        /* A damaged list lets nobody in; each device is simply allowed again. */
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { _all = new(); }
+        _all.RemoveAll(d => d is not { Id.Length: > 0, KeyHash.Length: 64, Name: not null, May: not null });
+        for (var i = 0; i < _all.Count; i++) _all[i] = _all[i] with { May = _all[i].May.Strict() };
+    }
+
+    public IReadOnlyList<Device> All { get { lock (_lock) return _all.ToList(); } }
+
+    private static byte[] Hash(string key) => SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key));
+
+    /// <summary>Remembers a device and gives the key it keeps.</summary>
+    public (Device Device, string Key) Add(string name, Rights may)
+    {
+        var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var now = DateTime.UtcNow;
+        var d = new Device(Convert.ToHexString(RandomNumberGenerator.GetBytes(6)), name, Convert.ToHexString(Hash(key)), may.Strict(), now, now);
+        lock (_lock)
+        {
+            _all.Add(d);
+            Save();
+        }
+        return (d, key);
+    }
+
+    /// <summary>The device a key belongs to, or null.</summary>
+    public Device? Find(string? key)
+    {
+        if (key is not { Length: 64 }) return null;
+        var hash = Hash(key);
+        lock (_lock)
+        {
+            var i = _all.FindIndex(d => CryptographicOperations.FixedTimeEquals(Convert.FromHexString(d.KeyHash), hash));
+            if (i < 0) return null;
+            if (DateTime.UtcNow - _all[i].LastSeen > Keep) { _all.RemoveAt(i); Save(); return null; }
+            _all[i] = _all[i] with { LastSeen = DateTime.UtcNow };
+            Save();
+            return _all[i];
+        }
+    }
+
+    public Device? Get(string id) { lock (_lock) return _all.Find(d => d.Id == id); }
+
+    public void Change(string id, Rights may)
+    {
+        lock (_lock)
+        {
+            var i = _all.FindIndex(d => d.Id == id);
+            if (i < 0) return;
+            _all[i] = _all[i] with { May = may.Strict() };
+            Save();
+        }
+    }
+
+    public void Remove(string id)
+    {
+        lock (_lock) if (_all.RemoveAll(d => d.Id == id) > 0) Save();
+    }
+
+    private void Save()
+    {
+        var temp = _path + ".new";
+        File.WriteAllText(temp, JsonSerializer.Serialize(_all));
+        File.Move(temp, _path, true);
+    }
+}

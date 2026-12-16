@@ -21,7 +21,7 @@ internal sealed class ServerDoctorDialog : Form
         MinimizeBox = false;
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);
-        var status = Ui.Note($"Checking {p.Username}@{p.Host}:{p.Port}{(string.IsNullOrEmpty(p.JumpHost) ? "" : $" through {p.JumpHost}")}…");
+        var status = Ui.Note($"Checking {p.Place}{(string.IsNullOrEmpty(p.JumpHost) ? "" : $" through {p.JumpHost}")}…");
         status.Dock = DockStyle.Top;
         _list.ShowItemToolTips = true;
         Controls.Add(Ui.Card(_list));

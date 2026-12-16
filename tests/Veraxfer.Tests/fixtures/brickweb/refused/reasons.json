@@ -1,0 +1,23 @@
+{
+  "not-a-zip": "not-zip",
+  "cut-short": "not-zip",
+  "newer-format": "newer",
+  "no-manifest": "manifest",
+  "index-changed": "changed",
+  "path-climbs-out": "path",
+  "path-from-root": "path",
+  "path-drive": "path",
+  "path-device": "path",
+  "path-hidden": "path",
+  "paths-differ-in-case": "twice",
+  "path-file-and-folder": "path",
+  "part-name-climbs-out": "name",
+  "part-name-backslash": "name",
+  "part-twice": "twice",
+  "parts-overlap": "overlap",
+  "bomb": "bomb",
+  "locked": "locked",
+  "content-absent": "absent",
+  "size-wrong": "size",
+  "start-absent": "manifest"
+}
