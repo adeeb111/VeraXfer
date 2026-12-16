@@ -9,6 +9,9 @@ namespace Veraxfer.Remote;
 /// <summary>A router or switch, and how to reach it from the PC that does the reaching.</summary>
 internal sealed record Target(string Kind, string Host, int Port, string User, bool Old, int Speed, int Columns, int Rows)
 {
+    /// <summary>Where it really is, when that was looked up and checked before.</summary>
+    public string? Address { get; init; }
+
     /// <summary>Only what is plainly a name, a number or a path gets through: part of it goes on a command line.</summary>
     public static Target? Read(Request r)
     {
@@ -36,7 +39,9 @@ internal sealed record Target(string Kind, string Host, int Port, string User, b
         /* Routers with old software offer nothing newer. Only when you say so, and only for this connection. */
         if (Old) a.AddRange(new[] { "-o", "KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1", "-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "Ciphers=+aes128-cbc,aes256-cbc,3des-cbc" });
         /* No "~." shortcuts: a pasted line must never be able to close the session. */
-        a.AddRange(new[] { "-e", "none", "-t", "--", Host });
+        /* Connected to by the address that was checked, with its key kept under the name you typed. */
+        if (Address != null && Address != Host) a.AddRange(new[] { "-o", "HostKeyAlias=" + Host });
+        a.AddRange(new[] { "-e", "none", "-t", "--", Address ?? Host });
         return a;
     }
 }
@@ -117,7 +122,7 @@ internal sealed class TelnetTerminal : ITerminal
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limit.CancelAfter(TimeSpan.FromSeconds(8));
-            await c.ConnectAsync(t.Host, t.Port, limit.Token).ConfigureAwait(false);
+            await c.ConnectAsync(t.Address ?? t.Host, t.Port, limit.Token).ConfigureAwait(false);
             return new TelnetTerminal(c, t.Columns, t.Rows);
         }
         catch (Exception ex) when (ex is SocketException or OperationCanceledException) { c.Dispose(); throw new TerminalException($"{t.Host} doesn't answer on port {t.Port}."); }

@@ -75,7 +75,7 @@ internal static class Web
         }
         if (headers.ContainsKey("Transfer-Encoding")) return null;
         var length = 0L;
-        if (headers.TryGetValue("Content-Length", out var said) && !long.TryParse(said, System.Globalization.NumberStyles.None, null, out length)) return null;
+        if (headers.TryGetValue("Content-Length", out var said) && (!long.TryParse(said, System.Globalization.NumberStyles.None, null, out length) || length < 0)) return null;
         var parts = first[1].Split('?', 2);
         return new Request(first[0], parts[0], parts.Length > 1 ? parts[1] : "", headers, length, s, b[(end + 4)..n]);
     }
@@ -104,11 +104,11 @@ internal static class Web
         return true;
     }
 
-    /// <summary>For other PCs: every address of this one, and nothing is answered before the line is encrypted.</summary>
-    public static TcpListener ListenToOthers(int port)
+    /// <summary>For other PCs, on the one network you chose (null: on all of them). Nothing is answered before the line is encrypted.</summary>
+    public static TcpListener ListenToOthers(IPAddress? on, int port)
     {
-        var l = new TcpListener(IPAddress.IPv6Any, port) { ExclusiveAddressUse = true };
-        l.Server.DualMode = true;
+        var l = new TcpListener(on ?? IPAddress.IPv6Any, port) { ExclusiveAddressUse = true };
+        if (on == null) l.Server.DualMode = true;
         l.Start(16);
         return l;
     }

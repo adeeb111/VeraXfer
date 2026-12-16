@@ -9,6 +9,7 @@ class RemoteScreen {
     this.hooks = hooks;
     this.live = null;
     this.mode = 'view';
+    this.may = { paste: false, files: false, network: false };
     this.rightNext = false;
     this.zoom = 1;
     this.x = this.y = 0;
@@ -54,6 +55,7 @@ class RemoteScreen {
     else if (m.t === 'state') {
       const hidden = m.state === 'hidden';
       if (!hidden) this.mode = m.state;
+      this.may = m;
       this.say(hidden ? 'Locked, or asking for an administrator. The picture comes back by itself.' : '');
       this.hooks.state(this.mode, hidden);
     }

@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace Veraxfer.Remote;
 
 /// <summary>A PC you allowed. Only the hash of its key is kept, so this list lets nobody in.</summary>
-internal sealed record Device(string Id, string Name, string KeyHash, bool Control, DateTime Added, DateTime LastSeen);
+internal sealed record Device(string Id, string Name, string KeyHash, Rights May, DateTime Added, DateTime LastSeen);
 
 internal sealed class Devices
 {
@@ -20,7 +20,8 @@ internal sealed class Devices
         try { if (File.Exists(path)) _all = JsonSerializer.Deserialize<List<Device>>(File.ReadAllText(path)) ?? new(); }
         /* A damaged list lets nobody in; each device is simply allowed again. */
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { _all = new(); }
-        _all.RemoveAll(d => d is not { Id.Length: > 0, KeyHash.Length: 64, Name: not null });
+        _all.RemoveAll(d => d is not { Id.Length: > 0, KeyHash.Length: 64, Name: not null, May: not null });
+        for (var i = 0; i < _all.Count; i++) _all[i] = _all[i] with { May = _all[i].May.Strict() };
     }
 
     public IReadOnlyList<Device> All { get { lock (_lock) return _all.ToList(); } }
@@ -28,11 +29,11 @@ internal sealed class Devices
     private static byte[] Hash(string key) => SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key));
 
     /// <summary>Remembers a device and gives the key it keeps.</summary>
-    public (Device Device, string Key) Add(string name, bool control)
+    public (Device Device, string Key) Add(string name, Rights may)
     {
         var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var now = DateTime.UtcNow;
-        var d = new Device(Convert.ToHexString(RandomNumberGenerator.GetBytes(6)), name, Convert.ToHexString(Hash(key)), control, now, now);
+        var d = new Device(Convert.ToHexString(RandomNumberGenerator.GetBytes(6)), name, Convert.ToHexString(Hash(key)), may.Strict(), now, now);
         lock (_lock)
         {
             _all.Add(d);
@@ -54,6 +55,19 @@ internal sealed class Devices
             _all[i] = _all[i] with { LastSeen = DateTime.UtcNow };
             Save();
             return _all[i];
+        }
+    }
+
+    public Device? Get(string id) { lock (_lock) return _all.Find(d => d.Id == id); }
+
+    public void Change(string id, Rights may)
+    {
+        lock (_lock)
+        {
+            var i = _all.FindIndex(d => d.Id == id);
+            if (i < 0) return;
+            _all[i] = _all[i] with { May = may.Strict() };
+            Save();
         }
     }
 

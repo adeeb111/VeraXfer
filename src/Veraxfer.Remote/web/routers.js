@@ -148,7 +148,7 @@ async function openRouting(via) {
   const s = $('r-via');
   s.textContent = '';
   s.append(new Option('This PC', HERE));
-  for (const t of tiles.values()) if (t.kind === 'pc' && t.on && t.screen.mode === 'control') s.append(new Option(t.short, t.id));
+  for (const t of tiles.values()) if (t.kind === 'pc' && t.on && t.screen.may.network) s.append(new Option(t.short, t.id));
   s.value = via && [...s.options].some(o => o.value === via) ? via : s.value;
   $('r-say').textContent = '';
   $('known').textContent = '';

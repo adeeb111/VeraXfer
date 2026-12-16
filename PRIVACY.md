@@ -63,6 +63,17 @@ Off until you press Start. While it runs, devices on your network can fetch the 
 over TFTP or HTTP. It listens on the one adapter you choose and stops by itself (after 8 hours at most) or when you
 close its window. It accepts no uploads. The list of fetches (address, file, bytes) is shown in the window and not saved.
 
+## Remote control
+
+Off every time VeraXfer opens, until you turn it on for a limited time. It goes straight between your own PCs, encrypted;
+there is no account and no server of ours. Another PC gets in only after you compare a code and allow it on this PC, and
+you choose what it may use: mouse and keyboard, clipboard each way, files, and routers behind this PC. A bar stays on
+screen while it is connected. While it is on, this PC tells others on the same network its name when they look for PCs.
+
+Kept on your PC: the PCs you allowed (name, what they may use, when last seen; only a hash of their key), and, encrypted
+for your Windows account, the PCs and routers you open from here. Router passwords typed in a terminal are not kept.
+Files you drop on the window are copied once into VeraXfer's folder and deleted when they have been sent.
+
 ## Diagnostic reports
 
 Time Machine can save a diagnostic report on your PC. Link tokens, your user folder, private IP addresses, e-mail addresses and token-like strings are replaced before it is written. Nothing is sent: you choose whether to share it.
