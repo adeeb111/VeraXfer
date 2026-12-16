@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text.Json;
 
@@ -27,12 +28,38 @@ internal static class Wire
     public static string Text(JsonElement? o, string k) => o is { } e && e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
     public static bool Yes(JsonElement? o, string k) => o is { } e && e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
 
-    /// <summary>Carries bytes both ways until either side is done.</summary>
+    private static Socket? SocketOf(Stream s) => s switch { SecureLine l => l.Socket, NetworkStream n => n.Socket, _ => null };
+
+    /// <summary>"That was all from me": the other side still gets everything that is on its way, and may go on talking.</summary>
+    private static void EndSending(Socket? s)
+    {
+        try { s?.Shutdown(SocketShutdown.Send); } catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }
+    }
+
+    /// <summary>
+    /// A proper goodbye. Closing a connection with something still unread makes the system throw away what it was still
+    /// sending, so the other side would miss the end. At most two seconds: nobody can hold a place by not leaving.
+    /// </summary>
+    public static async Task LeaveAsync(Socket s)
+    {
+        EndSending(s);
+        using var soon = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var b = new byte[1 << 16];
+        try { while (await s.ReceiveAsync(b, soon.Token).ConfigureAwait(false) > 0) { } }
+        catch (Exception ex) when (ex is SocketException or ObjectDisposedException or OperationCanceledException) { }
+    }
+
+    /// <summary>Carries bytes both ways until both sides are done; one that only listens on gets half a minute.</summary>
     public static async Task JoinAsync(Stream a, Stream b, CancellationToken ct)
     {
         using var over = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var ways = new[] { a.CopyToAsync(b, 1 << 17, over.Token), b.CopyToAsync(a, 1 << 17, over.Token) };
-        await Task.WhenAny(ways).ConfigureAwait(false);
+        var first = await Task.WhenAny(ways).ConfigureAwait(false);
+        if (first.IsCompletedSuccessfully)
+        {
+            EndSending(SocketOf(first == ways[0] ? b : a));
+            await Task.WhenAny(Task.WhenAll(ways), Task.Delay(TimeSpan.FromSeconds(30), ct)).ConfigureAwait(false);
+        }
         await over.CancelAsync().ConfigureAwait(false);
         try { await Task.WhenAll(ways).ConfigureAwait(false); } catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
     }

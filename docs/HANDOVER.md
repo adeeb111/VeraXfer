@@ -45,6 +45,10 @@ Security: [docs/security/REMOTE-CONTROL.md](security/REMOTE-CONTROL.md) (boundar
 | VeraXfer's SFTP and SCP through a PC to a real SSH server (Linux CI) | FTP through a PC; a real SR OS router; SFTP absent on a router |
 | ConPTY, screen grab, DPAPI on a Windows runner | ssh.exe in the ConPTY; the console cable; mouse and keyboard on a desktop |
 
+One lesson worth keeping: repeated CI runs showed downloads losing their last bytes now and then (the hash check refused
+them, nothing damaged was kept). Cause: closing a socket with something unread. `Wire.LeaveAsync` and `Wire.JoinAsync`
+are the only places that end a connection; keep it so. `The_last_bytes_always_arrive` guards it.
+
 ## Try it on two PCs (owner, about 20 minutes)
 
 1. PC B: Remote › choose the network › Turn on. Note whether Windows Firewall asks, and whether it needs an administrator.
