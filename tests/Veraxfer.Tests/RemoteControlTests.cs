@@ -719,7 +719,7 @@ public sealed class RemoteControlTests : IDisposable
         {
             using var m = new HttpRequestMessage(HttpMethod.Post, new Uri(_at, "/api/" + path)) { Content = body };
             if (word != null) m.Headers.Add("X-Desk", word);
-            m.Headers.Add("Origin", origin ?? Own);
+            if (origin != "") m.Headers.Add("Origin", origin ?? Own);
             using var a = await Http.SendAsync(m);
             return ((int)a.StatusCode, await a.Content.ReadAsStringAsync());
         }
@@ -1043,6 +1043,34 @@ public sealed class RemoteControlTests : IDisposable
         foreach (var j in v.Manager.Jobs) await EndAsync(j);
         Assert.Equal(big, await File.ReadAllBytesAsync(Path.Combine(v.Here, "big.bin")));
         Assert.Equal(big, await File.ReadAllBytesAsync(Path.Combine(v.Here, "logs (1)", "big.bin")));
+    }
+
+    /// <summary>
+    /// Closing a connection with something still unread makes the system throw away what is on its way to the other side.
+    /// That once cost downloads their last bytes, now and then. So: many, at once, and one that is refused half-way.
+    /// </summary>
+    [Fact]
+    public async Task The_last_bytes_always_arrive()
+    {
+        using var v = new Both(this);
+        var bytes = Noise(700_001);
+        await File.WriteAllBytesAsync(Path.Combine(Files, "a.bin"), bytes);
+        var pc = v.Manager.Settings.Destinations[0];
+        await Parallel.ForEachAsync(Enumerable.Range(0, 400), new ParallelOptions { MaxDegreeOfParallelism = 6 }, async (i, _) =>
+        {
+            await using var t = v.Manager.TargetFactory!(pc);
+            var to = Path.Combine(v.Here, $"{i}.bin");
+            await t.DownloadAsync(W(Files) + "/a.bin", to, null, CancellationToken.None);
+            Assert.Equal(bytes.Length, new FileInfo(to).Length);
+            File.Delete(to);
+        });
+        /* The reason for a refusal arrives too, although most of the file was never read there. */
+        for (var i = 0; i < 20; i++)
+        {
+            var (code, text) = await v.Desk.Api($"../pc/{v.Pc}/fs/write?path={Q(W(Files) + "/a.bin")}&at=0", new ByteArrayContent(new byte[3_000_000]), v.Desk.Word, "");
+            Assert.Equal(400, code);
+            Assert.Contains("unfinished files", text);
+        }
     }
 
     [Fact]

@@ -47,13 +47,20 @@ internal sealed class Identity : IDisposable
 /// certificates. The first time, the code on both screens proves there is nobody in between; after that, the
 /// certificate has to be the very same one.
 /// </summary>
+internal sealed class SecureLine(NetworkStream under, bool leaveOpen, RemoteCertificateValidationCallback? check = null) : SslStream(under, leaveOpen, check)
+{
+    public Socket Socket { get; } = under.Socket;
+}
+
+/// <summary>Makes those lines, and the code that is compared the first time.</summary>
 internal static class Secure
 {
     public const int Port = 7444;
 
-    public static async Task<SslStream> AcceptAsync(Stream s, Identity me, CancellationToken ct)
+    public static async Task<SslStream> AcceptAsync(NetworkStream s, Identity me, CancellationToken ct)
     {
-        var tls = new SslStream(s, false);
+        /* Left open below: whoever took the visitor in also says goodbye, see Web.ServeAsync. */
+        var tls = new SecureLine(s, true);
         await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = me.Certificate, AllowRenegotiation = false, CertificateRevocationCheckMode = X509RevocationMode.NoCheck }, ct).ConfigureAwait(false);
         return Modern(tls);
     }
@@ -62,14 +69,14 @@ internal static class Secure
     public static async Task<(SslStream Line, string Id)> ConnectAsync(string host, int port, string? expected, CancellationToken ct)
     {
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-        SslStream? tls = null;
+        SecureLine? tls = null;
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limit.CancelAfter(TimeSpan.FromSeconds(8));
             await socket.ConnectAsync(host, port, limit.Token).ConfigureAwait(false);
             string? seen = null;
-            tls = new SslStream(new NetworkStream(socket, true), false, (_, c, _, _) =>
+            tls = new SecureLine(new NetworkStream(socket, true), false, (_, c, _, _) =>
             {
                 if (c == null) return false;
                 seen = Identity.IdOf(c);

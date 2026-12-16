@@ -146,7 +146,7 @@ internal static class Web
             if (!room.Wait(0, CancellationToken.None)) { c.Dispose(); continue; }
             _ = Task.Run(async () =>
             {
-                try { using (c) { c.NoDelay = true; await serve(c.GetStream(), ct).ConfigureAwait(false); } }
+                try { using (c) { c.NoDelay = true; await serve(c.GetStream(), ct).ConfigureAwait(false); await Wire.LeaveAsync(c.Client).ConfigureAwait(false); } }
                 catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or System.Net.WebSockets.WebSocketException or ObjectDisposedException
                                                or System.Text.Json.JsonException or UnauthorizedAccessException or HttpRequestException or System.Security.Authentication.AuthenticationException) { }
                 finally { try { room.Release(); } catch (ObjectDisposedException) { } }
