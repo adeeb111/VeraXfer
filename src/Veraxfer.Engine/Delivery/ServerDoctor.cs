@@ -28,7 +28,7 @@ public static class ServerDoctor
         }
 
         /* 1. Reach and steadiness: five plain TCP connects (to the jump host when one is used). A share has no port to try. */
-        if (p.Protocol != DeliveryProtocol.Share)
+        if (p.Protocol is not (DeliveryProtocol.Share or DeliveryProtocol.RemotePc) && p.ViaPc == null)
         {
         var (host, port) = string.IsNullOrWhiteSpace(p.JumpHost) ? (p.Host, p.Port) : (p.JumpHost!, p.JumpPort);
         var times = new List<double>();
@@ -80,6 +80,7 @@ public static class ServerDoctor
                 RemoteHashMethod.SshExecSha256 => "The server computes SHA-256 itself (sha256sum): delivered files are checked quickly.",
                 RemoteHashMethod.FtpHashCommand => "The server computes SHA-256 itself (HASH command): delivered files are checked quickly.",
                 RemoteHashMethod.ReadBackCompare => "No hash command: delivered files are read back and compared (slower, still exact).",
+                RemoteHashMethod.RemotePc => "That PC checks the SHA-256 of its own copy: nothing is sent back for it.",
                 RemoteHashMethod.StoredChecksum => "The store checks the SHA-256 on arrival and keeps it: delivered files are checked without reading them back.",
                 _ => "Delivered files can only be checked by size.",
             });

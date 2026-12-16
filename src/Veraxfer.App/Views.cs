@@ -409,8 +409,8 @@ internal sealed class DestinationsView : Panel
         {
             var item = new ListViewItem(new[]
             {
-                p.Name, p.Protocol.ToString().ToUpperInvariant() + (p.Protocol == DeliveryProtocol.Ftp ? " (unencrypted)" : p.AllowLegacySsh ? " (older algorithms)" : ""),
-                p.Protocol == DeliveryProtocol.Share ? "(this PC's network)" : $"{p.Username}@{p.Host}:{p.Port}", p.RemoteFolder,
+                p.Name, (p.Protocol == DeliveryProtocol.RemotePc ? "Remote PC" : p.Protocol.ToString().ToUpperInvariant()) + (p.Protocol == DeliveryProtocol.Ftp ? " (unencrypted)" : p.AllowLegacySsh ? " (older algorithms)" : ""),
+                p.Place, p.RemoteFolder,
                 p.Auth switch
                 {
                     AuthMethod.Agent => "SSH agent",
@@ -712,7 +712,7 @@ internal sealed partial class ExplorerView : Panel
         _target = null;
         _profile = p;
         _remoteName.Text = p.Name;
-        _status.Text = $"Connecting to {p.Host}…";
+        _status.Text = $"Connecting to {p.Name}…";
         IDeliveryTarget? target = null;
         try
         {
@@ -838,7 +838,7 @@ internal sealed partial class ExplorerView : Panel
             if (File.Exists(wt)) { psi.ArgumentList.Add("--title"); psi.ArgumentList.Add(TerminalCommand.Title(p.Name)); psi.ArgumentList.Add(ssh); }
             foreach (var a in args) psi.ArgumentList.Add(a);
             System.Diagnostics.Process.Start(psi);
-            var known = _manager.HostKeys.Known(p.Host, p.Port);
+            var known = _manager.HostKeys.Known(p.KeyHost, p.Port);
             _status.Text = known == null ? "Terminal opened." : $"Terminal opened. If ssh asks about the key, it should be {known}.";
         }
         catch (Exception ex) when (ex is ArgumentException or System.ComponentModel.Win32Exception) { _status.Text = "Couldn't open a terminal: " + ex.Message; }

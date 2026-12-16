@@ -693,7 +693,7 @@ public sealed class JobManager : IDisposable
         AllowRemoteHashCommand = p.AllowRemoteHashCommand, RememberSecret = p.RememberSecret,
         DeviceCheckCommand = p.DeviceCheckCommand, DeviceCheckHash = p.DeviceCheckHash, FtpActive = p.FtpActive,
         Proxy = p.Proxy, ProxyHost = p.ProxyHost, ProxyPort = p.ProxyPort, SendChangedBlocks = p.SendChangedBlocks,
-        AfterCommand = p.AfterCommand, AfterCommandNoAsk = p.AfterCommandNoAsk, Bookmarks = p.Bookmarks, OneOffId = p.OneOffId,
+        AfterCommand = p.AfterCommand, AfterCommandNoAsk = p.AfterCommandNoAsk, Bookmarks = p.Bookmarks, OneOffId = p.OneOffId, ViaPc = p.ViaPc, ViaPcName = p.ViaPcName,
     };
 
     private TransferJob? Restore(SavedJob s)

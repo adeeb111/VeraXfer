@@ -107,7 +107,7 @@ internal sealed class DestinationDialog : FormDialog
         _name = Field("Name", new TextBox { Text = p.Name });
         _protocol = Field("Protocol", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
         /* Shown as people write them (SFTP, not "Sftp"); the index is the enum value. */
-        _protocol.Items.AddRange(new object[] { "SFTP", "SCP", "FTP", "FTPS", "Network share or folder", "WebDAV (https)", "S3-compatible storage" });
+        _protocol.Items.AddRange(new object[] { "SFTP", "SCP", "FTP", "FTPS", "Network share or folder", "WebDAV (https)", "S3-compatible storage", "One of my PCs" });
         _protocol.SelectedIndex = (int)p.Protocol;
         _host = Field("Server", new TextBox { Text = p.Host });
         _port = Field("Port", new NumericUpDown { Minimum = 1, Maximum = 65535, Value = p.Port, Width = 100 });
@@ -193,7 +193,7 @@ internal sealed class DestinationDialog : FormDialog
     /// <summary>What each kind of destination needs: a share needs only its folder; S3 calls the user and password its keys.</summary>
     private void ShowFieldsFor(DeliveryProtocol proto)
     {
-        var share = proto == DeliveryProtocol.Share;
+        var share = proto is DeliveryProtocol.Share or DeliveryProtocol.RemotePc;
         var http = proto is DeliveryProtocol.WebDav or DeliveryProtocol.S3;
         _host.Enabled = _port.Enabled = _user.Enabled = _password.Enabled = _remember.Enabled = !share;
         _auth.Enabled = !share && !http;
@@ -209,6 +209,7 @@ internal sealed class DestinationDialog : FormDialog
         {
             DeliveryProtocol.Share => @"\\server\share\folder  or  D:\Releases",
             DeliveryProtocol.S3 => "/bucket/folder",
+            DeliveryProtocol.RemotePc => "/C:/Users/me/Downloads",
             DeliveryProtocol.WebDav => "/remote.php/dav/files/me/folder",
             _ => "/home/me/folder",
         };
@@ -223,7 +224,13 @@ internal sealed class DestinationDialog : FormDialog
         /* Names are unique (renames too): two servers with one name would share a saved password. */
         if (_manager.Destination(_name.Text.Trim()) is { } other && !ReferenceEquals(other, _existing)) { message = "A server with that name already exists."; return false; }
         var proto = (DeliveryProtocol)_protocol.SelectedIndex;
-        if (proto == DeliveryProtocol.Share)
+        if ((proto == DeliveryProtocol.RemotePc) != (_existing?.Protocol == DeliveryProtocol.RemotePc))
+        { message = _existing?.Protocol == DeliveryProtocol.RemotePc ? "This is one of your PCs: its protocol can't be changed." : "Add your PCs under Remote: they then show here by themselves."; return false; }
+        if (proto == DeliveryProtocol.RemotePc)
+        {
+            if (!_folder.Text.StartsWith('/') || _folder.Text.Any(char.IsControl)) { message = "Enter a folder like /C:/Users/me/Downloads."; return false; }
+        }
+        else if (proto == DeliveryProtocol.Share)
         {
             var f = _folder.Text.Trim();
             if (!(f.StartsWith(@"\\", StringComparison.Ordinal) || f.StartsWith("//", StringComparison.Ordinal) || (f.Length > 2 && f[1] == ':' && f[2] is '\\' or '/')) || f.Any(char.IsControl))
@@ -278,7 +285,7 @@ internal sealed class DestinationDialog : FormDialog
                 if (moving.Get(from) is { } value) { moving.Keep(to, value, moving.IsSaved(from)); moving.Forget(from); }
         p.Protocol = proto;
         p.PlainFtpAccepted = proto == DeliveryProtocol.Ftp && ftpAccepted;
-        p.Host = _host.Text.Trim();
+        if (proto != DeliveryProtocol.RemotePc) p.Host = _host.Text.Trim();
         p.Port = (int)_port.Value;
         p.Username = _user.Text.Trim();
         p.Auth = auth;

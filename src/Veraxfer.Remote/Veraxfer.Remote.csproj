@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Remote control runs as its own program: it has no reference to the engine, so it can't reach saved passwords or transfers. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>VeraXferRemote</AssemblyName>
+    <RootNamespace>Veraxfer.Remote</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="web\*" LogicalName="web.%(Filename)%(Extension)" />
+    <!-- xterm.js 6.0.0 and its fit add-on 0.11.0, as published (MIT, see LICENSE-xterm.txt): the terminal in the window. -->
+    <EmbeddedResource Include="vendor\*" LogicalName="web.%(Filename)%(Extension)" />
+    <InternalsVisibleTo Include="Veraxfer.Tests" />
+  </ItemGroup>
+</Project>

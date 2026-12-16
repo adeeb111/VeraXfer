@@ -32,6 +32,8 @@ jobs:
         run: |
           dotnet publish src/Veraxfer.App/Veraxfer.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o scan/app
           dotnet publish src/Veraxfer.Cli/Veraxfer.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o scan/cli
+          dotnet publish src/Veraxfer.Remote/Veraxfer.Remote.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o scan/remote
+          test -f scan/remote/VeraXferRemote.dll
           test -f scan/app/VeraXfer.dll && test -f scan/app/coreclr.dll && test -f scan/cli/vxcli.dll
       - name: Source dependency SBOMs (CycloneDX)
         run: |

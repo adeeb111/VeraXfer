@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+**Remote control** (not yet through an independent security test)
+- Several of your PCs in one window: see, type, paste. Straight between your PCs, encrypted, no account.
+- Off by default, for a limited time, on one network. You choose what each PC may use, and change it any time.
+- Your PCs are servers like any other: queue, pieces, resume, SHA-256, backups, Explorer.
+- Routers and switches behind a PC: SSH, Telnet or console cable, and files with SFTP, SCP or FTP through that PC.
+- Run commands on several routers at once, line by line, stopping at the first error.
+
+**Web Capture** (command line so far)
+- `vxcli web get` saves a website you may copy into one `.brickweb` file that PDFBrick opens offline.
+
 ## [0.2.1] - 2026-12-02
 
 **Deployment Studio**

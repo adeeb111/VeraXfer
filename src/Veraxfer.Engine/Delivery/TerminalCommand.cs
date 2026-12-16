@@ -7,7 +7,7 @@ namespace Veraxfer.Engine.Delivery;
 /// </summary>
 public static class TerminalCommand
 {
-    public static bool Supports(DestinationProfile p) => p.Protocol is DeliveryProtocol.Sftp or DeliveryProtocol.Scp;
+    public static bool Supports(DestinationProfile p) => p.ViaPc == null && p.Protocol is DeliveryProtocol.Sftp or DeliveryProtocol.Scp;
 
     public static List<string> SshArguments(DestinationProfile p)
     {
