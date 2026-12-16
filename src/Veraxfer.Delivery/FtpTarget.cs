@@ -4,6 +4,7 @@ using FluentFTP.Exceptions;
 using FluentFTP.Proxy;
 using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Download;
+using Veraxfer.Engine.Remote;
 
 namespace Veraxfer.Delivery;
 
@@ -70,8 +71,22 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
 
     private string _certFingerprint = "";
 
+    /// <summary>The way to servers behind one of your own PCs.</summary>
+    public RemoteGateway? Gateway { get; init; }
+
     private AsyncFtpClient NewClient(string password)
     {
+        if (Profile.ViaPc != null)
+        {
+            if (Gateway == null) throw new InvalidOperationException($"{Profile.Name} is reached through {Profile.ViaPcName}, which only the VeraXfer window can do.");
+            if (Profile.FtpActive) throw new InvalidOperationException($"{Profile.Name}: FTP active mode can't work through another PC. Turn it off for this server.");
+            var route = Gateway.RouteFor(Profile)!;
+            return new FluentFTP.Proxy.AsyncProxy.AsyncFtpClientHttp11Proxy(new FtpProxyProfile
+            {
+                ProxyHost = route.Host, ProxyPort = route.Port, ProxyCredentials = new System.Net.NetworkCredential(route.User, route.Password),
+                FtpHost = Profile.Host, FtpPort = Profile.Port, FtpCredentials = new System.Net.NetworkCredential(Profile.Username, password),
+            });
+        }
         if (Profile.Proxy == ProxyKind.None || string.IsNullOrWhiteSpace(Profile.ProxyHost))
             return new AsyncFtpClient(Profile.Host, Profile.Username, password, Profile.Port);
         if (Profile.FtpActive)
@@ -98,7 +113,8 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
                 throw new InvalidOperationException($"{Profile.Name} uses plain FTP, which is unencrypted. Edit the server and confirm, or switch it to FTPS or SFTP.");
             var password = _secrets.Obtain(Profile.SecretKey, $"Password for {Profile.Username}@{Profile.Host} ({Profile.Name})")
                            ?? throw new UnauthorizedAccessException($"No password for {Profile.Name}. VeraXfer asks for it only when someone is there to type it.");
-            var client = NewClient(password);
+            /* Not on the caller's thread: the way through another PC may still have to be opened. */
+            var client = await Task.Run(() => NewClient(password), ct).ConfigureAwait(false);
             client.Config.ConnectTimeout = 20000;
             client.Config.ReadTimeout = 20000;              /* a server that stops answering cannot hold VeraXfer forever */
             client.Config.DataConnectionConnectTimeout = 20000;
@@ -111,7 +127,7 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
             client.Config.DataConnectionType = FtpDataConnectionType.PASVUSE;
             /* Active mode: the server connects back to this PC. Only for old servers that refuse passive;
                chosen per server, never automatic, and never through a proxy (it can't carry the call back). */
-            if (Profile.FtpActive && Profile.Proxy == ProxyKind.None)
+            if (Profile.FtpActive && Profile.Proxy == ProxyKind.None && Profile.ViaPc == null)
                 client.Config.DataConnectionType = FtpDataConnectionType.AutoActive;
             if (Encrypted)
             {
@@ -132,7 +148,7 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
                 _certFingerprint = fingerprint;
                 // A publicly valid certificate passes; anything else must be approved once by the user.
                 e.Accept = e.PolicyErrors == System.Net.Security.SslPolicyErrors.None
-                           || _hostKeys.Check(Profile.Host, Profile.Port, fingerprint);
+                           || _hostKeys.Check(Profile.KeyHost, Profile.Port, fingerprint);
             };
             try
             {
@@ -376,15 +392,16 @@ public static class DeliveryTargets
 {
     /// <summary>The factory handed to JobManager.TargetFactory.</summary>
     public static Func<DestinationProfile, IDeliveryTarget> Factory(ISecretStore secrets, HostKeyStore hostKeys,
-        RateLimiter? uploadLimiter = null, RateLimiter? downloadLimiter = null) =>
+        RateLimiter? uploadLimiter = null, RateLimiter? downloadLimiter = null, RemoteGateway? gateway = null) =>
         p => p.Protocol switch
         {
-            DeliveryProtocol.Sftp => new SftpTarget(p, secrets, hostKeys) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
-            DeliveryProtocol.Scp => new ScpTarget(p, secrets, hostKeys) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
-            DeliveryProtocol.Ftp or DeliveryProtocol.Ftps => new FtpTarget(p, secrets, hostKeys) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
+            DeliveryProtocol.Sftp => new SftpTarget(p, secrets, hostKeys) { Gateway = gateway, UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
+            DeliveryProtocol.Scp => new ScpTarget(p, secrets, hostKeys) { Gateway = gateway, UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
+            DeliveryProtocol.Ftp or DeliveryProtocol.Ftps => new FtpTarget(p, secrets, hostKeys) { Gateway = gateway, UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
             DeliveryProtocol.Share => new FolderTarget(p) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
             DeliveryProtocol.WebDav => new WebDavTarget(p, secrets) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
             DeliveryProtocol.S3 => new S3Target(p, secrets) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
+            DeliveryProtocol.RemotePc => new RemotePcTarget(p, gateway ?? throw new InvalidOperationException($"{p.Name} is one of your own PCs, which only the VeraXfer window can reach.")) { UploadLimiter = uploadLimiter, DownloadLimiter = downloadLimiter },
             _ => throw new NotSupportedException($"Unknown protocol {p.Protocol} for {p.Name}."),
         };
 }

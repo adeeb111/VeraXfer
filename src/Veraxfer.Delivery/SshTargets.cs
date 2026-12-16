@@ -5,6 +5,7 @@ using Renci.SshNet.Common;
 using Renci.SshNet.Messages.Transport;
 using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Download;
+using Veraxfer.Engine.Remote;
 
 namespace Veraxfer.Delivery;
 
@@ -23,7 +24,7 @@ internal sealed class SshSession : IDisposable
 
     /// <param name="extra">An extra connection for a parallel upload: a refused login there means "no more connections",
     /// not "wrong password", so the remembered password is never forgotten because of it.</param>
-    public SshSession(DestinationProfile p, ISecretStore secrets, HostKeyStore hostKeys, TimeSpan timeout, bool extra = false)
+    public SshSession(DestinationProfile p, ISecretStore secrets, HostKeyStore hostKeys, TimeSpan timeout, bool extra = false, ProxyRoute? route = null)
     {
         _extra = extra;
         _hostKeys = hostKeys;
@@ -37,9 +38,9 @@ internal sealed class SshSession : IDisposable
         {
             var jumpUser = p.JumpUser ?? p.Username;
             var jumpInfo = Connection(p.JumpHost!, p.JumpPort, jumpUser, p, secrets, p.JumpSecretKey,
-                $"Password for {jumpUser}@{p.JumpHost} (jump host for {p.Name})", timeout, viaProxy: true);
+                $"Password for {jumpUser}@{p.JumpHost} (jump host for {p.Name})", timeout, viaProxy: true, route);
             _jump = new SshClient(jumpInfo);
-            AttachHostKeyCheck(_jump, p.JumpHost!, p.JumpPort, hostKeys, _ => { }, Refused);
+            AttachHostKeyCheck(_jump, p.ViaPc == null ? p.JumpHost! : $"{p.JumpHost} behind {p.ViaPcName}", p.JumpPort, hostKeys, _ => { }, Refused);
             Authenticate(_jump, secrets, p.JumpSecretKey);
             // Loopback only, random port, closed with the session: never reachable from the network.
             _tunnel = new ForwardedPortLocal("127.0.0.1", 0, p.Host, (uint)p.Port);
@@ -51,12 +52,12 @@ internal sealed class SshSession : IDisposable
 
         /* Through a jump host only the first hop uses the proxy; the second runs inside the tunnel. */
         Info = Connection(host, port, p.Username, p, secrets, p.SecretKey, $"Password for {p.Username}@{p.Host} ({p.Name})", timeout,
-            viaProxy: _jump == null);
+            viaProxy: _jump == null, route);
         // SFTP is the one connection a transfer needs; the command channel is opened later, only if used, so
         // SFTP-only servers (ForceCommand internal-sftp) work. The host key is checked against the real
         // destination name, even through a tunnel.
         Sftp = new SftpClient(Info) { OperationTimeout = TimeSpan.FromMinutes(2) };
-        AttachHostKeyCheck(Sftp, p.Host, p.Port, hostKeys, fp => Fingerprint = fp, Refused);
+        AttachHostKeyCheck(Sftp, p.KeyHost, p.Port, hostKeys, fp => Fingerprint = fp, Refused);
         Authenticate(Sftp, secrets, p.SecretKey);
         }
         catch
@@ -75,7 +76,7 @@ internal sealed class SshSession : IDisposable
     {
         if (_shell != null || _shellUnavailable) return _shell;
         var shell = new SshClient(Info);
-        AttachHostKeyCheck(shell, _profile.Host, _profile.Port, _hostKeys, _ => { }, Refused);
+        AttachHostKeyCheck(shell, _profile.KeyHost, _profile.Port, _hostKeys, _ => { }, Refused);
         try
         {
             shell.Connect();
@@ -97,7 +98,7 @@ internal sealed class SshSession : IDisposable
     /// <summary>A further client on the same server (SCP) gets the same strict host-key check.</summary>
     public T Open<T>(T client) where T : BaseClient
     {
-        AttachHostKeyCheck(client, _profile.Host, _profile.Port, _hostKeys, _ => { }, Refused);
+        AttachHostKeyCheck(client, _profile.KeyHost, _profile.Port, _hostKeys, _ => { }, Refused);
         try { client.Connect(); }
         catch (SshConnectionException) when (_refusedHost != null) { throw new HostKeyRejectedException(_refusedHost); }
         return client;
@@ -124,7 +125,7 @@ internal sealed class SshSession : IDisposable
     /// key is encrypted. Password: asked for when not known. Nothing is asked for a method that does not need it.
     /// </summary>
     private static ConnectionInfo Connection(string host, int port, string user, DestinationProfile p, ISecretStore secrets,
-        string key, string prompt, TimeSpan timeout, bool viaProxy)
+        string key, string prompt, TimeSpan timeout, bool viaProxy, ProxyRoute? route)
     {
         AuthenticationMethod auth;
         switch (p.Auth)
@@ -152,6 +153,13 @@ internal sealed class SshSession : IDisposable
                                ?? throw new UnauthorizedAccessException($"No password for {p.Name}. VeraXfer asks for it only when someone is there to type it.");
                 auth = new PasswordAuthenticationMethod(user, password);
                 break;
+        }
+        if (viaProxy && route != null)
+        {
+            /* From one of your PCs: the proxy is VeraXfer's own, on this PC, and comes out there. */
+            var there = new ConnectionInfo(host, port, user, ProxyTypes.Http, route.Host, route.Port, route.User, route.Password, auth) { Timeout = timeout };
+            if (!p.AllowLegacySsh) SshAlgorithms.StrongOnly(there);
+            return there;
         }
         var proxy = viaProxy ? ProxyOf(p) : ProxyTypes.None;
         /* The proxy gets no user name or password: VeraXfer never stores a proxy secret. */
@@ -281,6 +289,9 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
     /// <summary>Shared speed limits (null = unlimited): uploads read the local file through one, downloads write through the other.</summary>
     public RateLimiter? UploadLimiter { get; init; }
     public RateLimiter? DownloadLimiter { get; init; }
+    /// <summary>The way to servers behind one of your own PCs.</summary>
+    public RemoteGateway? Gateway { get; init; }
+    private ProxyRoute? Route() => Profile.ViaPc == null ? null : (Gateway ?? throw new InvalidOperationException($"{Profile.Name} is reached through {Profile.ViaPcName}, which only the VeraXfer window can do.")).RouteFor(Profile);
 
     public SftpTarget(DestinationProfile profile, ISecretStore secrets, HostKeyStore hostKeys)
     {
@@ -309,7 +320,7 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
     {
         try
         {
-            _session ??= new SshSession(Profile, _secrets, _hostKeys, TimeSpan.FromSeconds(20));
+            _session ??= new SshSession(Profile, _secrets, _hostKeys, TimeSpan.FromSeconds(20), route: Route());
         }
         catch (SshConnectionException ex) when (ex.DisconnectReason == DisconnectReason.HostKeyNotVerifiable)
         {
@@ -327,7 +338,7 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
                 || ex.Message.Contains("negotiat", StringComparison.OrdinalIgnoreCase)))
         {
             /* Name the part with nothing in common, read from the server's own offer (direct connections only). */
-            var gaps = string.IsNullOrEmpty(Profile.JumpHost) ? SshOffer.TryRead(Profile.Host, Profile.Port, TimeSpan.FromSeconds(8))?.Explain() : null;
+            var gaps = string.IsNullOrEmpty(Profile.JumpHost) && Profile.ViaPc == null ? SshOffer.TryRead(Profile.Host, Profile.Port, TimeSpan.FromSeconds(8))?.Explain() : null;
             throw new System.Security.Authentication.AuthenticationException(
                 $"{Profile.Name} only offers older, weaker SSH algorithms ({gaps ?? ex.Message}). Ask for the server to be updated, " +
                 "or edit the server and allow older algorithms for it.", ex);
@@ -455,7 +466,7 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
     /// <summary>Its own SSH login, checked against the same approved host key; the password is the one already given.</summary>
     public Task<IPieceWriter> OpenWriterAsync(CancellationToken ct) => Task.Run<IPieceWriter>(() =>
     {
-        var session = new SshSession(Profile, _secrets, _hostKeys, TimeSpan.FromSeconds(20), extra: true);
+        var session = new SshSession(Profile, _secrets, _hostKeys, TimeSpan.FromSeconds(20), extra: true, Route());
         return new SftpPieceWriter(session);
     }, ct);
 

@@ -34,7 +34,7 @@ internal static class RemoteEdit
     }
 
     private static bool SameServer(DestinationProfile a, DestinationProfile b) =>
-        a.Protocol == b.Protocol && a.Port == b.Port && string.Equals(a.Host.Trim(), b.Host.Trim(), StringComparison.OrdinalIgnoreCase)
+        a.Protocol == b.Protocol && a.ViaPc == b.ViaPc && a.Port == b.Port && string.Equals(a.Host.Trim(), b.Host.Trim(), StringComparison.OrdinalIgnoreCase)
         && string.Equals(a.Username, b.Username, StringComparison.Ordinal);
 
     /// <summary>

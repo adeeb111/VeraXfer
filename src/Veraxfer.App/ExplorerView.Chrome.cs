@@ -67,9 +67,9 @@ internal sealed partial class ExplorerView
     private ContextMenuStrip SavedMenu()
     {
         var menu = Ui.OneShot();
-        foreach (var p in _manager.Settings.Destinations.Where(d => QuickProtocols.Any(q => q.Protocol == d.Protocol) || d.Protocol is DeliveryProtocol.WebDav or DeliveryProtocol.Share or DeliveryProtocol.S3))
+        foreach (var p in _manager.Settings.Destinations.Where(d => QuickProtocols.Any(q => q.Protocol == d.Protocol) || d.Protocol is DeliveryProtocol.WebDav or DeliveryProtocol.Share or DeliveryProtocol.S3 or DeliveryProtocol.RemotePc))
         {
-            var item = new ToolStripMenuItem($"{p.Name}    {p.Username}@{p.Host}");
+            var item = new ToolStripMenuItem($"{p.Name}    {p.Place}");
             item.Click += async (_, _) => { FillQuickConnect(p); await ConnectAsync(p); };
             menu.Items.Add(item);
         }
@@ -82,11 +82,21 @@ internal sealed partial class ExplorerView
     {
         _qcPassword.Clear();
         if (p == null) return;
+        /* These can't be typed: which PC it is, or which one it is behind, has no place in the boxes. */
+        if (p.ViaPc != null || p.Protocol == DeliveryProtocol.RemotePc) { _qcUser.Clear(); _qcHost.Clear(); return; }
         var i = Array.FindIndex(QuickProtocols, q => q.Protocol == p.Protocol);
         if (i >= 0) _qcProtocol.SelectedIndex = i;
         _qcUser.Text = p.Username;
         _qcHost.Text = p.Host;
         _qcPort.Text = p.Port.ToString();
+    }
+
+    /// <summary>Opens a server in this tab, or in a new one when this one is in use.</summary>
+    public async void OpenServer(DestinationProfile p)
+    {
+        if (_target != null) NewTab();
+        FillQuickConnect(p);
+        await ConnectAsync(p);
     }
 
     /// <summary>
@@ -114,10 +124,10 @@ internal sealed partial class ExplorerView
         var port = int.TryParse(_qcPort.Text.Trim(), out var n) && n is > 0 and < 65536 ? n : defaultPort;
         _qcPort.Text = port.ToString();
 
-        var profile = _manager.Settings.Destinations.FirstOrDefault(d => d.Protocol == protocol && d.Port == port
+        var profile = _manager.Settings.Destinations.FirstOrDefault(d => d.ViaPc == null && d.Protocol == protocol && d.Port == port
             && string.Equals(d.Host, host, StringComparison.OrdinalIgnoreCase) && string.Equals(d.Username, user, StringComparison.Ordinal));
         /* Reconnecting to the same one-off server keeps its slot, so the password given this session still works. */
-        if (profile == null && _profile is { OneOffId: not null } same && same.Protocol == protocol && same.Port == port
+        if (profile == null && _profile is { OneOffId: not null, ViaPc: null } same && same.Protocol == protocol && same.Port == port
             && string.Equals(same.Host, host, StringComparison.OrdinalIgnoreCase) && same.Username == user)
             profile = same;
         if (profile == null)

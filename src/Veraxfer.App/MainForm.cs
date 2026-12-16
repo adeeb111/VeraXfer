@@ -49,6 +49,8 @@ internal sealed partial class MainForm : Form
     private readonly DestinationsView _destinations;
     private readonly HistoryView _history;
     private readonly CertificatesView _certificates;
+    private readonly RemoteView _remote;
+    private readonly Veraxfer.Engine.Remote.RemoteLink _deskLink = new();
     private readonly System.Windows.Forms.Timer _politeTimer = new() { Interval = 1000 };
     /* Config backups that are due run in the background; checked every 10 minutes and once soon after start. */
     private readonly System.Windows.Forms.Timer _backupTimer = new() { Interval = 2 * 60 * 1000 };
@@ -91,7 +93,8 @@ internal sealed partial class MainForm : Form
         _broker = new SecretBroker(_store) { Ask = AskSecret };
         _manager.Secrets = _broker;
         _manager.HostKeys.ApproveNewHost = ApproveHost;
-        _manager.TargetFactory = DeliveryTargets.Factory(_manager.Secrets, _manager.HostKeys, _manager.UploadLimiter, _manager.Limiter);
+        var gateway = new Veraxfer.Engine.Remote.RemoteGateway(_deskLink, () => RemoteView.StartDesk(_deskLink));
+        _manager.TargetFactory = DeliveryTargets.Factory(_manager.Secrets, _manager.HostKeys, _manager.UploadLimiter, _manager.Limiter, gateway);
         _manager.ReadSignature = CodeSignature.Read;
         /* Unfinished transfers are saved as they change and come back next time (restored once the window exists). */
         _manager.KeepQueue = true;
@@ -106,6 +109,15 @@ internal sealed partial class MainForm : Form
         _destinations.DeploymentRequested += (_, _) => OpenDeploymentStudio(null);
         _history = new HistoryView(_manager);
         _certificates = new CertificatesView(_manager);
+        _remote = new RemoteView(_manager, _deskLink);
+        _remote.BrowseRequested += (_, p) =>
+        {
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Show();
+            Activate();
+            ShowSection("Explorer");
+            _explorer.OpenServer(p);
+        };
 
         BuildNav();
         BuildHeader();
@@ -120,6 +132,7 @@ internal sealed partial class MainForm : Form
 
         _statusBar.StopLabClicked += async (_, _) => await _lab.StopAsync("Stopped.");
         _lab.StateChanged += (_, _) => UpdateStatusBar();
+        _remote.StateChanged += (_, _) => UpdateStatusBar();
         _statusBar.LabClicked += (_, _) => ShowLab();
         /* From transfer threads: never throws back into a transfer, even while the window closes. */
         _manager.JobAdded += (_, job) => PostToWindow(() => AddRow(job));
@@ -149,6 +162,7 @@ internal sealed partial class MainForm : Form
         Load += (_, _) =>
         {
             _manager.RestoreQueue();
+            _remote.TidyAtStart();
             RemoteEdit.CleanLeftovers(_manager.Jobs.Select(j => j.LocalPath));
             NativeHost.RepairIfMoved();
             /* Certificate reminders: shortly after start, then every 6 hours. */
@@ -208,6 +222,7 @@ internal sealed partial class MainForm : Form
     {
         ("Transfers", "Transfers", Glyph.Download), ("Explorer", "Explorer", Glyph.Folder), ("Network", "Network", Glyph.Globe),
         ("Destinations", "Servers", Glyph.Cloud), ("History", "History", Glyph.History), ("Certificates", "Certs", Glyph.Certificate),
+        ("Remote", "Remote", Glyph.Remote),
     };
 
     private void BuildNav()
@@ -429,13 +444,14 @@ internal sealed partial class MainForm : Form
         _sections["Destinations"] = _destinations;
         _sections["History"] = _history;
         _sections["Certificates"] = _certificates;
+        _sections["Remote"] = _remote;
         foreach (var c in _sections.Values) { c.Dock = DockStyle.Fill; c.Visible = false; _content.Controls.Add(c); }
     }
 
     private void ShowSection(string section)
     {
         _section = section;
-        _title.Text = section == "Destinations" ? "Servers" : section;
+        _title.Text = section switch { "Destinations" => "Servers", "Remote" => "Remote control", _ => section };
         foreach (var (name, b) in _navButtons) b.Selected = name == section;
         foreach (var (name, c) in _sections) c.Visible = name == section; /* instant switch, no animation */
         if (section == "Destinations") _destinations.Reload();
@@ -824,6 +840,7 @@ internal sealed partial class MainForm : Form
         {
             $"{jobs.Count} transfer{(jobs.Count == 1 ? "" : "s")} · {jobs.Count(j => j.State is JobState.Running or JobState.Delivering)} running · {jobs.Count(j => j.State == JobState.Queued)} queued",
         };
+        if (_remote.Summary is { } remote) parts.Insert(0, remote);
         if (_diskText.Length > 0) parts.Add(_diskText);
         /* Free space and the adapter are read away from the window: a sleeping network drive or a slow adapter list
            can take seconds, and the window must not stop while it does. */
@@ -1176,6 +1193,8 @@ internal sealed partial class MainForm : Form
     {
         /* The lab server stops with the app, whichever bottom tab was showing. */
         _lab.Dispose();
+        /* So does remote control: nobody stays connected to a PC whose VeraXfer is closed. */
+        _remote.Dispose();
         foreach (var w in _folderWatches) w.Dispose();
         /* A reminder still showing would otherwise leave its icon in the tray until the mouse passes over it. */
         foreach (var b in _balloons.ToList()) b.Dispose();
