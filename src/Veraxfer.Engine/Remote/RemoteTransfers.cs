@@ -167,6 +167,7 @@ public sealed class RemoteTransfers : IDisposable
         var here = _manager.Settings.DefaultFolder;
         Directory.CreateDirectory(here);
         await using var target = Open(from);
+        await target.PreflightAsync(0, CancellationToken.None).ConfigureAwait(false);
         var count = 0;
         async Task Walk(string remote, string local, int depth)
         {
