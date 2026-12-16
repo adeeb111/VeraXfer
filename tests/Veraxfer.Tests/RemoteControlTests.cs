@@ -106,7 +106,11 @@ public sealed class RemoteControlTests : IDisposable
         _listener.Stop();
         _off.Dispose();
         _me.Dispose();
-        foreach (var f in Directory.GetFiles(_dir, "*", SearchOption.AllDirectories)) File.Delete(f);
+        /* VeraXfer may still be writing its history down; Windows doesn't let that file go until it is done. */
+        foreach (var f in Directory.GetFiles(_dir, "*", SearchOption.AllDirectories))
+            for (var i = 0; ; i++)
+                try { File.Delete(f); break; }
+                catch (IOException) when (i < 50) { Thread.Sleep(100); }
         foreach (var d in Directory.GetDirectories(_dir, "*", SearchOption.AllDirectories).OrderByDescending(d => d.Length)) Directory.Delete(d);
         Directory.Delete(_dir);
     }
@@ -947,7 +951,11 @@ public sealed class RemoteControlTests : IDisposable
             await EndAsync(v.Manager.Jobs[^1]);
             Assert.Equal(RemoteCheckLevel.Verified, v.Manager.Jobs[^1].Deliveries[0].Check);
             Assert.NotNull(keys.Known(server.KeyHost, r.Port));
+            string? said = null;
+            v.Transfers.Said += (_, words) => said = words;
             await v.Transfers.DoAsync(new RemoteWant("fetch", "", Array.Empty<string>(), new[] { r }, new[] { r.Folder + "/image.bin" }));
+            Assert.Null(said);
+            Assert.Equal(JobKind.RemoteFetch, v.Manager.Jobs[^1].Kind);
             await EndAsync(v.Manager.Jobs[^1]);
         }
         Assert.Equal(3, Directory.GetFiles(v.Here, "image*.bin").Length);
