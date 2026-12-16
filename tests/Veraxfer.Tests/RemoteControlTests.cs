@@ -788,7 +788,7 @@ public sealed class RemoteControlTests : IDisposable
         public void Dispose() { Transfers.Dispose(); Manager.Dispose(); Link.Dispose(); }
     }
 
-    private static byte[] Noise(int size) { var b = new byte[size]; new Random(size).NextBytes(b); return b; }
+    private static byte[] Noise(int size) => System.Security.Cryptography.RandomNumberGenerator.GetBytes(size);
 
     private static async Task EndAsync(TransferJob j)
     {
@@ -983,11 +983,10 @@ public sealed class RemoteControlTests : IDisposable
     [Fact]
     public void Joined_tiles_cover_every_change_exactly_once()
     {
-        var r = new Random(7);
         for (var round = 0; round < 300; round++)
         {
-            int w = r.Next(1, 700), h = r.Next(1, 700), across = (w + 63) / 64, down = (h + 63) / 64;
-            var dirty = Enumerable.Range(0, across * down).Select(_ => r.Next(3) > 0).ToArray();
+            int w = System.Security.Cryptography.RandomNumberGenerator.GetInt32(1, 700), h = System.Security.Cryptography.RandomNumberGenerator.GetInt32(1, 700), across = (w + 63) / 64, down = (h + 63) / 64;
+            var dirty = Enumerable.Range(0, across * down).Select(_ => System.Security.Cryptography.RandomNumberGenerator.GetInt32(3) > 0).ToArray();
             var seen = new int[across * down];
             foreach (var a in FrameMaker.Join(dirty, across, down, w, h))
             {
