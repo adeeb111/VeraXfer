@@ -3,6 +3,7 @@ using System.Reflection;
 using Veraxfer.Engine.Download;
 using Veraxfer.Engine.Jobs;
 using Veraxfer.Engine.Links;
+using Veraxfer.Engine.Web;
 
 /* vxcli: the VeraXfer engine from a command line or a script.
    Exit codes: 0 done, 1 failed, 2 wrong usage, 3 hash mismatch, 4 paused (Ctrl+C), 5 partly delivered.
@@ -28,6 +29,14 @@ var commands = new Dictionary<string, (string[] Values, string[] Flags, string H
         "vxcli release <owner/repo or GitHub link> [--tag <tag>]\n" +
         "  List the files of a GitHub release (latest unless --tag) with their SHA-256 when one is found: name, size, sha256, address.\n" +
         "  vxcli get <address> then checks that SHA-256 by itself."),
+    ["web"] = (new[] { "--out", "--scope", "--path", "--host", "--pages", "--depth", "--size", "--skip", "--render", "--limit" },
+        new[] { "--quiet", "--update", "--local", "--ignore-robots", "--restart" },
+        "vxcli web get <url> --out <file.brickweb> [--scope site|page] [--path /docs/]... [--host docs.example.com]... [--pages <n>] [--depth <n>]\n" +
+        "          [--size <MB>] [--skip images,styles,fonts,documents,video,audio] [--render auto|never|always] [--update] [--restart] [--local] [--ignore-robots] [--limit <Mbps>]\n" +
+        "  Capture a website you own or may copy into one file that PDFBrick opens offline. Stopped? The same command goes on where it was; --restart starts over.\n" +
+        "  --update adds a new version to an existing file. --local allows a website on your own network. Exit 5: made, but something is missing (listed).\n" +
+        "vxcli web check <file.brickweb>  |  vxcli web extract <file.brickweb> --out <new folder>\n" +
+        "  Check every file inside against its SHA-256, or write the website out as ordinary files."),
     ["verify-receipt"] = (new[] { "--key" }, new[] { "--quiet" },
         "vxcli verify-receipt <receipt.json> [--key <public key or key ID>]\n" +
         "  Check a signed receipt. Exit 0 only if the signature is good and from --key; 6 if it is good but no --key\n" +
@@ -108,6 +117,100 @@ if (command == "sums")
         return bad > 0 ? Mismatch : problems.Count == 0 && results.Count > 0 ? Ok : Failed;
     }
     catch (OperationCanceledException) { return Paused; }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+    {
+        Console.Error.WriteLine("vxcli: " + ex.Message);
+        return Failed;
+    }
+}
+
+if (command == "web")
+{
+    if (positional.Count != 2 || positional[0] is not ("get" or "check" or "extract")) return Fail("Use: vxcli web get <url> --out <file>, vxcli web check <file> or vxcli web extract <file> --out <folder>.");
+    using var cancel = new CancellationTokenSource();
+    var asked = 0;
+    Console.CancelKeyPress += (_, e) => { if (++asked > 1) return; e.Cancel = true; cancel.Cancel(); };
+    try
+    {
+        if (positional[0] != "get")
+        {
+            if (!File.Exists(positional[1])) return Fail($"No file {positional[1]}.");
+            using var site = await BrickWebFile.OpenAsync(positional[1], cancel.Token);
+            if (positional[0] == "extract")
+            {
+                if (Last("--out") is not { } to) return Fail("web extract needs --out <folder>.");
+                await site.ExtractAsync(to, cancel.Token);
+                Console.WriteLine($"Folder: {Path.GetFullPath(to)}");
+                return Ok;
+            }
+            var damaged = await site.VerifyAsync(null, cancel.Token);
+            foreach (var p in damaged) Console.WriteLine("DAMAGED  " + p);
+            foreach (var m in site.Index.Missing) Console.WriteLine($"MISSING  {m.Url}  {m.Reason}");
+            Console.WriteLine($"{site.Manifest.Name}: {site.Index.Files.Count} files, {site.Manifest.Versions.Count + 1} version(s), {damaged.Count} damaged, {site.Index.Missing.Count} not captured.");
+            return damaged.Count > 0 ? Mismatch : Ok;
+        }
+
+        if (!Uri.TryCreate(positional[1].Contains("://", StringComparison.Ordinal) ? positional[1] : "https://" + positional[1], UriKind.Absolute, out var site0) || site0.Scheme is not ("http" or "https"))
+            return Fail($"'{positional[1]}' is not an http or https address.");
+        if (Last("--out") is not { } output) return Fail("web get needs --out <file.brickweb>.");
+        if (!output.EndsWith(BrickWeb.Extension, StringComparison.OrdinalIgnoreCase)) output += BrickWeb.Extension;
+        int Whole(string option, int otherwise) => Last(option) is not { } t ? otherwise
+            : int.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0 ? n : throw new ArgumentException($"{option} must be a whole number above 0.");
+        var kinds = new Dictionary<string, WebKind>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["images"] = WebKind.Image, ["styles"] = WebKind.Style, ["fonts"] = WebKind.Font, ["documents"] = WebKind.Document, ["video"] = WebKind.Video, ["audio"] = WebKind.Audio,
+        };
+        var skip = (All("--skip") ?? new()).SelectMany(s => s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Select(s => kinds.TryGetValue(s, out var k) ? k : throw new ArgumentException($"--skip doesn't know '{s}'. It knows: {string.Join(", ", kinds.Keys)}.")).ToList();
+        var paths = All("--path");
+        var options = new CaptureOptions
+        {
+            Start = site0, Output = output, Paths = paths ?? new(), Hosts = All("--host") ?? new(), Skip = skip,
+            Scope = (Last("--scope") ?? "site").ToLowerInvariant() switch
+            {
+                "page" when paths == null => CaptureScope.Page,
+                "site" => paths != null ? CaptureScope.Paths : CaptureScope.Site,
+                "page" => throw new ArgumentException("--path goes with a whole website, not with --scope page."),
+                _ => throw new ArgumentException("--scope is site or page."),
+            },
+            MaxPages = Whole("--pages", 200), MaxDepth = Whole("--depth", 10), MaxBytes = Whole("--size", 1000) * 1_000_000L,
+            Render = (Last("--render") ?? "auto").ToLowerInvariant() switch
+            {
+                "auto" => RenderPages.WhenNeeded, "never" => RenderPages.Never, "always" => RenderPages.Always, _ => throw new ArgumentException("--render is auto, never or always."),
+            },
+            Update = flags.Contains("--update"), AllowLocal = flags.Contains("--local"), FollowRobots = !flags.Contains("--ignore-robots"), Generator = "VeraXfer " + version.Split('+')[0],
+        };
+        var limiter = new RateLimiter();
+        if (Last("--limit") is { } most)
+            limiter.LimitMbps = double.TryParse(most, NumberStyles.Float, CultureInfo.InvariantCulture, out var mbps) && mbps > 0 && !double.IsInfinity(mbps) ? mbps
+                : throw new ArgumentException("--limit must be a number above 0 in Mbps, written with a dot (e.g. 1.5).");
+        /* The same proxy as the app. */
+        var settings = Veraxfer.Engine.Store.Settings.Load();
+        NetworkProxy.Address = settings.Proxy == ProxyMode.Manual && NetworkProxy.TryParse(settings.ProxyAddress, out var proxy, out _) ? proxy : null;
+        NetworkProxy.Mode = settings.Proxy == ProxyMode.Manual && NetworkProxy.Address == null ? ProxyMode.System : settings.Proxy;
+        if (flags.Contains("--restart")) SiteCapture.Discard(output);
+        var last = DateTime.MinValue;
+        var progress = new Progress<CaptureProgress>(p =>
+        {
+            if (quiet || (DateTime.UtcNow - last).TotalMilliseconds < 250) return;
+            last = DateTime.UtcNow;
+            Console.Error.WriteLine($"{p.Phase,-8} {p.Pages} pages  {p.Files} files  {Size(p.Bytes)}  {p.Waiting} waiting  {p.Missing} missing  {p.Current}");
+        });
+        var r = await new SiteCapture(options, limiter).RunAsync(progress, cancel.Token);
+        foreach (var m in r.Missing) Console.WriteLine($"MISSING  {m.Url}  {m.Reason}{(m.From != null ? "  (on " + m.From + ")" : "")}");
+        if (r.RenderedPages > 0) Console.WriteLine($"Finished by a browser: {r.RenderedPages} page(s)");
+        if (r.PagesNeedingScripts > 0) Console.WriteLine($"May look empty offline: {r.PagesNeedingScripts} page(s) that build themselves with scripts{(r.WhyNotFinished is { Length: > 0 } w ? " (" + w + ")" : "")}");
+        if (r.Changes is { } c) Console.WriteLine(c.Any ? $"Changes: {c.Added} new, {c.Changed} changed, {c.Gone} gone" : "Changes: none, so the file was left as it is");
+        Console.WriteLine($"Captured: {r.Pages} pages, {r.Files} files, {Size(r.Bytes)} in {Size(r.FileSize)}{(r.SharedFiles > 0 ? $"; {r.SharedFiles} repeats kept once ({Size(r.SharedBytes)} saved)" : "")}");
+        Console.WriteLine($"File: {r.Path}");
+        return r.Missing.Count > 0 ? Partly : Ok;
+    }
+    catch (OperationCanceledException)
+    {
+        if (positional[0] == "get") Console.Error.WriteLine("vxcli: stopped. Run the same command to go on where it was.");
+        return Paused;
+    }
+    catch (ArgumentException ex) { return Fail(ex.Message); }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
     {
         Console.Error.WriteLine("vxcli: " + ex.Message);
