@@ -3849,11 +3849,11 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "3980012eac3ff7cdae35b42e75f12d2e767eb114"
+          "content": "d8bc2e5b668d60fed1de17dfa775934a94e0c0df"
         },
         {
           "alg": "SHA-256",
-          "content": "7caf0dcdf2dfdd81fc8c702ca583385ff0eeb9ceb0465311d6aa2c2944e3e272"
+          "content": "e1c9e45b6cfd6dcdb5d4a7db8f541a8c7e3939f95169e57d0570d54b936bcb7b"
         }
       ],
       "name": "/VeraXfer.dll",
@@ -6954,11 +6954,11 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "19c59c9190fd194265b5b89b85340b7c35ff6bc5"
+          "content": "8a17f46d9245747d647526ce3bb19e6e1b9e8b01"
         },
         {
           "alg": "SHA-256",
-          "content": "c21f5e4140a24308c8c24f253717df1450c87c595cec7e8d1cee77e666b59e60"
+          "content": "974bca081e2c364db0b0a2674e40f9e33d816b855faaa2c74c64deff48344abf"
         }
       ],
       "name": "/vxcli.dll",
@@ -9941,7 +9941,7 @@
         "value": "main"
       }
     ],
-    "timestamp": "2026-12-17T06:15:54Z",
+    "timestamp": "2026-12-17T13:34:16Z",
     "tools": {
       "components": [
         {
@@ -9963,7 +9963,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:ccf2a97a-6344-417b-b3b3-88670b28ef7e",
+  "serialNumber": "urn:uuid:c58c5967-3e8d-40db-b825-01ef3fd38676",
   "specVersion": "1.7",
   "version": 1
 }
