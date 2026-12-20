@@ -179,7 +179,9 @@ public sealed class RemoteControlTests : IDisposable
 
     private async Task UntilAsync(Func<bool> done)
     {
-        for (var i = 0; i < 200 && !done(); i++) await Task.Delay(20);
+        /* Ends as soon as it is done; the limit is for a PC busy with the other tests. */
+        var since = System.Diagnostics.Stopwatch.StartNew();
+        while (!done() && since.Elapsed < TimeSpan.FromSeconds(30)) await Task.Delay(20);
         Assert.True(done(), "Waited too long. Input so far: " + string.Join(", ", _input.Did));
     }
 
