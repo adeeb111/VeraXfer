@@ -28,6 +28,8 @@ internal static class Program
         if (args.Length > 0 && (args[0].StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)
                                 || (args.Length > 1 && args[1] == NativeHost.FirefoxId)))
             return NativeHost.Run(args);
+        /* Started by an AI app: VeraXfer's tools over stdin and stdout, passed to the open window. No window of its own. */
+        if (args.Length > 0 && args[0] == "--mcp") return McpHost.Run();
 
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => Crash(e.Exception, fatal: false);

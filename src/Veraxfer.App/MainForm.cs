@@ -171,6 +171,7 @@ internal sealed partial class MainForm : Form
             BeginInvoke(new Action(async () => { await Task.Delay(TimeSpan.FromSeconds(20)); await RemindCertificatesAsync(); await CheckReleasesAsync(); }));
             StartWatchFolders();
             _ = Task.Run(() => PipeServerAsync(_pipeCts.Token));
+            StartAgents();
             _clipboard = new ClipboardWatcher();
             _clipboard.Changed += (_, _) => OnClipboard();
             /* A damaged settings or history file is reported once, never silently reset. */

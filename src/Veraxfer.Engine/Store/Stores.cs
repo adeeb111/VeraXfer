@@ -275,6 +275,8 @@ public sealed class Settings
     public DateTime? ReleasesCheckedAt { get; set; }
     /// <summary>"source|new version" already shown, so each new release is mentioned once.</summary>
     public List<string> ReleasesShown { get; set; } = new();
+    /// <summary>What AI apps, agents and Ask may do (off until you choose).</summary>
+    public Agents.AgentAccess Agents { get; set; } = new();
 
     public static Settings Load() => JsonFile.LoadOr(AppPaths.Settings, () => new Settings());
     public void Save() => JsonFile.Save(AppPaths.Settings, this);

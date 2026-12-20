@@ -1,5 +1,6 @@
 using Veraxfer.App.Controls;
 using System.Drawing;
+using Veraxfer.Engine.Agents;
 using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Download;
 using Veraxfer.Engine.Jobs;
@@ -441,7 +442,8 @@ internal sealed class SettingsDialog : FormDialog
     private readonly DateTimePicker _from, _to;
     private readonly Label _browser;
 
-    private readonly ComboBox _units, _proxy, _browserRecipe, _clearAfter;
+    private readonly ComboBox _units, _proxy, _browserRecipe, _clearAfter, _agents;
+    private readonly CheckBox _agentsAsk;
     private static readonly (string Label, int? Hours)[] ClearChoices = { ("Never", null), ("After 1 hour", 1), ("After 1 day", 24), ("After 1 week", 168) };
     private readonly TextBox _proxyAddress;
 
@@ -546,6 +548,29 @@ internal sealed class SettingsDialog : FormDialog
         {
             using var dlg = new WatchFoldersDialog(_manager);
             if (dlg.ShowDialog(this) == DialogResult.OK) WatchFoldersChanged = true;
+        };
+        _agents = Field("AI apps and agents", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 });
+        _agents.Items.AddRange(new object[] { "Off", "Look only: transfers, servers, history", "Look and act: download and send" });
+        _agents.SelectedIndex = (int)s.Agents.Level;
+        Ui.Tip(_agents, "For AI apps on this PC (Claude, VS Code and others that use MCP). They reach VeraXfer only through this PC, never the network.");
+        _agentsAsk = Field("", new CheckBox { Text = "Ask me before each download or transfer they start", Checked = s.Agents.AskFirst, AutoSize = true });
+        var agentWarn = Field("", new Label { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, MaximumSize = new Size(360, 0) });
+        var agentSetup = Field("", Ui.Button("Copy setup for an AI app", width: 220, icon: Glyph.Copy));
+        void AgentText()
+        {
+            _agentsAsk.Enabled = _agents.SelectedIndex == (int)AgentLevel.Act;
+            agentWarn.Text = _agents.SelectedIndex != (int)AgentLevel.Act ? "Downloads go to your default folder. Files are sent only from there, only to servers you added."
+                : _agentsAsk.Checked ? "Downloads go to your default folder. Files are sent only from there, only to servers you added."
+                : "Not asking: an AI app can start downloads and send files from your default folder to your servers without you.";
+            agentWarn.ForeColor = _agents.SelectedIndex == (int)AgentLevel.Act && !_agentsAsk.Checked ? Theme.Warning : Theme.Muted;
+        }
+        _agents.SelectedIndexChanged += (_, _) => AgentText();
+        _agentsAsk.CheckedChanged += (_, _) => AgentText();
+        AgentText();
+        agentSetup.Click += (_, _) =>
+        {
+            Ui.TrySetClipboard(McpHost.SetupText());
+            agentWarn.Text = "Copied. Paste it into your AI app's MCP settings (for Claude: claude_desktop_config.json), then restart that app.";
         };
         var privacy = new LinkLabel { Text = "What VeraXfer keeps and sends", AutoSize = true, LinkColor = Theme.Accent, Margin = new Padding(0, 6, 0, 3) };
         privacy.LinkClicked += (_, _) => Shell.OpenUrl(new Uri("https://veraxfer.com/privacy.html"));
@@ -689,6 +714,8 @@ internal sealed class SettingsDialog : FormDialog
         s.SpeedInBits = _units.SelectedIndex == 1;
         s.BrowserRecipe = _browserRecipe.SelectedItem is Recipe recipe ? recipe.Name : null;
         s.WatchReleases = _releases.Checked;
+        s.Agents.Level = (AgentLevel)Math.Max(0, _agents.SelectedIndex);
+        s.Agents.AskFirst = _agentsAsk.Checked;
         s.ReleaseCheckDays = (int)_releaseDays.Value;
         s.Proxy = mode;
         s.ProxyAddress = string.IsNullOrWhiteSpace(_proxyAddress.Text) ? null : _proxyAddress.Text.Trim();

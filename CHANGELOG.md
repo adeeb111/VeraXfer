@@ -6,6 +6,12 @@
 - .NET 10 instead of .NET 8, which gets no more security fixes.
 - SSH.NET 2026.0.1: a hostile SFTP server can no longer use up the PC's memory.
 
+**AI apps and agents** (off by default)
+- AI apps on this PC (Claude, VS Code and others that use MCP) can list transfers, servers and history, and download, send, fetch, pause and resume. Settings › AI apps and agents: Off, Look only, or Look and act.
+- Each download or transfer they start waits for your yes. The question opens without taking the keyboard, and Allow works only after it has been in front of you for 1.5 seconds, so a key meant for another window never says yes.
+- Downloads go to your default folder. Files are sent only from there, and only to servers you added. On this PC only: no port, nothing over the network.
+- Settings › Copy setup for an AI app gives the lines to paste. The app runs `VeraXfer.exe --mcp`.
+
 **Remote control** (not yet through an independent security test)
 - Several of your PCs in one window: see, type, paste. Straight between your PCs, encrypted, no account.
 - Off by default, for a limited time, on one network. You choose what each PC may use, and change it any time.

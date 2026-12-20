@@ -1,0 +1,257 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Veraxfer.Engine.Agents;
+using Veraxfer.Engine.Delivery;
+using Veraxfer.Engine.Jobs;
+using Veraxfer.Engine.Store;
+using Xunit;
+
+namespace Veraxfer.Tests;
+
+/// <summary>AI apps and agents: what they may do at each level, and that everything goes through the engine with your yes.</summary>
+[Collection(AppDataCollection.Name)]
+public sealed class AgentTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "vx-agents-" + Guid.NewGuid().ToString("N"));
+    private readonly string _downloads;
+    private readonly Server _server = new();
+    private readonly JobManager _manager;
+    private readonly List<AgentAction> _asked = new();
+    private bool _say = true;
+
+    public AgentTests()
+    {
+        _downloads = Path.Combine(_dir, "Downloads");
+        Directory.CreateDirectory(_downloads);
+        Environment.SetEnvironmentVariable("VERAXFER_DATA", Path.Combine(_dir, "data"));
+        var settings = new Settings { DefaultFolder = _downloads, AutoFindHashes = false };
+        settings.Destinations.Add(new DestinationProfile { Name = "box", Host = "box.example", RemoteFolder = "/up" });
+        _manager = new JobManager(settings) { TargetFactory = _ => _server, ApplyCategoryRecipes = false };
+    }
+
+    /// <summary>A server that checks its files by SHA-256, as an SFTP server with a shell does.</summary>
+    private sealed class Server : MemTarget, IDeliveryTarget
+    {
+        Task<DestinationCapabilities> IDeliveryTarget.PreflightAsync(long neededBytes, CancellationToken ct) =>
+            Task.FromResult(new DestinationCapabilities(true, RemoteHashMethod.SshExecSha256, true, 1L << 40, "SHA256:test"));
+
+        Task<string?> IDeliveryTarget.RemoteSha256Async(string p, CancellationToken ct) =>
+            Task.FromResult(Files.TryGetValue(p, out var b) ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant() : null);
+    }
+
+    public void Dispose()
+    {
+        _manager.Dispose();
+        try { Directory.Delete(_dir, true); } catch (IOException) { }
+    }
+
+    private AgentDesk Desk(AgentLevel level, bool askFirst = true)
+    {
+        _manager.Settings.Agents = new AgentAccess { Level = level, AskFirst = askFirst };
+        return new AgentDesk(_manager, step => Task.FromResult(step()), (a, _) => { _asked.Add(a); return Task.FromResult(_say); });
+    }
+
+    private static JsonElement Args(object o) => JsonSerializer.SerializeToElement(o);
+    private static readonly JsonElement None = JsonSerializer.SerializeToElement(new { });
+
+    [Fact]
+    public async Task Off_by_default_and_nothing_answers()
+    {
+        Assert.Equal(AgentLevel.Off, new Settings().Agents.Level);
+        Assert.True(new Settings().Agents.AskFirst);
+        var desk = Desk(AgentLevel.Off);
+        Assert.Empty(desk.Allowed());
+        var r = await desk.CallAsync("list_transfers", None, default);
+        Assert.False(r.Ok);
+        Assert.Contains("turned off", r.Text);
+    }
+
+    [Fact]
+    public async Task Look_only_lists_but_cannot_act()
+    {
+        var desk = Desk(AgentLevel.Look);
+        Assert.DoesNotContain(desk.Allowed(), t => t.Needs == AgentLevel.Act);
+        var servers = await desk.CallAsync("list_servers", None, default);
+        Assert.True(servers.Ok);
+        Assert.Contains("box.example", servers.Text);
+        Assert.DoesNotContain("assword", servers.Text);
+        var r = await desk.CallAsync("download", Args(new { url = "https://example.com/a.zip" }), default);
+        Assert.False(r.Ok);
+        Assert.Contains("look only", r.Text);
+        Assert.Empty(_manager.Jobs);
+        Assert.Empty(_asked);
+    }
+
+    [Fact]
+    public async Task A_download_asks_first_and_goes_into_the_download_folder()
+    {
+        var desk = Desk(AgentLevel.Act);
+        _say = false;
+        var no = await desk.CallAsync("download", Args(new { url = "https://example.com/files/a.zip" }), default);
+        Assert.False(no.Ok);
+        Assert.Contains("didn't allow", no.Text);
+        Assert.Empty(_manager.Jobs);
+        _say = true;
+        var sha = new string('a', 64);
+        var yes = await desk.CallAsync("download", Args(new { url = "https://example.com/files/a.zip", sha256 = sha }), default);
+        Assert.True(yes.Ok, yes.Text);
+        Assert.Equal(2, _asked.Count);
+        Assert.Contains("example.com/files/a.zip", _asked[1].What);
+        var job = Assert.Single(_manager.Jobs);
+        _manager.Pause(job);
+        Assert.Equal(_downloads, job.Request!.OutputFolder);
+        Assert.Equal(sha, job.Request.ExpectedSha256);
+        Assert.True(job.Request.RequireSha256);
+        Assert.Contains(job.Id.ToString(), yes.Text);
+    }
+
+    [Theory]
+    [InlineData("file:///C:/Windows/win.ini")]
+    [InlineData("ftp://example.com/a")]
+    [InlineData("https://user:pass@example.com/a")]
+    [InlineData("not a link")]
+    public async Task Only_plain_web_addresses_are_downloaded(string url)
+    {
+        var desk = Desk(AgentLevel.Act);
+        var r = await desk.CallAsync("download", Args(new { url }), default);
+        Assert.False(r.Ok);
+        Assert.Empty(_manager.Jobs);
+        Assert.Empty(_asked);
+    }
+
+    [Theory]
+    [InlineData("..\\evil.exe")]
+    [InlineData("sub/evil.exe")]
+    [InlineData("C:\\Windows\\evil.exe")]
+    [InlineData("con?.txt")]
+    public async Task A_download_name_is_a_plain_name(string name)
+    {
+        var desk = Desk(AgentLevel.Act);
+        var r = await desk.CallAsync("download", Args(new { url = "https://example.com/a.zip", name }), default);
+        Assert.False(r.Ok);
+        Assert.Empty(_manager.Jobs);
+    }
+
+    [Fact]
+    public async Task Files_are_sent_only_from_the_download_folder()
+    {
+        var desk = Desk(AgentLevel.Act, askFirst: false);
+        var outside = Path.Combine(_dir, "secret.txt");
+        File.WriteAllText(outside, "x");
+        foreach (var file in new[] { outside, Path.Combine(_downloads, "..", "secret.txt"), "secret.txt", Path.Combine(_downloads, "missing.txt") })
+        {
+            var r = await desk.CallAsync("send", Args(new { file, servers = new[] { "box" } }), default);
+            Assert.False(r.Ok, file);
+        }
+        Assert.Empty(_manager.Jobs);
+    }
+
+    [Fact]
+    public async Task Files_go_only_to_servers_you_added()
+    {
+        var desk = Desk(AgentLevel.Act, askFirst: false);
+        var file = Path.Combine(_downloads, "report.txt");
+        File.WriteAllText(file, "hello");
+        var r = await desk.CallAsync("send", Args(new { file, servers = new[] { "attacker.example" } }), default);
+        Assert.False(r.Ok);
+        Assert.Contains("no server", r.Text);
+        Assert.Empty(_manager.Jobs);
+    }
+
+    [Fact]
+    public async Task A_file_is_sent_through_the_engine_and_wait_follows_it()
+    {
+        var desk = Desk(AgentLevel.Act);
+        var file = Path.Combine(_downloads, "report.txt");
+        File.WriteAllText(file, "hello");
+        var r = await desk.CallAsync("send", Args(new { file, servers = new[] { "box" } }), default);
+        Assert.True(r.Ok, r.Text);
+        Assert.Contains("box", Assert.Single(_asked).What);
+        var id = JsonNode.Parse(r.Text)!["id"]!.GetValue<string>();
+        var done = await desk.CallAsync("wait", Args(new { id, seconds = 30 }), default);
+        Assert.True(done.Ok, done.Text);
+        Assert.True("Completed" == JsonNode.Parse(done.Text)!["state"]!.GetValue<string>(), done.Text);
+        Assert.Equal("hello", Encoding.UTF8.GetString(_server.Files["/up/report.txt"]));
+    }
+
+    [Fact]
+    public async Task Bad_arguments_are_answered_not_thrown()
+    {
+        var desk = Desk(AgentLevel.Act);
+        foreach (var (tool, args) in new (string, JsonElement)[]
+                 {
+                     ("transfer", Args(new { id = "x" })), ("transfer", Args(new { id = Guid.NewGuid().ToString() })), ("transfer", None),
+                     ("download", Args(new { url = 5 })), ("send", Args(new { file = "C:\\a", servers = "box" })), ("list_transfers", Args(new { limit = "lots" })),
+                     ("nope", None), ("list_servers", Args(new[] { 1 })),
+                 })
+            Assert.False((await desk.CallAsync(tool, args, default)).Ok, tool);
+    }
+
+    // ---- MCP -------------------------------------------------------------------------------------------------------------
+
+    private static async Task<List<JsonObject>> Mcp(string input, Func<JsonObject, CancellationToken, Task<JsonObject?>> ask)
+    {
+        var output = new StringWriter();
+        await new McpServer(ask, "test").RunAsync(new MemoryStream(Encoding.UTF8.GetBytes(input)), output, default);
+        return output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => (JsonObject)JsonNode.Parse(l)!).ToList();
+    }
+
+    [Fact]
+    public async Task Speaks_mcp_and_a_bad_message_does_not_end_it()
+    {
+        var huge = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\",\"pad\":\"" + new string('x', McpServer.MaxMessage + 10) + "\"}";
+        var input = string.Join("\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+            "not json",
+            huge,
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_servers\",\"arguments\":{}}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"list_servers\",\"arguments\":[1]}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"what\"}") + "\n";
+        var replies = await Mcp(input, (req, _) => Task.FromResult<JsonObject?>(req["list"] != null
+            ? new JsonObject { ["tools"] = new JsonArray(new JsonObject { ["name"] = "list_servers", ["description"] = "d", ["acts"] = false, ["inputSchema"] = new JsonObject { ["type"] = "object" } }) }
+            : new JsonObject { ["ok"] = true, ["text"] = "[]" }));
+        JsonObject Id(int n) => replies.Single(r => r["id"]?.GetValue<int>() == n);
+        Assert.Equal("2025-03-26", Id(1)["result"]!["protocolVersion"]!.GetValue<string>());
+        Assert.Equal(-32700, replies.Single(r => r["error"]?["code"]?.GetValue<int>() == -32700)["error"]!["code"]!.GetValue<int>());
+        Assert.Contains(replies, r => r["error"]?["code"]?.GetValue<int>() == -32600);
+        Assert.Equal("list_servers", Id(2)["result"]!["tools"]![0]!["name"]!.GetValue<string>());
+        Assert.True(Id(2)["result"]!["tools"]![0]!["annotations"]!["readOnlyHint"]!.GetValue<bool>());
+        Assert.False(Id(3)["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(-32602, Id(4)["error"]!["code"]!.GetValue<int>());
+        Assert.Equal(-32601, Id(5)["error"]!["code"]!.GetValue<int>());
+        Assert.DoesNotContain(replies, r => r["id"]?.GetValue<int>() == 9);
+        Assert.Equal(7, replies.Count);
+    }
+
+    [Fact]
+    public async Task When_VeraXfer_is_not_open_the_agent_is_told()
+    {
+        var replies = await Mcp("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"list_servers\"}}\n",
+            (_, _) => Task.FromResult<JsonObject?>(null));
+        var result = replies.Single()["result"]!;
+        Assert.True(result["isError"]!.GetValue<bool>());
+        Assert.Contains("isn't open", result["content"]![0]!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task The_pipe_carries_a_call_to_the_desk_and_back()
+    {
+        var desk = Desk(AgentLevel.Look);
+        var name = "VeraXfer.Agents.test." + Guid.NewGuid().ToString("N");
+        using var stop = new CancellationTokenSource();
+        var serving = AgentPipe.ServeAsync(name, desk, stop.Token);
+        var tools = await AgentPipe.AskAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(10), default);
+        Assert.Equal(desk.Allowed().Count, tools!["tools"]!.AsArray().Count);
+        var call = await AgentPipe.AskAsync(name, new JsonObject { ["call"] = "list_servers", ["args"] = new JsonObject() }, TimeSpan.FromSeconds(10), default);
+        Assert.True(call!["ok"]!.GetValue<bool>());
+        Assert.Contains("box", call["text"]!.GetValue<string>());
+        var bad = await AgentPipe.AnswerAsync("[1,2", desk, default);
+        Assert.False(bad["ok"]!.GetValue<bool>());
+        stop.Cancel();
+        await serving;
+        Assert.Null(await AgentPipe.AskAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(2), default));
+    }
+}
