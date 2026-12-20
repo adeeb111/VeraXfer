@@ -12,6 +12,8 @@
     <ApplicationIcon>assets\veraxfer.ico</ApplicationIcon>
     <!-- lets the Linux security jobs restore and inventory this Windows app (no effect on Windows builds) -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- For controls edited in Visual Studio's form designer: how it should save each property. No window here is made with it. -->
+    <NoWarn>$(NoWarn);WFO1000</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <!-- AdeeboMeter's exact Barlow files (SIL OFL 1.1), embedded and loaded in-process; nothing is installed. -->
