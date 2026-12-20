@@ -6,6 +6,8 @@ Network-aware download and delivery manager for Windows 10 and 11. Free and open
 - ✅ **Verify** every file with SHA-256
 - 📤 **Deliver** to SFTP, SCP, FTP/FTPS, shares, WebDAV or S3, checked at the other end
 - 🚀 **Deploy** an image to a group of devices: canary first, rollback per device
+- 🖥️ **Control** your other PCs, and the routers behind them, straight and encrypted (new, not yet independently tested)
+- 🌐 **Save** a website you may copy into one file: `vxcli web get`
 - 🔒 No admin rights, no telemetry, passwords stay with you
 
 **Get it:** [veraxfer.com](https://veraxfer.com) · [latest release](https://github.com/adeeb111/VeraXfer/releases/latest)

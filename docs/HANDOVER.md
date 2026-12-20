@@ -1,4 +1,4 @@
-# Handover, 2026-12-16
+# Handover, 2026-12-20
 
 For the coding session that takes over. Rules are in [CLAUDE.md](../CLAUDE.md).
 
@@ -40,10 +40,15 @@ Security: [docs/security/REMOTE-CONTROL.md](security/REMOTE-CONTROL.md) (boundar
 | Proven automatically | Not proven |
 |---|---|
 | Pairing, a certificate swap and somebody in between (real TLS, also on Windows) | **Two real PCs, real firewall prompt** |
-| Every right on its own, changed during a session | The Remote screen and its dialogs: they compile, nobody has clicked them |
+| The app opens, shows every section and closes (every push); a 60 MB download by hand | 150% scaling; sleep and wake; the hand-off from Firefox |
+| Every right on its own, changed during a session | The Remote page and its dialogs open and fit at 100% and 125%; nobody has used them with a second PC |
 | 80 MB pause and resume through the real `JobManager`; folders both ways | Multi-gigabyte files over a real network |
 | VeraXfer's SFTP and SCP through a PC to a real SSH server (Linux CI) | FTP through a PC; a real SR OS router; SFTP absent on a router |
 | ConPTY, screen grab, DPAPI on a Windows runner | ssh.exe in the ConPTY; the console cable; mouse and keyboard on a desktop |
+
+Found on 2026-12-20 by starting the app for the first time since the redesign: it crashed at start, and no test noticed
+because none opened it on a push. `quick-check` now does. Windows that size themselves go through `Ui.SizeTo`, text boxes
+are `TextField`: plain pixels and plain `TextBox` cut text off at 125%.
 
 One lesson worth keeping: repeated CI runs showed downloads losing their last bytes now and then (the hash check refused
 them, nothing damaged was kept). Cause: closing a socket with something unread. `Wire.LeaveAsync` and `Wire.JoinAsync`
@@ -63,9 +68,7 @@ are the only places that end a connection; keep it so. `The_last_bytes_always_ar
 
 1. The two-PC run above; fix what it shows.
 2. Independent security test, starting at the list at the end of REMOTE-CONTROL.md.
-3. Put xterm.js in the SBOM and the scan.
-4. Run the full CI (it runs on `main`, pull requests and on demand) and the security scan on this branch.
-5. Then release, all together. README, START-HERE and the Theory of Everything PDF don't describe the new parts yet.
+3. Then release, all together, once the full CI is green on that commit (it runs on `main`, pull requests and on demand).
 
 Parked by the owner: Web Capture screen, Mac/Linux package of `vxcli`. Missing on purpose: control between different
 networks without a VPN (needs a small server), phone, sound, second monitor, lock screen, starting by itself after a reboot.
@@ -79,7 +82,7 @@ python3 tools/ci_checks.py
 ```
 
 `quick-check` runs on every pushed branch except `main`: Linux (build, all tests, an SSH server of its own) and Windows
-(remote control tests). The SFTP-through-a-PC test needs `VX_VIA_*`; see `quick.yml`.
+(the app opens, remote control and Web Capture tests). The SFTP-through-a-PC test needs `VX_VIA_*`; see `quick.yml`.
 
 The owner wants: plain words, no sugar-coating, short text on screen, the restrained palette, fixes at the cause, and to be
 asked before a release or a package is made.

@@ -230,6 +230,22 @@ SLIDES = [
                     ("", "user", "Imports", "Sites from FileZilla, WinSCP and PuTTY. Never their passwords."),
                     ("", "globe", "Proxies", "SOCKS5 or HTTP for SFTP and FTP; FTP active mode.")])),
 
+    slide("Coming next · Remote control", "Your other PCs, and what is behind them.",
+          cards(3, [("a", "user", "See, type, paste", "Several of your PCs in one window. Straight between them, encrypted, no account."),
+                    ("", "lock", "Off until you turn it on", "For 30 minutes, 2 or 8 hours, on one network. Always off when VeraXfer opens."),
+                    ("", "key", "Same code on both screens", "The first time you compare six digits and press Allow on the PC being controlled."),
+                    ("", "shield", "You choose its rights", "Mouse, paste, files, routers: each on its own, changed any time. A bar with Stop stays on screen."),
+                    ("", "layers", "One transfer engine", "A PC is a server like any other: queue, resume, SHA-256, backups."),
+                    ("", "server", "Routers behind a PC", "SSH, Telnet or console cable; files with SFTP, SCP or FTP through that PC.")])
+          + '<p class="note">Not yet through an independent security test, nor released.</p>'),
+
+    slide("Coming next · Web Capture", "A website in one file.",
+          steps([("Fetch", "a page or a whole site you own or may copy"),
+                 ("Check", "every address, also after a redirect"),
+                 ("Pack", "one .brickweb file, each part with its SHA-256"),
+                 ("Open", "offline, in PDFBrick")],
+                "Command line so far: <code>vxcli web get &lt;url&gt; --out site.brickweb</code>. Stopped halfway? The same command goes on where it was.")),
+
     slide("Prove", "Show someone the file is the one you sent.",
           cards(3, [("a", "shield", "Signed receipts", "The History record plus an ECDSA P-256 signature. Any change breaks it."),
                     ("", "key", "File Passport", "A readable page that carries the receipt; checked against its own contents."),
@@ -274,11 +290,11 @@ SLIDES = [
 
     slide("How it's checked", "If it isn't tested, it isn't done.",
           f"""<div class="stats">
-            <div><span class="big">353</span><span>tests pass</span><i class="mini"><b style="width:96%"></b></i></div>
-            <div><span class="big">16</span><span>need a live server, skipped in CI</span><i class="mini"><b style="width:4%"></b></i></div>
+            <div><span class="big">522</span><span>tests pass</span><i class="mini"><b style="width:96%"></b></i></div>
+            <div><span class="big">17</span><span>need a live server or a special setup</span><i class="mini"><b style="width:4%"></b></i></div>
             <div><span class="big">0</span><span>failed</span></div></div>"""
           + cards(3, [("", "code", "Build rules", "Security rules are build errors; no comment after code on a line."),
-                      ("", "check", "Quick CI", "Every push: build and all the tests, with a hang time limit."),
+                      ("", "check", "Quick CI", "Every push: build, all the tests, and the app is opened on Windows."),
                       ("a", "box", "Full CI", "On a PR: the package and installer, then the package itself is started.")])),
 
     slide("Honest limits", "Known, and on the list.",

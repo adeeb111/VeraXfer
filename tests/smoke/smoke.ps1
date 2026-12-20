@@ -80,9 +80,9 @@ if (-not $StartOnly) {
 # The live "What's happening" window for the running download: Enter on it in the list. (The button for it is in the
 # details panel, which a small screen like the CI's doesn't have room for.)
 Add-Type -Namespace Smoke -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'
-# UI Automation sees the list as a pane without a name; of the large panes only the list does anything with Enter.
-$panes = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Pane)
-foreach ($e in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $panes)) { if ($e.Current.BoundingRectangle.Height -gt 250) { [Smoke.Keys]::PostMessage([IntPtr]$e.Current.NativeWindowHandle, 0x100, [IntPtr]0x0D, [IntPtr]::Zero) | Out-Null } }
+# What UI Automation calls the list differs between PowerShell versions, so by size: of the large parts only the list does
+# anything with Enter.
+foreach ($e in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { if ($e.Current.NativeWindowHandle -ne 0 -and $e.Current.BoundingRectangle.Height -gt 250) { [Smoke.Keys]::PostMessage([IntPtr]$e.Current.NativeWindowHandle, 0x100, [IntPtr]0x0D, [IntPtr]::Zero) | Out-Null; $c = $e.Current; Write-Host "STEP: Enter to $($c.ControlType.ProgrammaticName) '$($c.Name)' $($c.BoundingRectangle)" } }
 Start-Sleep -Seconds 3
 Alive $p
 Shot "inspector"

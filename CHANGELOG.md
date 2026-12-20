@@ -12,6 +12,11 @@
 **Web Capture** (command line so far)
 - `vxcli web get` saves a website you may copy into one `.brickweb` file that PDFBrick opens offline.
 
+**Fixed**
+- Test builds since the new layout closed at start, and could log an error on closing.
+- Buttons and text cut off at 125% in many windows. "Use my Windows sign-in" was hidden at 100%.
+- Web Capture could lose a file that many addresses on a page share.
+
 ## [0.2.1] - 2026-12-02
 
 **Deployment Studio**
