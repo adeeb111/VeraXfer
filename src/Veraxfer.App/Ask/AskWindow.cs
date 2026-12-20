@@ -66,22 +66,30 @@ internal sealed class AskWindow : Form
 
     // ---- the page ------------------------------------------------------------------------------------------------------
 
-    /// <summary>The page: the copy inside VeraXfer.exe, unpacked once per build into the data folder. A folder named ask beside
-    /// the exe is used only by a build that has no copy inside (a developer's), so one dropped there can't replace it.</summary>
-    public static string? Folder()
+    /// <summary>The page: the copy inside VeraXfer.exe, unpacked into the data folder (MindBot's files once per MindBot
+    /// version, the page's own once per build: PageCopy). Null when it couldn't be.</summary>
+    public static PageSite? Folder()
     {
-        lock (UnpackGate) _unpacked ??= Unpack();
-        if (_unpacked != null) return _unpacked;
-        var here = Path.Combine(AppContext.BaseDirectory, "ask");
-        return File.Exists(Path.Combine(here, "index.html")) ? here : null;
+        lock (UnpackGate) return _unpacked ??= Unpack();
     }
     private static readonly object UnpackGate = new();
-    private static string? _unpacked;
+    private static PageSite? _unpacked;
 
-    internal static string? Unpack()
+    /// <summary>Unpacks the page in the background, so Ask opens at once the first time.</summary>
+    public static void Warm() => _ = Task.Run(() =>
+    {
+        try { Folder(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AskLog.Write("page folder: " + ex.Message); }
+    });
+
+    internal static PageSite? Unpack()
     {
         using var rs = typeof(AskWindow).Assembly.GetManifestResourceStream("VeraXfer.ask.zip");
-        return rs == null ? null : PageCopy.Unpack(rs, Path.Combine(AppPaths.Root, "ask-page"), AskLog.Write);
+        if (rs == null) return null;
+        var sw = Stopwatch.StartNew();
+        var site = PageCopy.Unpack(rs, Path.Combine(AppPaths.Root, "ask-page"), AskLog.Write);
+        AskLog.Write($"page ready in {sw.ElapsedMilliseconds} ms");
+        return site;
     }
 
     protected override void OnShown(EventArgs e)
@@ -89,21 +97,21 @@ internal sealed class AskWindow : Form
         base.OnShown(e);
         _ = Task.Run(() =>
         {
-            string? f = null;
+            PageSite? f = null;
             try { f = Folder(); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AskLog.Write("page folder: " + ex.Message); }
             try { if (!IsDisposed) BeginInvoke(() => StartView(f)); } catch (InvalidOperationException) { }
         });
     }
 
-    private void StartView(string? folder)
+    private void StartView(PageSite? folder)
     {
         if (IsDisposed) return;
-        if (folder == null || !File.Exists(Path.Combine(folder, "index.html"))) { _fail = "The Ask page isn't in this VeraXfer.exe."; Invalidate(); return; }
+        if (folder == null || !File.Exists(Path.Combine(folder.Site, folder.Start))) { _fail = "The Ask page isn't in this VeraXfer.exe."; Invalidate(); return; }
         _kept = folder;
         _resting = false;
         _fail = null;
-        _view = new WebView2Host(Handle, folder, _waking ? "index.html#wake" : "index.html") { BottomInset = _showing != null ? _strip!.Height : 0 };
+        _view = new WebView2Host(Handle, folder.Site, _waking ? folder.Start + "#wake" : folder.Start) { BottomInset = _showing != null ? _strip!.Height : 0 };
         _waking = false;
         _view.Message = OnMessage;
         _view.Failed = why => { _fail = why; Invalidate(); };
@@ -158,7 +166,7 @@ internal sealed class AskWindow : Form
     private const string RestText = "Ask is resting, to keep VeraXfer light.\nClick here to wake it. The chat comes back as it was.";
     private readonly System.Windows.Forms.Timer _idle = new() { Interval = RestAfterMs };
     private readonly System.Windows.Forms.Timer _trim = new() { Interval = 4000 };
-    private string? _kept;
+    private PageSite? _kept;
     private bool _resting, _waking;
     private int _working;
 
@@ -215,6 +223,8 @@ internal sealed class AskWindow : Form
             case "registry": Reply(id, true, Registry()); return;
             case "status": Reply(id, true, Status()); return;
             case "run": _ = RunAsync(id, args); return;
+            case "measure": Reply(id, true, Measure()); return;
+            case "read": Reply(id, ReadPart(args, out var part), part); return;
             case "hang": AskLog.Write($"MindBot held the page {S(args, "ms")} ms"); Reply(id, true, ""); return;
         }
         Reply(id, false, "Unknown call.");
@@ -288,6 +298,64 @@ internal sealed class AskWindow : Form
                 ["line"] = Hex(Theme.Border), ["blue"] = Hex(Theme.Accent), ["soft"] = Hex(Theme.AccentTint),
             },
         };
+    }
+
+    /// <summary>
+    /// For "why is it slow?": each running transfer's own figures and Transfer Doctor's verdict, as VeraXfer shows them.
+    /// Nothing is started or changed.
+    /// </summary>
+    private JsonObject Measure()
+    {
+        var list = new JsonArray();
+        foreach (var j in _manager.Jobs.Where(j => !j.Removed && !j.DryRun && j.State is JobState.Running or JobState.Delivering).Take(10))
+        {
+            var d = j.Downloader;
+            var v = j.CurrentVerdict();
+            list.Add(new JsonObject
+            {
+                ["file"] = j.DisplayName, ["state"] = j.State.ToString(), ["done"] = j.ProgressBytes, ["total"] = j.TotalBytes,
+                ["bps"] = d?.Speed.Current, ["avg"] = d?.AverageBytesPerSecond, ["connections"] = d?.ActiveWorkers,
+                ["linkBps"] = d?.LinkCapacityBytesPerSecond, ["disk"] = d?.DiskShare, ["resume"] = d?.CanResume,
+                ["retries"] = j.AutoRetries, ["verdict"] = v?.Text, ["sure"] = v?.Confidence.ToString(),
+            });
+        }
+        var failed = _manager.Jobs.Where(j => !j.Removed && j.State is JobState.Failed or JobState.VerificationFailed)
+            .OrderByDescending(j => j.Added).Take(3).Select(j => (JsonNode?)new JsonObject { ["file"] = j.DisplayName, ["error"] = j.Error }).ToArray();
+        return new JsonObject { ["running"] = list, ["failed"] = new JsonArray(failed), ["limit"] = _manager.Limiter.CeilingBytesPerSecond };
+    }
+
+    private const int MaxRead = 4 * 1048576;
+
+    /// <summary>
+    /// A part of one file in the download folder, for MindBot's document readers (what is in a zip, a PDF, a program's
+    /// details). Only a plain name in that folder, never through a link, at most 4 MB a call, read only.
+    /// </summary>
+    private bool ReadPart(JsonObject a, out JsonNode? data)
+    {
+        data = "I can only read files in your download folder.";
+        var name = S(a, "file");
+        if (name.Length == 0 || SegmentedDownloader.SafeName(name) != name) return false;
+        var path = Path.Combine(_manager.Settings.DefaultFolder, name);
+        long at = a["at"] is JsonValue av && av.TryGetValue<long>(out var x) ? x : 0;
+        int n = a["length"] is JsonValue lv && lv.TryGetValue<int>(out var y) ? Math.Clamp(y, 0, MaxRead) : 0;
+        try
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists || LocalFiles.IsLink(path) || LocalFiles.IsLink(_manager.Settings.DefaultFolder)) { data = "That file isn't in your download folder."; return false; }
+            if (n == 0) { data = new JsonObject { ["size"] = fi.Length }; return true; }
+            using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (at < 0 || at > f.Length) at = f.Length;
+            f.Position = at;
+            var buf = new byte[(int)Math.Min(n, f.Length - at)];
+            f.ReadExactly(buf);
+            data = new JsonObject { ["size"] = f.Length, ["b64"] = Convert.ToBase64String(buf) };
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            data = "Couldn't read it: " + ex.Message;
+            return false;
+        }
     }
 
     /// <summary>The transfers now and the last finished ones, short, for "what's downloading?" and pause or resume by name.</summary>

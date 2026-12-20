@@ -3,7 +3,8 @@
    The checkout must be clean (what is built is exactly a commit). It writes, in src/Veraxfer.App/assets/ask/ (packed
    into VeraXfer.exe by the app's project file):
      mindbot/          MindBot's package (its own `npm run build:lib`), unchanged but for its type files (they never run)
-     app.js            tools/ask/main.ts with MindBot's screens (site/chat-view, mind-view), bundled
+     app.js            tools/ask/main.ts, bundled (MindBot's shared screens are loaded from mindbot/ui.js)
+     mindbot-ui.css    mindbot/ui.js's MINDBOT_UI_STYLES, as a file
      mindbot.css       MindBot's site/style.css, unchanged
      MINDBOT-PIN.txt   the commit, and a hash of mindbot/ to check it by
    It uses the checkout's own esbuild (npm ci there first). */
@@ -50,10 +51,20 @@ cpSync(join(mb, 'dist', 'mindbot'), join(ask, 'mindbot'), { recursive: true, fil
 const { build } = createRequire(join(mb, 'package.json'))('esbuild');
 await build({
   entryPoints: [join(here, 'main.ts')], bundle: true, format: 'esm', target: 'es2022', minify: true, legalComments: 'none',
-  outfile: join(ask, 'app.js'), alias: { 'mindbot-site': join(mb, 'site') }, external: ['./mindbot/index.js'], logLevel: 'warning',
+  outfile: join(ask, 'app.js'), alias: { 'mindbot-site': join(mb, 'site') }, external: ['../mindbot/*'], logLevel: 'warning',
   banner: { js: `/* Ask page, built by tools/ask/build.mjs from tools/ask/main.ts and MindBot ${commit.slice(0, 7)} site/ (MIT). Don't edit. */` },
 });
 cpSync(join(mb, 'site', 'style.css'), join(ask, 'mindbot.css'));
+/* the shared screens' styles as mountMindBotUI would inject them (its own and the screens' under .mb-shell), as a file:
+   the page's policy lets no style in but its own files. Taken from the checkout's src/sdk at this commit. */
+const vars = /embedded\('\.mb-shell', '([^']*)'\)/.exec(readFileSync(join(mb, 'src', 'sdk', 'ui.ts'), 'utf8'));
+if (!vars) throw new Error('mindbot/ui no longer embeds its screens\' styles the way this build reads them: look at src/sdk/ui.ts');
+const styles = (await build({
+  stdin: { contents: `import { MINDBOT_UI_STYLES } from './src/sdk/ui.ts'; import { embedded } from './src/sdk/screens/style.ts';
+    export default MINDBOT_UI_STYLES + embedded('.mb-shell', ${JSON.stringify(vars[1])});`, resolveDir: mb, loader: 'ts' },
+  bundle: true, format: 'esm', platform: 'neutral', write: false, logLevel: 'silent',
+})).outputFiles[0].text;
+writeFileSync(join(ask, 'mindbot-ui.css'), (await import('data:text/javascript;base64,' + Buffer.from(styles).toString('base64'))).default);
 
 /* 3. the pin */
 const { tree, count } = treeOf();
@@ -64,11 +75,11 @@ writeFileSync(join(ask, 'MINDBOT-PIN.txt'), [
   `repo     github.com/adeeb111/MindBot`,
   `version  ${version} (dist/mindbot/package.json)`,
   `built    node tools/ask/build.mjs <checkout>: npm run build:lib -> src/Veraxfer.App/assets/ask/mindbot (${count} files, no type files);`,
-  `         site/chat-view, mind-view + tools/ask/main.ts -> app.js; site/style.css -> mindbot.css`,
+  `         tools/ask/main.ts -> app.js; site/style.css -> mindbot.css; MINDBOT_UI_STYLES -> mindbot-ui.css`,
   `tree     sha256 of every file's sha256, sorted by path: ${tree}`,
   `         check: node tools/ask/build.mjs --check  (the same on Windows and Linux; files are kept byte for byte, .gitattributes)`,
   `options  createMindBot({ host, space: 'veraxfer', autoStudy: false }); respond(..., { model: false })`,
   `         research is not passed at all, so the research engine and research.conversation are off.`,
-  `Never edit mindbot/, app.js or mindbot.css. To move the pin: check out the new commit, run this again.`,
+  `Never edit mindbot/, app.js, mindbot.css or mindbot-ui.css. To move the pin: check out the new commit, run this again.`,
   ''].join('\n'));
 console.log(`Ask built from MindBot ${commit.slice(0, 7)}: ${count} package files, tree ${tree}`);

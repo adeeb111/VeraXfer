@@ -5,7 +5,11 @@
 ### Ask (first cut)
 - A new **Ask** button on the left rail opens a chat window. Paste a link and it offers to download it; say "send report.pdf to web1" and it offers that transfer. It also answers "what's downloading?" and "what servers do I have?". Nothing starts until you press Run, and Run only works once the Ask window has been in front for a moment.
 - It runs MindBot on this PC with no AI model and nothing sent anywhere. It goes through the same checked actions that AI agents use, so it can do no more than they can.
-- The page is built into VeraXfer and unpacked once per version into the data folder. Old copies are removed file by file, never with a folder-wide delete.
+- Ask now uses MindBot's shared screens: Ask, Memory, Academy and Settings, with Auto, Chat and Do modes. A plan you approve in Ask still waits for Run on VeraXfer's own bar.
+- "Why is my download slow?" is answered with VeraXfer's live figures and Transfer Doctor's verdict. "How do I add a server?" and other how-tos give VeraXfer's own steps.
+- A server can be named by its short name: "send it to pe1" finds PE1-OTT, when only one server has that short name.
+- Ask can say what's in a file in your download folder: a zip's contents, a PDF's or Word file's text, a program's details. It only reads files, never runs them.
+- The page is built into VeraXfer. MindBot's files are unpacked into the data folder once per MindBot version, in the background after start-up; VeraXfer's own page files once per build. Old copies are removed file by file, never with a folder-wide delete.
 
 **Security**
 - .NET 10 instead of .NET 8, which gets no more security fixes.

@@ -172,6 +172,8 @@ internal sealed partial class MainForm : Form
             StartWatchFolders();
             _ = Task.Run(() => PipeServerAsync(_pipeCts.Token));
             StartAgents();
+            /* Ask's page is unpacked in the background, so the first Ask opens at once (once per MindBot version; seconds, mostly the virus scanner) */
+            Ask.AskWindow.Warm();
             _clipboard = new ClipboardWatcher();
             _clipboard.Changed += (_, _) => OnClipboard();
             /* A damaged settings or history file is reported once, never silently reset. */

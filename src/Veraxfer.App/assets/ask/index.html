@@ -7,50 +7,12 @@
 <title>Ask VeraXfer</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="mindbot.css">
+<link rel="stylesheet" href="mindbot-ui.css">
 <link rel="stylesheet" href="veraxferask.css">
 </head>
 <body>
-  <header class="top">
-    <div class="brand"><img src="logo.svg" width="30" height="30" alt=""><span class="name">Ask<small><span class="face" id="face" role="img"></span><span id="face-label">Resting</span></small></span></div>
-    <nav class="tabs" aria-label="Screens" role="tablist">
-      <button type="button" data-pane="chat" aria-selected="true" role="tab" aria-controls="chat" id="tab-chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 7 0 1 1 3.5 5.8L4 19l1-3.4A6.8 6.8 0 0 1 4 12z"/></svg><span>Chat</span></button>
-      <button type="button" data-pane="mind" aria-selected="false" role="tab" aria-controls="mind" id="tab-mind" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="18" r="2"/><path d="M6.6 7.3l3.2 2.8M17.4 7.3l-3.2 2.8M7.4 17.6l2.6-3.4M16.6 16.6l-2.4-2.6"/></svg><span>Memory</span></button>
-      <button type="button" data-pane="academy" aria-selected="false" role="tab" aria-controls="academy" id="tab-academy" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H11v16H5.5A1.5 1.5 0 0 1 4 18.5zM20 5.5A1.5 1.5 0 0 0 18.5 4H13v16h5.5a1.5 1.5 0 0 0 1.5-1.5z"/></svg><span>Academy</span></button>
-    </nav>
-    <div class="end"><button type="button" class="icon" id="theme" aria-label="Theme"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></button></div>
-  </header>
-
-  <main id="chat" class="chat" role="tabpanel" aria-labelledby="tab-chat" aria-live="polite"></main>
-
-  <section id="mind" class="pane" hidden aria-label="Memory" role="tabpanel"></section>
-  <section id="academy" class="pane" hidden aria-label="Academy" role="tabpanel"></section>
-
-  <section class="bar" id="bar">
-    <div class="tools">
-      <button type="button" class="tool" id="copy" title="Copy this chat, with how each reply was worked out">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
-        <span>Copy chat</span>
-      </button>
-      <button type="button" class="tool" id="forget" title="Forget this chat and everything it learned here">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>
-        <span>Start over</span>
-      </button>
-    </div>
-    <form id="ask" class="ask" autocomplete="off">
-      <textarea id="q" rows="1" maxlength="2000" placeholder="Paste a link, or say what to send where" aria-label="Message"></textarea>
-      <button type="submit" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
-    </form>
-    <p class="fine">No AI model. Runs inside VeraXfer on this PC. A download or transfer starts only when you press Run below. English only. It can be wrong.</p>
-  </section>
-
-  <dialog id="themes" class="sheet" aria-labelledby="themes-title">
-    <div class="sheet-head">
-      <b id="themes-title">Theme</b>
-      <button type="button" class="x" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-    </div>
-    <div class="themes"></div>
-  </dialog>
-
+  <div id="mindbot"></div>
+  <p class="vx-fine" id="fine">Runs inside VeraXfer on this PC. A download or transfer starts only when you press Run on VeraXfer's own bar below. It can be wrong.</p>
   <script type="module" src="app.js"></script>
 </body>
 </html>

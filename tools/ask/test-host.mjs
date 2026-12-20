@@ -59,3 +59,21 @@ test('status lists what is going on and what finished', () => {
   assert.match(l.join('\n'), /b\.iso: completed, verified/);
   assert.equal(statusLines({ transfers: [], history: [] })[0], 'Nothing is downloading or sending right now.');
 });
+
+test('a short server name counts when only one server has it', async () => {
+  const { namesOf } = await import('../../src/Veraxfer.App/assets/ask/veraxferask.js');
+  const list = [{ name: 'PE1-OTT', host: '10.0.0.1' }, { name: 'PE2-OTT', host: '10.0.0.2' }, { name: 'web1', host: 'web1.example' }];
+  assert.deepEqual(namesOf(list)[0], { name: 'PE1-OTT', short: ['pe1'] });
+  assert.deepEqual(serversIn('send it to pe1', list), ['PE1-OTT']);
+  assert.deepEqual(serversIn('send it to ott', [{ name: 'A-OTT', host: 'x' }, { name: 'ott-b', host: 'y' }, { name: 'ott-c', host: 'z' }]), []);
+  assert.deepEqual(stepsFor('send report.pdf to pe1', { ...reg, servers: list })[0].servers, ['PE1-OTT']);
+});
+
+test('measuring says what VeraXfer sees, and never "fine" without a verdict', async () => {
+  const { measured } = await import('../../src/Veraxfer.App/assets/ask/veraxferask.js');
+  const m = measured({ running: [{ file: 'a.zip', bps: 2097152, avg: 1048576, connections: 4, verdict: 'The server is the limit.' }], failed: [], limit: 0 });
+  assert.match(m.lines[0], /a\.zip: 2\.0 MB\/s now, 1\.0 MB\/s on average, 4 connections/);
+  assert.equal(m.lines[1], 'Transfer Doctor: The server is the limit.');
+  assert.equal(measured({ running: [{ file: 'b', bps: 1 }], failed: [] }).unmeasured, true);
+  assert.match(measured({ running: [], failed: [] }).lead, /nothing to measure/);
+});

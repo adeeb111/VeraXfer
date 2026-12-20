@@ -1,19 +1,19 @@
-/* Ask: MindBot's own screens (Chat, Memory with its map, Academy) inside VeraXfer's WebView2 window.
-   The screens are MindBot's site/chat-view.ts and site/mind-view.ts at the pinned commit, unchanged; this file is only
-   the host around them, as MindBot's site/main.ts is for its chat page:
+/* Ask: MindBot's shared four-tab screens (mindbot/ui: Ask, Memory, Academy, Settings) inside VeraXfer's WebView2 window.
+   This file is only the host around them:
    - the bridge to VeraXfer (window.chrome.webview messages, named calls only, each answered once);
    - askBot (src/Veraxfer.App/assets/ask/veraxferask.js): MindBot with VeraXfer as its host;
-   - a plan's steps as buttons; pressing one asks VeraXfer, which asks you on its own strip below the page.
+   - an approved plan runs through VeraXfer, which asks again on its own bar below the page: a yes in the page alone
+     starts nothing;
+   - files in the download folder, read by MindBot's document readers (mindbot/documents) when a question names one.
+   The page is served from its own folder beside MindBot's package (PageCopy), so MindBot is ../mindbot/.
    Built into src/Veraxfer.App/assets/ask/app.js by tools/ask/build.mjs. Never edit app.js. */
-import * as mindbot from './mindbot/index.js';
-import { askBot } from '../../src/Veraxfer.App/assets/ask/veraxferask.js';
-import { chatView, type Turn } from 'mindbot-site/chat-view';
-import { mindShell, chatHooks, type Shell } from 'mindbot-site/mind-view';
-import { askedTwice } from 'mindbot-site/ask-twice';
+import * as mindbot from '../mindbot/index.js';
+import { mountMindBotUI } from '../mindbot/ui.js';
+import { readDocument, kindOf } from '../mindbot/documents.js';
+import { askBot, fileIn } from '../../src/Veraxfer.App/assets/ask/veraxferask.js';
 
 type Msg = Record<string, any>;
 const wv = (window as any).chrome && (window as any).chrome.webview;
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 /* ---------------------------------------------------------------- the bridge */
 let seq = 0; const waiting = new Map<number, (m: Msg) => void>();
@@ -27,76 +27,100 @@ function call(name: string, args: Msg, ms = 60000): Promise<Msg> {
   });
 }
 const tell = (m: Msg) => { if (wv) wv.postMessage(JSON.stringify(m)); };
-const bridge = { call: (name: string, args: Msg) => call(name, args) };
-
-/* ---------------------------------------------------------------- VeraXfer's colours as "System" */
-try { const t = localStorage.getItem('mindbot.theme'); if (t) document.documentElement.dataset.theme = t; } catch { /* the app's */ }
-function appColours(c: Record<string, string> | undefined) {
-  if (!c) return;
-  const sheet = [...document.styleSheets].find(s => /veraxferask\.css/.test(s.href || ''));
-  const v = { ink: c.ink, text: c.ink, muted: c.muted, line: c.line, bg: c.bg, card: c.card, accent: c.blue, soft: c.soft };
-  const body = Object.entries(v).filter(([, x]) => /^#[0-9a-f]{6}$/i.test(x || '')).map(([k, x]) => `--${k}: ${x};`).join(' ');
-  if (sheet && body) sheet.insertRule(`:root:not([data-theme]) { ${body} color-scheme: light; }`, sheet.cssRules.length);
-}
-
-/* ---------------------------------------------------------------- a step: VeraXfer asks first, below the page */
-let view: ReturnType<typeof chatView> | null = null;
-const KIND: Record<string, string> = { download: 'Downloading', upload: 'Sending', fetch: 'Copying' };
-async function run(step: Msg) {
-  const args: Msg = {};
-  for (const k of ['url', 'sha256', 'file', 'servers', 'server', 'path', 'id']) if (step[k] != null) args[k] = step[k];
-  const r = await call('run', { call: step.step, args }, 120000);
-  if (!r.ok) { view?.note('', typeof r.data === 'string' ? r.data : 'That didn\'t work.'); return; }
-  const d = r.data || {};
-  const what = step.step === 'pause' ? `Paused ${d.file}.` : step.step === 'resume' ? `${d.file} goes on.`
-    : `${KIND[d.kind] || 'Started'} ${d.file}${d.servers && d.servers.length ? ' to ' + d.servers.map((x: Msg) => x.server).join(', ') : ''}. It's in Transfers; ask "what's downloading?" any time.`;
-  view?.note('', what);
-}
-
-/* ---------------------------------------------------------------- the window */
-let shell: Shell | undefined;
-(async () => {
-  const reg = await call('registry', {}, 30000);
-  const registry: Msg = reg.ok ? reg.data : { servers: [], files: [], transfers: [] };
-  appColours(registry.colors);
-  const ab = askBot({ mindbot, registry, bridge });
-  const q = $<HTMLTextAreaElement>('q');
-  const hooks = chatHooks(() => shell, q);
-  const greet = document.createElement('div'); greet.className = 'empty';
-  greet.innerHTML = '<p><b></b></p><p></p>';
-  greet.querySelector('b')!.textContent = registry.greeting || 'Hi.';
-  greet.querySelectorAll('p')[1].textContent = registry.help || '';
-  /* the chat lives through a rest (the window closes its browser after 3 min in the background and opens it again with
-     #wake); a new Ask window starts empty */
-  if (location.hash !== '#wake') try { localStorage.removeItem('veraxferask.chat'); } catch { /* nothing kept */ }
-  view = chatView({
-    chat: $('chat'), form: $<HTMLFormElement>('ask'), q, bot: Promise.resolve(ab.bot as any), docs: async () => [],
-    storageKey: 'veraxferask.chat', keep: 'local', empty: greet.outerHTML,
-    onBusy: hooks.onBusy,
-    afterTurn: t => { hooks.afterTurn(t); tell({ t: 'turn' }); },
-    chipsFor: (t: Turn) => {
-      const more = hooks.chipsFor(t);
-      const r: any = t.reply;
-      if (r && r.kind === 'plan') for (const s of r.steps || []) more.unshift({ label: s.label || s.step, run: () => { void run(s); } });
-      return more;
-    },
-  });
-  shell = mindShell({ bot: Promise.resolve(ab.bot as any), q, bar: $('bar'), chat: $('chat') });
-  view.draw();
-  $('copy').addEventListener('click', async () => {
-    const s = $('copy').querySelector('span')!;
-    try { await navigator.clipboard.writeText(`Ask VeraXfer ${registry.version || ''}\n\n` + view!.text()); s.textContent = 'Copied'; } catch { s.textContent = 'Copy failed'; }
-    setTimeout(() => { s.textContent = 'Copy chat'; }, 1500);
-  });
-  $<HTMLButtonElement>('forget').addEventListener('click', async () => {
-    if (!askedTwice($('forget'), 'Forget everything?')) return;
-    await ab.bot.forget(); view!.clear();
-  });
-  q.focus();
-  tell({ t: 'ready', ms: Math.round(performance.now()) });
-})();
-
 if (wv) wv.addEventListener('message', (e: MessageEvent) => {
   let m: Msg; try { m = JSON.parse(e.data); } catch { return; }
   if (m.t === 'reply') { const f = waiting.get(m.id); if (f) { waiting.delete(m.id); f(m); } }
 });
+const bridge = { call: (name: string, args: Msg) => call(name, args) };
+
+/* ---------------------------------------------------------------- VeraXfer's colours */
+function appColours(el: HTMLElement, c: Record<string, string> | undefined) {
+  if (!c) return;
+  const v: Record<string, string | undefined> = { bg: c.bg, card: c.card, soft: c.soft, line: c.line, ink: c.ink, text: c.ink, muted: c.muted, accent: c.blue, focus: c.blue };
+  for (const [k, x] of Object.entries(v)) if (x && /^#[0-9a-f]{6}$/i.test(x)) el.style.setProperty(`--mb-${k}`, x);
+  if (c.bg && /^#[0-9a-f]{6}$/i.test(c.bg)) document.body.style.setProperty('--mb-bg', c.bg);
+}
+
+/* ---------------------------------------------------------------- a plan's steps: VeraXfer asks first, on its own bar */
+const KIND: Record<string, string> = { download: 'Downloading', upload: 'Sending', fetch: 'Copying' };
+async function runStep(step: Msg, signal: AbortSignal): Promise<{ ok: boolean; text: string }> {
+  if (signal.aborted) return { ok: false, text: 'Cancelled.' };
+  const args: Msg = {};
+  for (const k of ['url', 'sha256', 'file', 'servers', 'server', 'path', 'id']) if (step[k] != null) args[k] = step[k];
+  const r = await call('run', { call: step.step, args }, 120000);
+  if (!r.ok) return { ok: false, text: typeof r.data === 'string' ? r.data : 'That didn\'t work.' };
+  const d = r.data || {};
+  return { ok: true, text: step.step === 'pause' ? `Paused ${d.file}.` : step.step === 'resume' ? `${d.file} goes on.`
+    : `${KIND[d.kind] || 'Started'} ${d.file}${d.servers && d.servers.length ? ' to ' + d.servers.map((x: Msg) => x.server).join(', ') : ''}. It's in Transfers.` };
+}
+
+/* ---------------------------------------------------------------- files in the download folder, for MindBot's readers */
+const TEXT = /\.(?:txt|log|md|csv|json|xml|ya?ml|ini|conf|cfg|sha256|sha256sum|html?)$/i;
+async function docsFor(q: string, files: string[]) {
+  const name = fileIn(q, files);
+  if (!name || (!kindOf(name) && !TEXT.test(name))) return [];
+  const head = await call('read', { file: name, at: 0, length: 0 });
+  if (!head.ok) return [];
+  const size = Number(head.data.size) || 0;
+  const source = {
+    size,
+    read: async (at: number, length: number) => {
+      const out = new Uint8Array(Math.max(0, Math.min(length, size - at)));
+      for (let got = 0; got < out.length;) {
+        const r = await call('read', { file: name, at: at + got, length: Math.min(4 * 1048576, out.length - got) });
+        if (!r.ok) throw new Error(typeof r.data === 'string' ? r.data : 'couldn\'t read it');
+        const b = Uint8Array.from(atob(r.data.b64), ch => ch.charCodeAt(0));
+        if (!b.length) break;
+        out.set(b, got); got += b.length;
+      }
+      return out;
+    },
+  };
+  try {
+    if (!kindOf(name)) {
+      if (size > 4 * 1048576) return [];
+      const text = new TextDecoder().decode(await source.read(0, size));
+      return [{ path: name, name, units: text.split(/\n/).filter(l => l.trim()).slice(0, 4000).map((l, i) => ({ where: `line ${i + 1}`, text: l })) }];
+    }
+    const d = await readDocument(name, source, {});
+    return [{ path: name, name, units: d.parts.map(p => ({ where: p.where, text: p.text, ...(p.page ? { page: p.page } : {}) })) }];
+  } catch { return []; }
+}
+
+/* ---------------------------------------------------------------- the window */
+(async () => {
+  const reg = await call('registry', {}, 30000);
+  const registry: Msg = reg.ok ? reg.data : { servers: [], files: [], transfers: [] };
+  let files: string[] = registry.files || [];
+  const ab = askBot({ mindbot, registry, bridge, docs: (q: string) => docsFor(q, files) });
+  const target = document.getElementById('mindbot')!;
+  appColours(target, registry.colors);
+  const ui = mountMindBotUI({
+    target, bot: ab.bot as any, title: 'Ask', subtitle: 'VeraXfer', injectStyles: false,
+    storageKey: 'veraxferask.chat', settingsKey: 'veraxferask.settings',
+    docs: async (q: string) => { const f = await call('registry', {}); if (f.ok) files = f.data.files || files; return docsFor(q, files) as any; },
+    onApprovePlan: async (plan: any, _turn, { signal }) => {
+      const done: string[] = []; let ok = true;
+      for (const s of plan.steps || []) {
+        const r = await runStep(s, signal);
+        done.push(r.text);
+        if (!r.ok) { ok = false; break; }
+      }
+      return { ok, summary: done.join(' ') };
+    },
+    onOffer: async (offer, _turn, { signal }) => {
+      if (signal.aborted) return { ok: false, summary: 'Cancelled.' };
+      const r = await call('offer', { call: offer.call }, 120000);
+      return { ok: !!r.ok, summary: typeof r.data === 'string' ? r.data : r.ok ? 'Done.' : 'That didn\'t work.' };
+    },
+  } as any);
+  /* VeraXfer's look, not Windows' dark setting: the shell carries its own colours, so they go on it */
+  appColours(ui.root, registry.colors);
+  const bg = /^#([0-9a-f]{6})$/i.exec(registry.colors?.bg || '');
+  if (bg) { const n = parseInt(bg[1], 16); ui.root.dataset.theme = ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 > 128 ? 'light' : 'dark'; }
+  tell({ t: 'ready', ms: Math.round(performance.now()) });
+  const box = target.querySelector('textarea');
+  if (box) { box.setAttribute('placeholder', 'Paste a link, or say what to send where'); box.setAttribute('aria-label', 'Message'); (box as HTMLElement).focus(); }
+  let last = 0;
+  new MutationObserver(() => { const n = ui.turns().length; if (n !== last) { last = n; tell({ t: 'turn' }); } }).observe(target, { childList: true, subtree: true });
+})();

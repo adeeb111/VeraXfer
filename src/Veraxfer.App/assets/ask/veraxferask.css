@@ -1,3 +1,12 @@
-/* Ask: only what VeraXfer adds to MindBot's own stylesheet (mindbot.css, copied unchanged by tools/ask/build.mjs).
-   VeraXfer's colours are set as the "System" theme from the app at start (tools/ask/main.ts). */
-:root { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent; }
+/* Ask: only what VeraXfer adds to MindBot's stylesheets (mindbot.css and mindbot-ui.css, copied unchanged by
+   tools/ask/build.mjs). VeraXfer's colours are set on #mindbot at start (tools/ask/main.ts). */
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; background: var(--mb-bg, #f4f4f6); }
+#mindbot { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#mindbot > .mb-shell { flex: 1; min-height: 0; }
+.vx-fine { margin: 0; padding: 4px 16px 8px; font: 12px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--mb-muted, #656973); text-align: center; }
+:root { scrollbar-width: thin; color-scheme: light; }
+/* fills VeraXfer's window: no card corners; the chat scrolls, the message box stays at the bottom */
+#mindbot > .mb-shell { border-radius: 0; min-height: 0; }
+#mb-pane-ask { overflow: hidden; }
+#mb-pane-ask > .mb-thread { overflow-y: auto; min-height: 0; padding-right: 4px; }

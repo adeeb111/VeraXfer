@@ -31,7 +31,13 @@ const STATE = { Queued: 'waiting', Running: 'downloading', Delivering: 'sending'
 export function serversIn(text, servers) {
   const t = ' ' + low(text).replace(/[,;]/g, ' ') + ' ';
   if (/\b(?:all|every|each)\s+(?:of\s+)?(?:my\s+)?(?:servers?|destinations?)\b/.test(t)) return servers.map(s => s.name);
-  return servers.filter(s => s.name && t.includes(' ' + low(s.name) + ' ')).map(s => s.name);
+  const whole = servers.filter(s => s.name && t.includes(' ' + low(s.name) + ' ')).map(s => s.name);
+  /* a short name ("pe1" for PE1-OTT) counts only when one server has it */
+  const count = new Map();
+  const shorts = namesOf(servers);
+  for (const n of shorts) for (const x of n.short) count.set(x, (count.get(x) || 0) + 1);
+  const short = shorts.filter(n => !whole.includes(n.name) && n.short.some(x => count.get(x) === 1 && t.includes(' ' + x + ' '))).map(n => n.name);
+  return [...whole, ...short];
 }
 
 /** The file named in the text, among the files in the download folder: the whole name first, then the best match of its words. */
@@ -123,6 +129,59 @@ export function statusLines(st) {
 }
 
 /** MindBot's host: what only VeraXfer has. reg() gives the registry as it is now. */
+/* "how do I …?": VeraXfer's own steps, from START-HERE.txt and the labels on its screens. Told, never run from chat. */
+function inOrder(id, title, said, confirm = []) {
+  const steps = said.map((_, i) => ({ id: `s${i + 1}`, tool: `${id}-${i + 1}`, authorization: confirm.includes(i + 1) ? 'confirm' : 'none',
+    pre: i ? [{ fact: `s${i}`, holds: true }] : [], effects: [{ fact: `s${i + 1}`, holds: true }] }));
+  return { title, procedure: { id, version: 1, steps }, labels: Object.fromEntries(said.map((w, i) => [`s${i + 1}`, w])) };
+}
+export const HOW_TOS = [
+  inOrder('download', 'download a file', ['Paste the link in the box at the top of Transfers and press Enter (copying a file link also offers it)', 'Or press Add to choose the folder, a SHA-256 to check, or servers to deliver to', 'Watch it in Transfers: it resumes by itself after a dropped connection']),
+  inOrder('check', 'check a download\'s SHA-256', ['Press Add and paste the link', 'Paste the publisher\'s SHA-256 in "Expected SHA-256 (from the vendor), optional"', 'Start it: VeraXfer checks the file when it finishes, and History shows verified or failed']),
+  inOrder('server', 'add a server', ['Open Servers on the left', 'Add an SFTP, SCP, FTP(S), share, WebDAV or S3 server: its address, user and how to sign in', 'Tick "Remember on this PC" only if you want the password kept (encrypted for your Windows account)', 'Run Server Doctor to check it']),
+  inOrder('send', 'send a file to a server', ['Add the server under Servers first', 'Use Send (or Upload files on the server) and choose the file', 'Pick one or more servers: "Send to many" sends to several, checked at the other end']),
+  inOrder('deliver', 'download and then deliver to a server', ['Press Add and paste the link', 'Tick the servers under "Then deliver to"', 'Start it: VeraXfer downloads, checks, then sends it on']),
+  inOrder('deploy', 'deploy an image to devices', ['Open Add > Deployment Studio, or right-click a finished download > Deploy to devices', 'Choose the devices and how many go first (Canary)', 'Deploy: if the first ones fail, the rest wait; roll back per device'], [3]),
+  inOrder('browser', 'connect the browser', ['Open Settings > Connect browser', 'In Chrome or Edge open the extensions page and turn on Developer mode', 'Choose "Load unpacked" and pick the browser-extension folder']),
+  inOrder('limit', 'limit the download speed', ['Open Settings', 'Under Speed limits, set the Mbps you want VeraXfer to use', 'Or turn on Polite: it makes room when other apps use the network']),
+  inOrder('agents', 'let an AI app use VeraXfer', ['Open Settings', 'Under "AI apps and agents" choose Look only, or Look and act', 'Keep "Ask me before each download or transfer they start" on', 'Press "Copy setup for an AI app" and paste it into the AI app\'s MCP settings']),
+];
+
+/* a server's short names: "PE1-OTT" is also "pe1"; "web1.example.com" is also "web1" */
+export function namesOf(servers) {
+  return (servers || []).map(sv => {
+    const short = new Set();
+    const first = low(sv.name).split(/[-_. ]/)[0];
+    if (first && first !== low(sv.name) && first.length >= 2) short.add(first);
+    const host = low(sv.host).split('.')[0];
+    if (host && host !== low(sv.name) && /[a-z]/.test(host) && host.length >= 2) short.add(host);
+    return { name: sv.name, short: [...short] };
+  });
+}
+
+const rate = b => b == null ? '?' : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB/s' : Math.round(b / 1024) + ' KB/s';
+const pct = x => Math.round((x || 0) * 100) + '%';
+/** "why is it slow?": VeraXfer's figures now and Transfer Doctor's verdict. */
+export function measured(m) {
+  const lines = [];
+  const run = (m && m.running) || [];
+  for (const j of run) {
+    const part = [`${j.file}: ${rate(j.bps)} now`, `${rate(j.avg)} on average`];
+    if (j.connections != null) part.push(`${j.connections} connection${j.connections === 1 ? '' : 's'}`);
+    if (j.linkBps) part.push(`your link can do about ${rate(j.linkBps)}`);
+    if (j.disk != null && j.disk > 0.5) part.push(`the disk is busy ${pct(j.disk)} of the time`);
+    if (j.retries) part.push(`${j.retries} retr${j.retries === 1 ? 'y' : 'ies'} after the network dropped`);
+    if (j.resume === false) part.push('this server can\'t resume, so a drop starts it over');
+    lines.push(part.join(', ') + '.');
+    if (j.verdict) lines.push(`Transfer Doctor: ${j.verdict}`);
+  }
+  if (m && m.limit) lines.push(`Your speed limit is on: ${rate(m.limit)}.`);
+  for (const f of (m && m.failed) || []) lines.push(`${f.file} failed: ${f.error || 'no reason given'}.`);
+  const lead = run.length ? (run.some(j => j.verdict) ? 'Here is what VeraXfer sees now.' : 'Here is what VeraXfer sees now; Transfer Doctor needs a few more seconds for a verdict.')
+    : lines.length ? 'Nothing is running now.' : 'Nothing is downloading or sending now, so there is nothing to measure. Start one, then ask again.';
+  return { lead, lines, ...(run.length && !run.some(j => j.verdict) ? { unmeasured: true } : {}) };
+}
+
 export function makeHost(reg, bridge) {
   const read = async text => {
     const steps = stepsFor(text, reg());
@@ -143,13 +202,23 @@ export function makeHost(reg, bridge) {
     understand: read,
     propose: async text => ({ ...(await read(text)), from: 'rules' }),
     labelOf: id => id,
+    procedures: () => HOW_TOS,
+    names: () => namesOf(reg().servers),
+    problems: [
+      { id: 'slow', label: 'a slow download', examples: ['why is my download slow', 'downloads are slow', 'it is taking forever', 'the speed dropped'] },
+      { id: 'failed', label: 'a failed transfer', examples: ['my download failed', 'why did it fail', 'the upload keeps failing', 'it stopped'] },
+    ],
+    measure: async () => {
+      const r = await bridge.call('measure', {});
+      return r && r.ok ? measured(r.data) : null;
+    },
     busy: () => false,
   };
 }
 
 /** MindBot for its own screens: the same bot, with respond() answering VeraXfer's own questions first (what's
  *  downloading, which servers) from VeraXfer's live list. info(reply) says who answered. */
-export function askBot({ mindbot, registry, bridge, store }) {
+export function askBot({ mindbot, registry, bridge, store, docs }) {
   let reg = registry;
   const host = makeHost(() => reg, bridge);
   const bot = mindbot.createMindBot({ host, space: 'veraxfer', autoStudy: false, ...(store ? { store } : {}) });
@@ -178,7 +247,7 @@ export function askBot({ mindbot, registry, bridge, store }) {
     if (gap) return say(gap, 'veraxfer', 'A send was asked, but a piece of it was missing; nothing was started.', s, t0);
     /* a link alone means "download it" */
     if (HAS_URL.test(t) && t.replace(URL_RE, '').replace(/[0-9a-f]{64}/i, '').trim().length === 0) t = 'download ' + t;
-    const reply = await bot.respond(t, { ...(s || {}), docs: async () => [], attached: [], model: false, app: async () => knows });
+    const reply = await bot.respond(t, { ...(s || {}), docs: s && s.docs ? s.docs : docs ? () => docs(t) : async () => [], attached: [], model: false, app: async () => knows });
     let out = reply;
     if (out.kind === 'none' && !(out.text || '').trim()) out = { ...out, text: NOT_UNDERSTOOD };
     infos.set(out, { by: 'mindbot', ms: performance.now() - t0 });
