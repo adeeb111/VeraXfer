@@ -20,7 +20,7 @@ internal sealed class ReleaseDialog : Form
         Font = Theme.Body;
         BackColor = Theme.Surface;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(680, 460);
+        Ui.SizeTo(this, 680, 460);
         MinimizeBox = false;
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);

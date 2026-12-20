@@ -18,7 +18,7 @@ internal sealed class WatchFoldersDialog : Form
         Font = Theme.Body;
         BackColor = Theme.Surface;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(640, 420);
+        Ui.SizeTo(this, 780, 420);
         MinimizeBox = false;
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);
@@ -34,7 +34,7 @@ internal sealed class WatchFoldersDialog : Form
         var save = Ui.Button("Save", primary: true, width: 90);
         add.Click += (_, _) =>
         {
-            if (_recipe.SelectedItem is not string recipe) { MessageBox.Show(this, "Make a recipe with at least one server first (Destinations › Recipes).", Text); return; }
+            if (_recipe.SelectedItem is not string recipe) { MessageBox.Show(this, "Make a recipe with at least one server first (Servers › Recipes).", Text); return; }
             using var pick = new FolderBrowserDialog { Description = "Folder to watch" };
             if (pick.ShowDialog(this) != DialogResult.OK) return;
             if (_items.Any(i => string.Equals(Path.GetFullPath(i.Folder), Path.GetFullPath(pick.SelectedPath), StringComparison.OrdinalIgnoreCase)))

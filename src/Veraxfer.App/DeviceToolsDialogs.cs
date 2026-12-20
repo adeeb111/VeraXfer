@@ -35,7 +35,7 @@ internal static class DevicePicker
         f.Font = Theme.Body;
         f.BackColor = Theme.Surface;
         f.StartPosition = FormStartPosition.CenterParent;
-        f.ClientSize = new Size(w, h);
+        Ui.SizeTo(f, w, h);
         f.MinimizeBox = false;
         f.Padding = new Padding(16);
         Theme.ApplyChrome(f, Theme.Surface);
@@ -197,9 +197,10 @@ internal sealed class BackupsDialog : Form
         var lower = new SplitContainer { Dock = DockStyle.Fill, BackColor = Theme.Surface };
         lower.Panel1.Controls.Add(Ui.Card(_results));
         lower.Panel2.Controls.Add(Ui.Card(_copies));
+        Load += (_, _) => lower.SplitterDistance = lower.Width * 2 / 5;
         var plansCard = Ui.Card(_plans);
         plansCard.Dock = DockStyle.Top;
-        plansCard.Height = 170;
+        plansCard.Height = LogicalToDeviceUnits(170);
         Controls.Add(lower);
         Controls.Add(DevicePicker.Row(compare, open));
         Controls.Add(_status);

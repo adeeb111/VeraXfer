@@ -31,7 +31,7 @@ internal sealed class LinksDialog : Form
         Font = Theme.Body;
         BackColor = Theme.Surface;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(760, 540);
+        Ui.SizeTo(this, 760, 540);
         MinimizeBox = false;
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);

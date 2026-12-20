@@ -361,7 +361,7 @@ internal sealed class AddDownloadDialog : FormDialog
         _sha = Field("SHA-256 (optional)", new TextField { PlaceholderText = "Paste the publisher's SHA-256", Width = 400 });
         _deliver = Field("Then deliver to", new CheckedListBox { Height = 90, CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle });
         foreach (var d in manager.Settings.Destinations) _deliver.Items.Add(d.Name);
-        if (manager.Settings.Destinations.Count == 0) _deliver.Items.Add("(add servers under Destinations)", false);
+        if (manager.Settings.Destinations.Count == 0) _deliver.Items.Add("(add servers under Servers)", false);
         _deliver.Enabled = manager.Settings.Destinations.Count > 0;
         _scheduled = Field("", new CheckBox
         {
@@ -534,7 +534,7 @@ internal sealed class SettingsDialog : FormDialog
         _browserRecipe.Items.Add("No recipe");
         foreach (var r in s.Recipes) _browserRecipe.Items.Add(r);
         _browserRecipe.SelectedIndex = Math.Max(0, s.Recipes.FindIndex(r => string.Equals(r.Name, s.BrowserRecipe, StringComparison.OrdinalIgnoreCase)) + 1);
-        Ui.Tip(_browserRecipe, "Recipe used for downloads sent from the browser. Make recipes under Destinations › Recipes.");
+        Ui.Tip(_browserRecipe, "Recipe used for downloads sent from the browser. Make recipes under Servers › Recipes.");
         var releaseRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Surface, Margin = new Padding(0, 3, 0, 3) };
         _releases = new CheckBox { Text = "Look for newer versions every", AutoSize = true, Checked = s.WatchReleases, Margin = new Padding(0, 6, 4, 0) };
         _releaseDays = new NumericUpDown { Minimum = 1, Maximum = 90, Value = Math.Clamp(s.ReleaseCheckDays, 1, 90), Width = 56 };
@@ -708,7 +708,7 @@ internal sealed class DoctorDialog : Form
         Font = Theme.Body;
         BackColor = Theme.Surface;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(560, 480);
+        Ui.SizeTo(this, 580, 480);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
 
@@ -862,17 +862,18 @@ internal sealed class SecretPrompt : Form
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = false;
         TopMost = true;
-        ClientSize = new Size(440, 196);
+        int P(int v) => LogicalToDeviceUnits(v);
+        Ui.SizeTo(this, 440, 196);
         Theme.ApplyChrome(this, Theme.Surface);
-        var label = new Label { Text = prompt, AutoSize = false, Location = new Point(24, 20), Size = new Size(392, 44), ForeColor = Theme.Text, Font = Theme.BodyStrong };
-        var noteLabel = new Label { Text = note, AutoSize = false, Location = new Point(24, 100), Size = new Size(392, 36), ForeColor = Theme.Muted, Font = Theme.Small };
-        var wrap = new RoundedInput(_box) { Location = new Point(24, 64), Width = 392 };
+        var label = new Label { Text = prompt, AutoSize = false, Location = new Point(P(24), P(20)), Size = new Size(P(392), P(44)), ForeColor = Theme.Text, Font = Theme.BodyStrong };
+        var noteLabel = new Label { Text = note, AutoSize = false, Location = new Point(P(24), P(100)), Size = new Size(P(392), P(40)), ForeColor = Theme.Muted, Font = Theme.Small };
+        var wrap = new RoundedInput(_box) { Location = new Point(P(24), P(64)), Width = P(392) };
         var ok = Ui.Button(okText, primary: true, width: 100);
         var cancel = Ui.Button("Cancel", width: 90);
         ok.DialogResult = DialogResult.OK;
         cancel.DialogResult = DialogResult.Cancel;
-        ok.Location = new Point(ClientSize.Width - 24 - ok.Width, 146);
-        cancel.Location = new Point(ok.Left - 8 - cancel.Width, 146);
+        ok.Location = new Point(ClientSize.Width - P(24) - ok.Width, P(146));
+        cancel.Location = new Point(ok.Left - P(8) - cancel.Width, P(146));
         Controls.AddRange(new Control[] { label, wrap, noteLabel, ok, cancel });
         AcceptButton = ok;
         CancelButton = cancel;

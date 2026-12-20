@@ -18,7 +18,7 @@ internal sealed class ChecksumDialog : Form
         Font = Theme.Body;
         BackColor = Theme.Surface;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(800, 460);
+        Ui.SizeTo(this, 800, 460);
         MinimizeBox = false;
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);

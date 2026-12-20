@@ -23,7 +23,7 @@ internal sealed class OnlineCheckDialog : Form
         Font = Theme.Body;
         BackColor = Theme.Surface;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(860, 480);
+        Ui.SizeTo(this, 860, 480);
         MinimizeBox = false;
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);

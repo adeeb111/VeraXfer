@@ -38,7 +38,7 @@ internal sealed class InspectorForm : Form
         _mapHost.Controls.Add(_map);
         _journey = new JourneyStrip(job) { Dock = DockStyle.Top };
         _live = new LiveView(job, IndexOfLink) { Dock = DockStyle.Fill, Polite = manager.Polite, Batch = () => manager.BatchOf(job) };
-        _liveCard.Height = _live.PreferredHeight + 8;
+        _liveCard.Height = _live.PreferredHeight + _liveCard.Padding.Vertical + 8;
         _liveCard.Controls.Add(_live);
         _mapHost.Height = _map.PreferredHeight;
         Text = "What's happening - " + job.DisplayName;
@@ -48,25 +48,26 @@ internal sealed class InspectorForm : Form
         ShowInTaskbar = false;
         MinimizeBox = false;
         var area = Screen.FromPoint(Cursor.Position).WorkingArea;
-        Size = new Size(Math.Min(880, area.Width - 40), Math.Min(820, area.Height - 40));
-        MinimumSize = new Size(720, 560);
+        Size = new Size(Math.Min(LogicalToDeviceUnits(880), area.Width - 40), Math.Min(LogicalToDeviceUnits(820), area.Height - 40));
+        MinimumSize = new Size(Math.Min(LogicalToDeviceUnits(720), Width), Math.Min(LogicalToDeviceUnits(560), Height));
         Padding = new Padding(24, 18, 24, 20);
         AutoScroll = true;
         Theme.ApplyChrome(this, Theme.Background);                              /* short screens scroll instead of cutting the story off */
-        AutoScrollMinSize = new Size(0, 1500);
+        AutoScrollMinSize = new Size(0, LogicalToDeviceUnits(1500));
 
         var storyCard = new CardPanel { Dock = DockStyle.Fill };
         var storyTitle = Title("What VeraXfer is doing");
         storyCard.Controls.AddRange(new Control[] { storyTitle, _story });
         storyCard.Resize += (_, _) =>
         {
-            storyTitle.SetBounds(24, 14, storyCard.Width - 48, 22);
-            _story.SetBounds(24, 42, storyCard.Width - 48, Math.Max(40, storyCard.Height - 60));
+            var title = LogicalToDeviceUnits(24);
+            storyTitle.SetBounds(24, 14, storyCard.Width - 48, title);
+            _story.SetBounds(24, title + 20, storyCard.Width - 48, Math.Max(40, storyCard.Height - title - 38));
         };
         _story.MeasureItem += (_, e) =>
         {
             var text = _story.Items[e.Index]?.ToString() ?? "";
-            var size = TextRenderer.MeasureText(text, Theme.Body, new Size(_story.Width - 70, 0), TextFormatFlags.WordBreak);
+            var size = TextRenderer.MeasureText(text, Theme.Body, new Size(_story.Width - TimeWidth - 18, 0), TextFormatFlags.WordBreak);
             e.ItemHeight = Math.Max(22, size.Height + 8);
         };
         _story.DrawItem += DrawStoryItem;
@@ -85,9 +86,9 @@ internal sealed class InspectorForm : Form
             _story.EndUpdate();
         };
 
-        var head = new Panel { Dock = DockStyle.Top, Height = 64, BackColor = Theme.Background };
+        var head = new Panel { Dock = DockStyle.Top, Height = LogicalToDeviceUnits(64), BackColor = Theme.Background };
         head.Controls.AddRange(new Control[] { _name, _state });
-        head.Resize += (_, _) => { _name.SetBounds(2, 0, head.Width - 4, 34); _state.Location = new Point(2, 36); };
+        head.Resize += (_, _) => { _name.SetBounds(2, 0, head.Width - 4, LogicalToDeviceUnits(34)); _state.Location = new Point(2, LogicalToDeviceUnits(36)); };
 
         // Docked top-to-bottom: added in reverse.
         Controls.Add(storyCard);
@@ -128,6 +129,7 @@ internal sealed class InspectorForm : Form
         _map.Sync();
         _journey.Sync();
         if (_mapHost.Height != _map.PreferredHeight) _mapHost.Height = _map.PreferredHeight;
+        if (_liveCard.Height != _live.PreferredHeight + _liveCard.Padding.Vertical + 8) _liveCard.Height = _live.PreferredHeight + _liveCard.Padding.Vertical + 8;
         /* The live view reads once a second, so its CPU figures cover a whole second. */
         if (_tick++ % 2 == 0) _live.Sync();
         if (d == null) return;
@@ -163,6 +165,8 @@ internal sealed class InspectorForm : Form
         return i;
     }
 
+    private int TimeWidth => LogicalToDeviceUnits(62);
+
     private void DrawStoryItem(object? sender, DrawItemEventArgs e)
     {
         if (e.Index < 0) return;
@@ -175,8 +179,8 @@ internal sealed class InspectorForm : Form
         var latest = e.Index == _story.Items.Count - 1;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using (var dot = new SolidBrush(latest ? Theme.Accent : Theme.Border)) g.FillEllipse(dot, e.Bounds.X + 2, e.Bounds.Y + 8, 8, 8);
-        TextRenderer.DrawText(g, time, Theme.Small, new Rectangle(e.Bounds.X + 16, e.Bounds.Y + 3, 60, 18), Theme.Muted, TextFormatFlags.NoPrefix);
-        TextRenderer.DrawText(g, text, Theme.Body, new Rectangle(e.Bounds.X + 74, e.Bounds.Y + 2, e.Bounds.Width - 76, e.Bounds.Height - 4),
+        TextRenderer.DrawText(g, time, Theme.Small, new Rectangle(e.Bounds.X + 16, e.Bounds.Y + 3, TimeWidth, LogicalToDeviceUnits(18)), Theme.Muted, TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, text, Theme.Body, new Rectangle(e.Bounds.X + 16 + TimeWidth, e.Bounds.Y + 2, e.Bounds.Width - 18 - TimeWidth, e.Bounds.Height - 4),
             latest ? Theme.Text : Color.FromArgb(51, 65, 85), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
     }
 }

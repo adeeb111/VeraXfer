@@ -18,7 +18,7 @@ internal sealed class RecipesDialog : Form
         Font = Theme.Body;
         BackColor = Theme.Background;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(780, 420);
+        Ui.SizeTo(this, 780, 420);
         MinimizeBox = false;
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Background);

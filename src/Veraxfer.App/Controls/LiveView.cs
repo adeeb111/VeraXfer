@@ -58,7 +58,9 @@ internal sealed class LiveView : Control
         Disposed += (_, _) => { _flow.Dispose(); _sampler.Dispose(); };
     }
 
-    public int PreferredHeight => (_job.Deliveries.Count > 1 ? 760 : 660) + (Batch?.Invoke().Count > 1 ? 130 : 0);
+    /// <summary>At least what the last painting needed: text is taller at 125% and 150%. It never shrinks, so nothing below jumps.</summary>
+    public int PreferredHeight => Math.Max(_needed, (_job.Deliveries.Count > 1 ? 760 : 660) + (Batch?.Invoke().Count > 1 ? 130 : 0));
+    private int _needed;
 
     /// <summary>The files sent together with this one (a folder upload), for the file grid.</summary>
     public Func<IReadOnlyList<TransferJob>>? Batch { get; init; }
@@ -479,25 +481,27 @@ internal sealed class LiveView : Control
             ("Network", _capacity is > 0 and var c ? Math.Clamp(_bps / c, 0, 1) : 0, 0,
                 _rtt > 0 ? $"{_rtt:0} ms" : "-", _loss > 0 ? $"{_loss * 100:0.#}% loss" : "0% loss"),
         };
+        int note = LogicalToDeviceUnits(116), value = LogicalToDeviceUnits(80);
         foreach (var row in rows)
         {
             using (var line = new Pen(Theme.Border)) g.DrawLine(line, Pad, y, Pad + W, y);
             TextRenderer.DrawText(g, row.Name, Theme.Body, new Rectangle(Pad, y, 130, 28), Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-            var bar = new Rectangle(Pad + 140, y + 12, Math.Max(40, W - 140 - 200), 4);
+            var bar = new Rectangle(Pad + 140, y + 12, Math.Max(40, W - 140 - note - value - 12), 4);
             using (var track = new SolidBrush(Theme.CellEmpty)) g.FillRectangle(track, bar);
             var aw = (float)(bar.Width * Math.Clamp(row.A, 0, 1));
             using (var a = new SolidBrush(Theme.Accent)) g.FillRectangle(a, bar.X, bar.Y, aw, bar.Height);
             using (var b = new SolidBrush(RestOfPc)) g.FillRectangle(b, bar.X + aw, bar.Y, (float)(bar.Width * Math.Clamp(row.B, 0, 1 - Math.Clamp(row.A, 0, 1))), bar.Height);
-            TextRenderer.DrawText(g, row.Value, Theme.Numbers, new Rectangle(Pad + W - 190, y, 90, 28), Theme.Text, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(g, row.Note, Theme.Small, new Rectangle(Pad + W - 96, y, 96, 28), Theme.Muted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, row.Value, Theme.Numbers, new Rectangle(Pad + W - note - value, y, value, 28), Theme.Text, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, row.Note, Theme.Small, new Rectangle(Pad + W - note, y, note, 28), Theme.Muted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             y += 30;
         }
         /* Legend for the two shades. */
         y += 4;
         using (var a = new SolidBrush(Theme.Accent)) g.FillRectangle(a, Pad, y + 4, 8, 8);
         TextRenderer.DrawText(g, "VeraXfer", Theme.Small, new Point(Pad + 12, y), Theme.Muted, TextFormatFlags.NoPadding);
-        using (var b = new SolidBrush(RestOfPc)) g.FillRectangle(b, Pad + 80, y + 4, 8, 8);
-        TextRenderer.DrawText(g, "Rest of PC", Theme.Small, new Point(Pad + 92, y), Theme.Muted, TextFormatFlags.NoPadding);
+        using (var b = new SolidBrush(RestOfPc)) g.FillRectangle(b, Pad + LogicalToDeviceUnits(80), y + 4, 8, 8);
+        TextRenderer.DrawText(g, "Rest of PC", Theme.Small, new Point(Pad + LogicalToDeviceUnits(80) + 12, y), Theme.Muted, TextFormatFlags.NoPadding);
+        _needed = Math.Max(_needed, y + LogicalToDeviceUnits(18) + 12);
     }
 
     private static void Label(Graphics g, string text, int y) =>

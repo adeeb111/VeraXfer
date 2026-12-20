@@ -75,9 +75,9 @@ internal sealed partial class MainForm : Form
         Text = "VeraXfer";
         Font = Theme.Body;
         BackColor = Theme.Background;
-        MinimumSize = new Size(980, 600);
         var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 800);
-        Size = new Size(Math.Min(1440, (int)(area.Width * 0.92)), Math.Min(900, (int)(area.Height * 0.92)));
+        MinimumSize = new Size(Math.Min(LogicalToDeviceUnits(980), area.Width), Math.Min(LogicalToDeviceUnits(600), area.Height));
+        Size = new Size(Math.Min(LogicalToDeviceUnits(1440), (int)(area.Width * 0.92)), Math.Min(LogicalToDeviceUnits(900), (int)(area.Height * 0.92)));
         StartPosition = FormStartPosition.CenterScreen;
         AllowDrop = true;
         Theme.ApplyChrome(this, Theme.Surface);
@@ -680,7 +680,7 @@ internal sealed partial class MainForm : Form
         if (list.Count == 0) return;
         if (_manager.Settings.Destinations.Count == 0)
         {
-            MessageBox.Show(this, "Add a server under Destinations first.", "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "Add a server under Servers first.", "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Information);
             ShowSection("Destinations");
             return;
         }

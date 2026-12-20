@@ -208,23 +208,25 @@ internal sealed partial class ExplorerView
         using var dlg = new Form
         {
             Text = "Already there", Font = Theme.Body, BackColor = Theme.Surface, FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false, ClientSize = new Size(470, 170),
+            MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false,
         };
+        Ui.SizeTo(dlg, 470, 170);
+        int P(int v) => LogicalToDeviceUnits(v);
         Theme.ApplyChrome(dlg, Theme.Surface);
         var text = new Label
         {
-            AutoSize = false, Location = new Point(20, 18), Size = new Size(430, 48), Font = Theme.BodyStrong,
+            AutoSize = false, Location = new Point(P(20), P(18)), Size = new Size(P(430), P(48)), Font = Theme.BodyStrong,
             Text = upload ? $"{name} is already on the server." : $"{name} is already in this folder.",
         };
-        var all = new CheckBox { AutoSize = true, Location = new Point(20, 72), Text = $"Do this for the other {remaining} conflicts", Visible = remaining > 0 };
+        var all = new CheckBox { AutoSize = true, Location = new Point(P(20), P(72)), Text = $"Do this for the other {remaining} conflicts", Visible = remaining > 0 };
         var result = Conflict.Skip;
-        var x = 470 - 20;
+        var x = P(470 - 20);
         Button Add(string label, Conflict c, bool primary = false)
         {
             var b = Ui.Button(label, primary: primary, width: 110);
             x -= b.Width;
-            b.Location = new Point(x, 118);
-            x -= 8;
+            b.Location = new Point(x, P(118));
+            x -= P(8);
             b.Click += (_, _) => { result = c; dlg.DialogResult = DialogResult.OK; };
             dlg.Controls.Add(b);
             return b;

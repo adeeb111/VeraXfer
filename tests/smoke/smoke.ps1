@@ -77,20 +77,27 @@ Click 'Transfers'
 
 if (-not $StartOnly) {
 
-# The live "What's happening" window for the running download.
-Click "What's happening"
+# The live "What's happening" window for the running download: Enter on it in the list. (The button for it is in the
+# details panel, which a small screen like the CI's doesn't have room for.)
+Add-Type -Namespace Smoke -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'
+# UI Automation sees the list as a pane without a name; of the large panes only the list does anything with Enter.
+$panes = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Pane)
+foreach ($e in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $panes)) { if ($e.Current.BoundingRectangle.Height -gt 250) { [Smoke.Keys]::PostMessage([IntPtr]$e.Current.NativeWindowHandle, 0x100, [IntPtr]0x0D, [IntPtr]::Zero) | Out-Null } }
 Start-Sleep -Seconds 3
 Alive $p
 Shot "inspector"
 $ic = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
 # An owned window can sit under the main window or under the desktop in the UI Automation tree: look in both.
+$seen = $false
 $found = @($win.FindAll([System.Windows.Automation.TreeScope]::Children, $ic)) + @($root.FindAll([System.Windows.Automation.TreeScope]::Children, $ic))
 foreach ($w in $found) {
   if ($w.Current.Name -like "What's happening*") {
     Write-Host "STEP: inspector window found"
+    $seen = $true
     $w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
   }
 }
+if (-not $seen) { throw "The What's happening window did not open" }
 Start-Sleep -Seconds 1
 
 # Wait for the download to finish and check it in History.

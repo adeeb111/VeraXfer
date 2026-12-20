@@ -55,7 +55,7 @@ internal sealed class TransferMap : Control
     }
 
     /// <summary>Height for this many destinations, so the window can size the map.</summary>
-    public int PreferredHeight => 196 + Math.Max(0, _job.Deliveries.Count - 2) * 46;
+    public int PreferredHeight => 216 + Math.Max(0, _job.Deliveries.Count - 2) * 46;
 
     private static bool Motion => SystemInformation.UIEffectsEnabled;
 
@@ -325,13 +325,15 @@ internal sealed class TransferMap : Control
         var inner = r.Width - 28;
         var cell = (inner - (Columns - 1) * 2f) / Columns;
         var rows = Cells / Columns;
+        /* Wide windows make wide cells, not tall ones: the size and the two steps below keep their room. */
+        var tall = Math.Min(cell, (r.Bottom - 30 - Theme.Small.Height - 12 - gridTop) / rows - 3);
         if (d?.Length is > 0)
         {
             for (var c = 0; c < Cells; c++)
             {
                 var cx = r.X + 14 + (c % Columns) * (cell + 2);
-                var cy = gridTop + (c / Columns) * (cell + 3);
-                var rect = new RectangleF(cx, cy, cell, cell);
+                var cy = gridTop + (c / Columns) * (tall + 3);
+                var rect = new RectangleF(cx, cy, cell, tall);
                 using (var empty = new SolidBrush(Theme.CellEmpty)) g.FillRectangle(empty, rect);
                 var f = Math.Clamp(_cellShown[c], 0, 1);
                 if (f > 0)
@@ -344,7 +346,7 @@ internal sealed class TransferMap : Control
             }
             var done = d.BytesDone * 100.0 / d.Length.Value;
             Write(g, $"{done:0}%  ·  {Units.Size(d.BytesDone)} of {Units.Size(d.Length.Value)}", Theme.Small, Theme.Muted,
-                r.X + 14, gridTop + rows * (cell + 3) + 4, inner);
+                r.X + 14, gridTop + rows * (tall + 3) + 2, inner);
         }
         else if (d != null)
         {

@@ -50,8 +50,8 @@ internal sealed class DeploymentStudio : Form
         BackColor = Theme.Background;
         StartPosition = FormStartPosition.CenterParent;
         var area = Screen.FromPoint(Cursor.Position).WorkingArea;
-        ClientSize = new Size(Math.Min(1180, area.Width - 40), Math.Min(780, area.Height - 40));
-        MinimumSize = new Size(980, 640);
+        Ui.SizeTo(this, 1180, 780);
+        MinimumSize = new Size(Math.Min(LogicalToDeviceUnits(980), area.Width), Math.Min(LogicalToDeviceUnits(640), area.Height));
         Theme.ApplyChrome(this, Theme.Background);
 
         var last = manager.Settings.LastDeployment;
@@ -140,7 +140,7 @@ internal sealed class DeploymentStudio : Form
 
     private Control BuildPlan()
     {
-        var card = new BorderPanel { Dock = DockStyle.Left, Width = 390, Padding = new Padding(4) };
+        var card = new BorderPanel { Dock = DockStyle.Left, Width = LogicalToDeviceUnits(390), Padding = new Padding(4) };
         var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Surface, Padding = new Padding(14, 10, 14, 10) };
         var stack = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, BackColor = Theme.Surface };
         stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -164,7 +164,7 @@ internal sealed class DeploymentStudio : Form
         Add(_signature);
         Add(Head("DEVICES"), 10);
         Add(_group);
-        var listBox = new BorderPanel { Height = 130, Padding = new Padding(6) };
+        var listBox = new BorderPanel { Height = LogicalToDeviceUnits(130), Padding = new Padding(6) };
         _devices.Dock = DockStyle.Fill;
         listBox.Controls.Add(_devices);
         Add(listBox);
@@ -176,7 +176,7 @@ internal sealed class DeploymentStudio : Form
         }
         Add(new Label { Text = "Roll back with", Font = Theme.BodyStrong, AutoSize = true, BackColor = Theme.Surface }, 6);
         Add(new RoundedInput(_rollback));
-        Add(new Label { Text = "{path}, {name} and {folder} are filled in. Each command must exit with 0 to pass.", Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true, MaximumSize = new Size(340, 0), BackColor = Theme.Surface });
+        Add(new Label { Text = "{path}, {name} and {folder} are filled in. Each command must exit with 0 to pass.", Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true, MaximumSize = new Size(LogicalToDeviceUnits(330), 0), BackColor = Theme.Surface });
         Add(Head("ROLLOUT"), 10);
         Add(Row(new Label { Text = "Canary", AutoSize = true, Padding = new Padding(0, 6, 0, 0), BackColor = Theme.Surface }, _canary,
             new Label { Text = "then", AutoSize = true, Padding = new Padding(8, 6, 0, 0), BackColor = Theme.Surface }, _atOnce,
@@ -192,19 +192,19 @@ internal sealed class DeploymentStudio : Form
         return card;
     }
 
-    private static FlowLayoutPanel Row(params Control[] controls)
+    private FlowLayoutPanel Row(params Control[] controls)
     {
         var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Surface, Margin = new Padding(0) };
         foreach (var c in controls) c.Margin = new Padding(0, 0, 6, 0);
         row.Controls.AddRange(controls);
-        if (controls[0] is RoundedInput input) { input.Width = 250; }
+        if (controls[0] is RoundedInput input) { input.Width = LogicalToDeviceUnits(330) - controls.Skip(1).Sum(c => c.Width + 6) - 6; }
         return row;
     }
 
     private Control BuildRight()
     {
         var right = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
-        var stripCard = new BorderPanel { Dock = DockStyle.Top, Height = 92, Padding = new Padding(4) };
+        var stripCard = new BorderPanel { Dock = DockStyle.Top, Height = LogicalToDeviceUnits(92), Padding = new Padding(4) };
         _strip.Dock = DockStyle.Fill;
         stripCard.Controls.Add(_strip);
 
@@ -213,7 +213,7 @@ internal sealed class DeploymentStudio : Form
         _table.Resize += (_, _) => { var w = _table.ClientSize.Width - _table.Columns[0].Width - _table.Columns[1].Width - _table.Columns[2].Width - 4; if (w > 120) _table.Columns[3].Width = w; };
         tableCard.Controls.Add(_table);
 
-        var logCard = new BorderPanel { Dock = DockStyle.Bottom, Height = 190, Padding = new Padding(4) };
+        var logCard = new BorderPanel { Dock = DockStyle.Bottom, Height = LogicalToDeviceUnits(190), Padding = new Padding(4) };
         var logHead = new Label { Dock = DockStyle.Top, Height = 26, Text = "  LOG · select a device", Font = Theme.Tiny, ForeColor = Theme.Muted, TextAlign = ContentAlignment.MiddleLeft, BackColor = Theme.Surface };
         logCard.Controls.Add(_log);
         logCard.Controls.Add(logHead);
@@ -591,7 +591,7 @@ internal sealed class PipelineStrip : Control
                 g.DrawEllipse(p, dot);
             if (done && on) TextRenderer.DrawText(g, Glyph.Check, Theme.IconSmall, Rectangle.Round(dot), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             var w = TextRenderer.MeasureText(name, Theme.Small).Width + 4;
-            TextRenderer.DrawText(g, name, on ? Theme.BodyStrong : Theme.Small, new Rectangle((int)(x - w / 2f - 10), (int)y + 14, w + 20, 20),
+            TextRenderer.DrawText(g, name, on ? Theme.BodyStrong : Theme.Small, new Rectangle((int)(x - w / 2f - 10), (int)y + 14, w + 20, TextRenderer.MeasureText(name, Theme.BodyStrong).Height),
                 on ? (current ? Theme.Accent : Theme.Text) : Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix);
         }
     }

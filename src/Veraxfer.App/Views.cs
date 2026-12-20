@@ -44,10 +44,26 @@ internal static class Ui
         Text = text, Font = Theme.Title, ForeColor = Theme.Text, AutoSize = true, Margin = new Padding(0, 12, 0, 6),
     };
 
-    public static Label Note(string text) => new()
+    public static Label Note(string text)
     {
-        Text = text, Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true, MaximumSize = new Size(760, 0), Margin = new Padding(0, 0, 0, 8),
-    };
+        var l = new Label { Text = text, Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true, MaximumSize = new Size(760, 0), Margin = new Padding(0, 0, 0, 8) };
+        /* Wraps inside a window narrower than the note. A parent that sizes itself to its contents has no width of its own to follow. */
+        void Fit()
+        {
+            if (l.Parent is not { AutoSize: false } p) return;
+            var room = p.ClientSize.Width - p.Padding.Horizontal - l.Margin.Horizontal;
+            if (room > 100) l.MaximumSize = new Size(Math.Min(l.LogicalToDeviceUnits(760), room), 0);
+        }
+        l.ParentChanged += (_, _) => { if (l.Parent is { } p) p.ClientSizeChanged += (_, _) => Fit(); Fit(); };
+        return l;
+    }
+
+    /// <summary>Sizes a window given for 100% to this screen's scale, never larger than the screen.</summary>
+    public static void SizeTo(Form f, int width, int height)
+    {
+        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        f.ClientSize = new Size(Math.Min(f.LogicalToDeviceUnits(width), area.Width - 40), Math.Min(f.LogicalToDeviceUnits(height), area.Height - 80));
+    }
 
     /// <summary>Rows a little taller than Windows' default, so lists breathe like the rest of the app.</summary>
     private static readonly ImageList RowHeight = new() { ImageSize = new Size(1, 30) };

@@ -21,7 +21,7 @@ internal sealed class CompareDialog : Form
         Font = Theme.Body;
         BackColor = Theme.Surface;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(760, 500);
+        Ui.SizeTo(this, 760, 500);
         MinimizeBox = false;
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);

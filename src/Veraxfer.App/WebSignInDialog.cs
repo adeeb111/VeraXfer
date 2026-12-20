@@ -29,13 +29,13 @@ internal sealed class WebSignInDialog : Form
         MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = false;
-        ClientSize = new Size(460, 300);
+        Ui.SizeTo(this, 500, 300);
         Theme.ApplyChrome(this, Theme.Surface);
 
         var stack = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(22, 18, 22, 0), BackColor = Theme.Surface };
         stack.Controls.Add(new Label
         {
-            AutoSize = true, MaximumSize = new Size(410, 0), Font = Theme.BodyStrong, ForeColor = challenge.Rejected ? Theme.Failure : Theme.Text,
+            AutoSize = true, MaximumSize = new Size(LogicalToDeviceUnits(410), 0), Font = Theme.BodyStrong, ForeColor = challenge.Rejected ? Theme.Failure : Theme.Text,
             Text = challenge.Rejected ? $"{challenge.Origin.Host} refused that sign-in. Try again."
                 : $"{challenge.Origin.Host} asks you to sign in{(challenge.Realm != null ? $" ({challenge.Realm})" : "")}.",
         });

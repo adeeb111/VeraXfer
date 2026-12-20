@@ -383,7 +383,7 @@ internal sealed class RemoteBar : Form
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
         Padding = new Padding(14, 6, 8, 6);
         AccessibleName = "Remote control is connected";
-        var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = Theme.Sidebar };
+        var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Dock = DockStyle.Fill, BackColor = Theme.Sidebar };
         row.Controls.Add(new Label { Text = Glyph.Eye, Font = Theme.Icon, ForeColor = Color.White, AutoSize = true, Margin = new Padding(0, 8, 6, 0) });
         row.Controls.Add(new Label { Text = v.Screen ? $"{v.Name} {(v.Control ? "can see and control" : "can see")} this PC" : $"{v.Name} is transferring files", ForeColor = Color.White, AutoSize = true, UseMnemonic = false, Margin = new Padding(0, 8, 14, 0) });
         var stop = Ui.Button("Stop", width: 80, icon: Glyph.Stop);

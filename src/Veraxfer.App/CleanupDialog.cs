@@ -20,7 +20,7 @@ internal sealed class CleanupDialog : Form
         Font = Theme.Body;
         BackColor = Theme.Surface;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(700, 420);
+        Ui.SizeTo(this, 700, 420);
         MinimizeBox = false;
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);

@@ -26,7 +26,7 @@ internal sealed class SendManyDialog : Form
         Font = Theme.Body;
         BackColor = Theme.Surface;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(640, 560);
+        Ui.SizeTo(this, 690, 560);
         MinimizeBox = false;
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);
