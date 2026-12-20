@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={offend:["offend|Experiencer_obj|48|s=Stimulus,o=Experiencer,by=Stimulus,with=Means|15608","offend|Cause_emotion|25|s=Experiencer,by=Event,o=Experiencer|15608"],offer:["offer|Offering|21|s=Offerer,o=Theme|1572"]};export{e as default};

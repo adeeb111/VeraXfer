@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var o={zigzag:["zigzag|Motion_scenario|17|through=Path,across=Path,s=Theme|99999","zigzag|Path_shape|16|to=Goal,down=Path,along=Path,s=Road,from=Source|99999"],zing:["zing|Motion_noise|3|s=Theme|99999"],zip:["zip|Closure|12|s=Agent,o=Containing_object|21625"]};export{o as default};

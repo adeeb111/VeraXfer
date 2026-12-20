@@ -1,0 +1,1 @@
+import{a,b,c,d,e,f,g,h,i,j,k,l,m,n,o}from"./chunk-J7ATW7NS.js";import"./chunk-CXJUN7SP.js";import"./chunk-SBRLHIXV.js";export{l as closedWords2,e as genderOf,k as generate2,n as inScript,a as isPack2,h as isVerbLabel,i as lemmatize2,b as own,g as pluralOf2,m as pronounOf2,o as readClause2,j as roleAdposition,c as validPack2,f as verbForm,d as verbKeys};

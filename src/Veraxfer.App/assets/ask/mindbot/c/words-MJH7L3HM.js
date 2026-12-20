@@ -1,0 +1,1 @@
+import{a,b,c,d,e,f,g,h,i,j,k,l,m}from"./chunk-F2FJEPV3.js";import"./chunk-SBRLHIXV.js";export{b as BRICK_PHRASES,m as DOING_VERBS,k as DOING_WORDS,a as KIND_WORDS,e as NEVER_FIX,d as STAMPS,c as TARGET_WORDS,f as VOCAB,h as distance,l as doingPattern,j as findPhrase,g as plain,i as tokens};

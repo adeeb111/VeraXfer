@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={egg:["v",[2053,3587],[],["testis","eggs"]],egress:["v",[3589,7028],[],["emerge"]],egyptian:["a",[],["egypt"],["egypt"]],eggs:["",[3587],[],["egg"]],ego:["",[3588],[],["self"]],egypt:["",[],["egyptian"],["egyptian"]]};export{e as default};

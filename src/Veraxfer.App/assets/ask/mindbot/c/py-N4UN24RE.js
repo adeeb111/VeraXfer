@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={pyramid:["speculation venture profit gain benefit deal sell trade","","","stock exchange,investing,crime","2 8","","pyramidal pyramidical"],pyrenees:["","france spain"],pyrex:["glass"],python:["boa spirit"]};export{e as default};

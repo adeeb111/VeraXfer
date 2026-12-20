@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var l={oil:["v",[3126],["oily"],["oily","crude","petroleum"]],oily:["a",[960],["oil"],["oil","greasy"]],oiled:["a",[],[],[]],ointment:["",[2059,3096],[],["balm"]]};export{l as default};

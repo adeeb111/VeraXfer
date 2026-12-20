@@ -1,0 +1,100 @@
+{
+  "name": "mindbot",
+  "version": "1.1.0",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./node": {
+      "types": "./node.d.ts",
+      "default": "./node.js"
+    },
+    "./sdk": {
+      "types": "./sdk.d.ts",
+      "default": "./sdk.js"
+    },
+    "./folder": {
+      "types": "./folder.d.ts",
+      "default": "./folder.js"
+    },
+    "./ocr": {
+      "types": "./ocr.d.ts",
+      "default": "./ocr.js"
+    },
+    "./ui": {
+      "types": "./ui.d.ts",
+      "default": "./ui.js"
+    },
+    "./voice": {
+      "types": "./voice.d.ts",
+      "default": "./voice.js"
+    },
+    "./packs": {
+      "types": "./packs.d.ts",
+      "default": "./packs.js"
+    },
+    "./integrations": {
+      "types": "./integrations.d.ts",
+      "default": "./integrations.js"
+    },
+    "./storage": {
+      "types": "./storage.d.ts",
+      "default": "./storage.js"
+    },
+    "./testing": {
+      "types": "./testing.d.ts",
+      "default": "./testing.js"
+    },
+    "./documents": {
+      "types": "./documents.d.ts",
+      "default": "./documents.js"
+    },
+    "./pdfjs": {
+      "types": "./pdfjs.d.ts",
+      "default": "./pdfjs.js"
+    },
+    "./apps": {
+      "types": "./apps.d.ts",
+      "default": "./apps.js"
+    },
+    "./door": {
+      "types": "./door.d.ts",
+      "default": "./door.js"
+    },
+    "./bots": {
+      "types": "./bots.d.ts",
+      "default": "./bots.js"
+    },
+    "./channels": {
+      "types": "./channels.d.ts",
+      "default": "./channels.js"
+    },
+    "./speech": {
+      "types": "./speech.d.ts",
+      "default": "./speech.js"
+    },
+    "./hands": {
+      "types": "./hands.d.ts",
+      "default": "./hands.js"
+    },
+    "./chief": {
+      "types": "./chief.d.ts",
+      "default": "./chief.js"
+    },
+    "./groups": {
+      "types": "./groups.d.ts",
+      "default": "./groups.js"
+    },
+    "./models": {
+      "types": "./models.d.ts",
+      "default": "./models.js"
+    },
+    "./think": {
+      "types": "./think.d.ts",
+      "default": "./think.js"
+    }
+  }
+}

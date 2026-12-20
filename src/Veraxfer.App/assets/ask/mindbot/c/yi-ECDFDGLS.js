@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={yiddish:["german"],yield:["production income supply provide render furnish","","","","1 2 11 22"],yielding:["assent","","","","","","yield","soft"],yin:["principle rule","","yang"]};export{e as default};

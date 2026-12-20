@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var a={axe:["chop hack end terminate","","","","8"],axiom:["saying expression proposition","","","logic","","","axiomatic axiomatical"],axis:["line stalk stem","","","","","","axial"],axle:["shaft"],axial:["","","","botany","","","axis"]};export{a as default};

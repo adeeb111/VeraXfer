@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={upbraid:["upbraid|Judgment_direct_address|27|s=Communicator,o=Addressee,by=Communicator,for=Reason,about=Topic|99999"],upset:["upset|Experiencer_obj|32|s=Experiencer,o=Experiencer,by=Stimulus|99999"]};export{e as default};

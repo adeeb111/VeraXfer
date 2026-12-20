@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Ask (first cut)
+- A new **Ask** button on the left rail opens a chat window. Paste a link and it offers to download it; say "send report.pdf to web1" and it offers that transfer. It also answers "what's downloading?" and "what servers do I have?". Nothing starts until you press Run, and Run only works once the Ask window has been in front for a moment.
+- It runs MindBot on this PC with no AI model and nothing sent anywhere. It goes through the same checked actions that AI agents use, so it can do no more than they can.
+- The page is built into VeraXfer and unpacked once per version into the data folder. Old copies are removed file by file, never with a folder-wide delete.
+
 **Security**
 - .NET 10 instead of .NET 8, which gets no more security fixes.
 - SSH.NET 2026.0.1: a hostile SFTP server can no longer use up the PC's memory.

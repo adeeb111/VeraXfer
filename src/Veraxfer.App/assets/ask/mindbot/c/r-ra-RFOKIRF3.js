@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var i={Rape:["rape|Rape|131|o2=Time,at=Instrument,s=Perpetrator,by=Perpetrator,on=Place,in=Place,ago=Time,o=Victim|15326"],Ratification:["ratify|Ratification|86|in=Time,o=Proposal,s=Ratifier,by=Ratifier,on=Time|17506"]};export{i as default};

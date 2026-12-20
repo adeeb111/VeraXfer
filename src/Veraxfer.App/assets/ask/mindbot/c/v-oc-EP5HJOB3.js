@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={occlude:["occlude|Eclipse|6|s=Obstruction,o=Eclipsed|99999"],occupy:["occupy|Residence|72|o=Location,s=Resident,by=Resident|6132"],occur:["occur|Event|50|s=Event,at=Place,in=Place,after=Time,on=Time|3587"]};export{e as default};

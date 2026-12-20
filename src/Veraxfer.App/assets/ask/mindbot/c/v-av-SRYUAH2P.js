@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={avenge:["avenge|Revenge|43|s=Avenger,o=Injury,on=Offender,with=Punishment|20471"],aver:["aver|Statement|16|s=Speaker|99999"],avoid:["avoid|Avoiding|230|s=Agent,by=Means,without=Circumstances,for=Explanation,like=Manner,in=Place,o=Undesirable_situation|9872"],avow:["avow|Statement|19|s=Speaker,o=Message|99999"]};export{e as default};

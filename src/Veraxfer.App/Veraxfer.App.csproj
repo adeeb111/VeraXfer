@@ -24,4 +24,20 @@
   <ItemGroup>
     <ProjectReference Include="..\Veraxfer.Delivery\Veraxfer.Delivery.csproj" />
   </ItemGroup>
+  <!-- Ask's page (MindBot pinned by tools/ask/build.mjs) goes inside VeraXfer.exe as one zip, unpacked on the first open. -->
+  <ItemGroup>
+    <AskPage Include="assets\ask\**\*" />
+    <None Remove="assets\ask\**\*" />
+  </ItemGroup>
+  <Target Name="PackAskPage" BeforeTargets="PrepareForBuild" Inputs="@(AskPage)" Outputs="$(BaseIntermediateOutputPath)ask.zip">
+    <RemoveDir Directories="$(BaseIntermediateOutputPath)askstage" />
+    <Copy SourceFiles="@(AskPage)" DestinationFiles="@(AskPage->'$(BaseIntermediateOutputPath)askstage\%(RecursiveDir)%(Filename)%(Extension)')" />
+    <ZipDirectory SourceDirectory="$(BaseIntermediateOutputPath)askstage" DestinationFile="$(BaseIntermediateOutputPath)ask.zip" Overwrite="true" />
+    <RemoveDir Directories="$(BaseIntermediateOutputPath)askstage" />
+  </Target>
+  <Target Name="EmbedAskPage" BeforeTargets="PrepareForBuild" AfterTargets="PackAskPage">
+    <ItemGroup>
+      <EmbeddedResource Include="$(BaseIntermediateOutputPath)ask.zip" LogicalName="VeraXfer.ask.zip" />
+    </ItemGroup>
+  </Target>
 </Project>

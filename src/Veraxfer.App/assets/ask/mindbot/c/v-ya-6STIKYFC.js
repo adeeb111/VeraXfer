@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var o={yank:["yank|Cause_motion|75|s=Agent,o=Theme,to=Goal,towards=Path,from=Source,off=Source,out=Source|99999","yank|Manipulation|10|s=Agent,o=Entity|99999"],yap:["yap|Make_noise|10|s=Sound_source|99999"],yawn:["yawn|Body_movement|14|at=Addressee,s=Agent|99999"]};export{o as default};

@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var l={dwarf:["v",[3551,3552,7018],[],["gnome"]],dwell:["v",[6440,6706,7019,7020],["dwelling"],["dwelling","lie","inhabit","populate"]],dwelling:["",[1585],["dwell"],["dwell","abode","domicile","home"]]};export{l as default};

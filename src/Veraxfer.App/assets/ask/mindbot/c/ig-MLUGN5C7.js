@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var i={ignore:["v",[6813,6939],["ignorance"],["ignorance"]],ignite:["v",[7363],["ignition"],["ignition","light"]],ignored:["a",[1028],[],["neglected"]],ignorant:["a",[1027],["ignorance"],["ignorance","illiterate"]],ignition:["",[],["ignite"],["ignite"]],ignorance:["",[],["ignorant","ignore"],["ignorant","ignore"]]};export{i as default};

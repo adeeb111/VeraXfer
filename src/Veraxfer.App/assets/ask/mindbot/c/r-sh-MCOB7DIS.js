@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var o={Shooting_scenario:["fire|Shooting_scenario|77|s=Agent,by=Agent,at=Goal,from=Source,into=Goal,near=Place,o=Projectile,o2=Time|6747","fire|Shooting_scenario|69|s=Agent,in=Goal,o=Firearm,at=Goal,into=Goal,on=Goal,through=Path|6747"],Shopping:["shop|Shopping|38|for=Goods,at=Ground,in=Place,s=Shopper,o2=Time,on=Time|24833"]};export{o as default};

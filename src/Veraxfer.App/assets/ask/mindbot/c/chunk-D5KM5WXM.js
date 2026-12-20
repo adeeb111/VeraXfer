@@ -1,0 +1,1 @@
+var e=/\b(?:father|dad|mother|mom|mum|parent|son|daughter|kid|child|brother|sister|sibling|husband|wife|spouse|grand|uncle|aunt|cousin|nephew|niece|married|boss|manager|supervisor|reports? to|related)|\bto me\b|^\s*(?:what|who)\s+is\s+\S+\s+to\s+(?!me\b)\S+\s*\??\s*$/i;export{e as a};

@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={Cutting:["dice|Cutting|6|s=Item,o=Item|24227","fillet|Cutting|4|s=Agent,o=Item|99999"],Cure:["rehabilitate|Cure|49|s=Healer,o=Patient|99999","resuscitate|Cure|22|s=Healer,o=Patient,at=Place|99999"]};export{e as default};

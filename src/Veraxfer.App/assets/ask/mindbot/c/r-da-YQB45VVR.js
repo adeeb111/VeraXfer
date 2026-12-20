@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var a={Daring:["dare|Daring|22|s=Agent|22752","chance|Daring|12|o=Action,s=Agent|99999","hazard|Daring|12|o=Action,s=Agent|99999"],Damaging:["damage|Damaging|37|s=Agent,o=Patient|5816","dent|Damaging|25|s=Patient,by=Cause,o=Patient|99999"]};export{a as default};

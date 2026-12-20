@@ -45,19 +45,21 @@ public sealed class AgentDesk
     private readonly JobManager _manager;
     private readonly Func<Func<object?>, Task<object?>> _onAppThread;
     private readonly Func<AgentAction, CancellationToken, Task<bool>> _approve;
+    private readonly AgentAccess? _fixed;
 
     /// <param name="manager">The engine.</param>
     /// <param name="onAppThread">Runs a step where the window runs its own (the engine is used from one thread).</param>
     /// <param name="approve">Asks you; false when you say no or don't answer.</param>
-    public AgentDesk(JobManager manager, Func<Func<object?>, Task<object?>> onAppThread, Func<AgentAction, CancellationToken, Task<bool>> approve)
-        => (_manager, _onAppThread, _approve) = (manager, onAppThread, approve);
+    /// <param name="access">Fixed access, for Ask (you are the one asking, and each start still asks you); null: Settings, for AI apps.</param>
+    public AgentDesk(JobManager manager, Func<Func<object?>, Task<object?>> onAppThread, Func<AgentAction, CancellationToken, Task<bool>> approve, AgentAccess? access = null)
+        => (_manager, _onAppThread, _approve, _fixed) = (manager, onAppThread, approve, access);
 
     /// <summary>The most a transfer list or history answer holds.</summary>
     public const int MostListed = 100;
     /// <summary>The longest <c>wait</c> holds a call.</summary>
     public const int LongestWaitSeconds = 300;
 
-    private AgentAccess Access => _manager.Settings.Agents;
+    private AgentAccess Access => _fixed ?? _manager.Settings.Agents;
 
     private static JsonObject Props(params (string Name, string Type, string About)[] p)
     {

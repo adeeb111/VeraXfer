@@ -1,0 +1,1 @@
+var e=/\d|\b(?:leap|noon|midnight|dozen|half|third|quarter|hundred|two|three|four|five|six|seven|eight|nine|ten|because)\b|(?:day|week|month|year|hour|minute|met(?:re|er)|gram|lit(?:re|er)|inch|foot|mile|pound)s?\b|\p{L},? and \p{Lu}/iu;export{e as a};

@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var r={Aging:["age|Aging|8|s=Entity|3736"],Agree_or_refuse_to_act:["refuse|Agree_or_refuse_to_act|21|s=Speaker,o2=Time|6052"],Agriculture:["farm|Agriculture|26|s=Agriculturist,by=Agriculturist,with=Instrument,o=Ground|27545"]};export{r as default};

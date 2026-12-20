@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={oxford:["","england georgia","","","","","oxonian"],oxidase:["enzyme"],oxidation:["reaction","","","","","","oxidate"],oxide:["","","","","","","oxidize oxidise"],oxygen:["element gas","","","","","","oxygenate oxygenize"],oxidative:["","","","","","","oxidate","aerobic"]};export{e as default};

@@ -1,0 +1,3 @@
+import"./chunk-SBRLHIXV.js";var t={words:`
+ohm	4855	a unit of electrical resistance equal to the resistance between two points on a conductor when a potential...
+`};export{t as default};

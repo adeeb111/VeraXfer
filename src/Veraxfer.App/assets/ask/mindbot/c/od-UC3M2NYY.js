@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var o={odds:["likelihood ratio"],ode:["lyric"],oder:["","poland germany deutschland"],odessa:["","ukraine texas"],odin:["","","","norse mythology"],odour:["sensation","","","","","","odourise"],odyssey:["journey"],odd:["","","even","","","","oddness","unusual"]};export{o as default};

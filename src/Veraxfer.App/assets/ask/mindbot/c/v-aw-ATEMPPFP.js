@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={await:["await|Expectation|99|s=Cognizer,with=Depictive,o=Phenomenon|17275"],awake:["awake|Waking_up|51|with=Depictive,to=New_situation,in=Time,from=Sleep_state,s=Sleeper,o2=Time,on=Time,at=Time|26398"],awaken:["awaken|Cause_to_wake|30|s=Sleeper,by=Cause,o=Sleeper,at=Time|24371"]};export{e as default};

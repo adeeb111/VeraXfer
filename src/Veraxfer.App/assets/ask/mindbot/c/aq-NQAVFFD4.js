@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var a={aquatic:["a",[],[],[]],aqueous:["a",[169],[],["sedimentary"]],aqua:["",[1874],[],["aquamarine","turquoise"]],aquamarine:["",[1874],[],["aqua","turquoise"]]};export{a as default};

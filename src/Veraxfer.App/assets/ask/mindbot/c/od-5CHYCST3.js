@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var r={odd:["a",[562,1148,1286,1287],[],["curious","rum","left","remaining","uneven"]],oddly:["r",[5861,5985],[],["curiously","strangely"]],odour:["",[1897,4900],[],[]]};export{r as default};

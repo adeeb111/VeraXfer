@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={earn:["earn|Earnings_and_losses|11|s=Earner,o=Earnings|4895"],eat:["eat|Ingestion|44|s=Ingestor,o=Ingestibles,by=Ingestor,in=Place|8260"],eavesdrop:["eavesdrop|Perception_active|19|s=Perceiver_agentive,on=Phenomenon|99999"]};export{e as default};

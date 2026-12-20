@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var a={ultimate:["a",[],[],[]],ultra:["a",[823],[],["extremist","radical"]],ultraviolet:["a",[],[],[]],ultrasonic:["a",[1523],["ultrasound"],["ultrasound","supersonic"]],ultimately:["r",[5908],[],["finally"]],ultrasonography:["",[5700],[],["ultrasound"]],ultrasound:["",[5700],["ultrasonic"],["ultrasonic","ultrasonography"]]};export{a as default};

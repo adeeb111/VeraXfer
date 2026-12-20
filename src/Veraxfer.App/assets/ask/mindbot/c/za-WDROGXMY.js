@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var a={zagreb:["","croatia hrvatska"],zaire:["","africa","","","","","zairean"],zambezi:["","angola zambia zimbabwe mozambique"],zambia:["","africa","","","","","zambian"],zanzibar:["","tanzania"],zap:["affect impress move strike kill","","","","9 10","","zapper"]};export{a as default};

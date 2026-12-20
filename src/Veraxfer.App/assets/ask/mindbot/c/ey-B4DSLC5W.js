@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={eye:["v",[2637,3745,7132],[],[]],eyewitness:["v",[],[],[]],eyeball:["v",[3746,7132],[],[]],eyed:["a",[],[],[]],eyebrow:["",[2417],[],["brow"]],eyeglasses:["",[3747],[],["glasses","specs","spectacles"]],eyelid:["",[3748],[],["lid"]],eyepiece:["",[3749],[],["ocular"]],eyesight:["",[3750],[],["seeing"]]};export{e as default};

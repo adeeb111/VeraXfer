@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={echo:["echo|Sound_movement|44|from=Location_of_sound_source,like=Manner,across=Path,around=Path,through=Path,round=Path,s=Sound|22322"],eclipse:["eclipse|Surpassing|28|in=Time,s=Profiled_item,o=Standard_item,by=Profiled_item|99999"]};export{e as default};

@@ -248,6 +248,7 @@ internal static class Glyph
     public const string Search = "\uE721";
     public const string Gauge = "\uEC4A";
     public const string Compare = "\uE8F9";
+    public const string Chat = "\uE8BD";
     public const string Certificate = "\uEB95";
     public const string Network = "\uE968";
     public const string Remote = "\uE8AF";

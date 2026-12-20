@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var i={Notification_of_charges:["charge|Notification_of_charges|37|s=Accused,o=Accused,by=Arraign_authority,with=Charges|3313","indict|Notification_of_charges|51|s=Accused,o=Accused,by=Arraign_authority,for=Charges,on=Charges,o2=Time|19531"]};export{i as default};

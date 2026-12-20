@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={egg:["coat surface","","","cooking","8 9"],ego:["pride consciousness"],egress:["beginning","eclipse","ingress","astronomy","4 22","","egression"],egypt:["","mideast africa","","","","","egyptian"],egyptian:["african","egypt","","","","","egypt"]};export{e as default};

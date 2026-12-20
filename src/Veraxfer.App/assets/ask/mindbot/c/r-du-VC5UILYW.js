@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var i={Dunking:[],Duplication:["reproduce|Duplication|58|s=Original,by=Creator,in=Goal,on=Goal,o=Original,for=Purpose,from=Source|5917","duplicate|Duplication|7|s=Original|16940","replicate|Duplication|6|s=Original|20620","photocopy|Duplication|16|s=Original,o=Original,onto=Goal|99999"]};export{i as default};

@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var i={ice:["v",[2653,3983,7243],["icing"],["icing","chalk","meth","methamphetamine","frosting"]],icelandic:["a",[],[],[]],icy:["a",[173,908],[],["frosty"]],iconic:["a",[],["icon"],["icon"]],iceberg:["",[2180],[],["berg"]],icing:["",[3982,3983],["ice"],["ice","frosting"]],icon:["",[4332],["iconic"],["iconic","image","picture"]]};export{i as default};

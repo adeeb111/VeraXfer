@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var a={yuan:["dynasty"],yucatan:["","mexico"],yugoslav:["european","yugoslavia"],yugoslavia:["","","","","","","yugoslavian"],yukon:["","canada america us"],yuma:["","arizona"],yunnan:["","china"],yummy:["","","","","","","","tasty"]};export{a as default};

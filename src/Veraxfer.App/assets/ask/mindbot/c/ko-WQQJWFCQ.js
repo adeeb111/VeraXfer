@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var o={korean:["a",[],["korea"],["korea"]],kosher:["a",[],[],[]],koran:["",[2299],[],["book","quran"]],kor:["",[4282],[],["homer"]],korea:["",[],["korean"],["korean"]]};export{o as default};

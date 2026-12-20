@@ -252,12 +252,15 @@ internal sealed partial class MainForm : Form
             if (dlg.WatchFoldersChanged) StartWatchFolders();
         };
         _nav.Controls.Add(settings);
+        var ask = new RailItem { Text = "Ask", Glyph = Glyph.Chat, Dock = DockStyle.Bottom, Height = Px(58), AccessibleName = "Ask VeraXfer" };
+        ask.Click += (_, _) => Ask.AskWindow.Open(_manager, this);
+        _nav.Controls.Add(ask);
         _nav.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 10, BackColor = Theme.Sidebar });
         /* On a short window or at 150%, the sections share the room above Settings instead of running under it. */
         void Lay()
         {
             var top = Px(62);
-            var room = Math.Max(0, settings.Top - 10 - top);
+            var room = Math.Max(0, ask.Top - 10 - top);
             var step = Math.Clamp(room / NavSections.Length, Px(34), Px(60));
             var height = Math.Min(Px(58), step - Px(2));
             var at = top;

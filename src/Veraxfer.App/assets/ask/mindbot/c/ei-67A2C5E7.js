@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={eight:["a",[726,3590],[],["octet"]],eighth:["a",[],[],[]],eighteen:["a",[727,3591],[],[]],eighty:["a",[],[],[]],eighteenth:["a",[],[],[]],either:["r",[],[],[]],einstein:["",[2354],[],["brain","genius","mastermind"]],eisenhower:["",[3592],[],["ike"]]};export{e as default};

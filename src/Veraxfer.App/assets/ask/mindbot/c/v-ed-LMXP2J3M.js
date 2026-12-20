@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={edge:["edge|Change_position_on_a_scale|62|s=Attribute,o2=Difference,in=Time,to=Final_value,from=Initial_value|17654","edge|Path_shape|26|o=Path,s=Road,by=Road,with=Road|17654","edge|Self_motion|11|s=Self_mover|17654"]};export{e as default};

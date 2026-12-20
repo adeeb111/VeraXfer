@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={yield:["yield|Creating|51|s=Cause,o=Created_entity,o2=Time|16140","yield|Surrendering_possession|23|to=Recipient,s=Surrenderer,o=Theme|16140"]};export{e as default};

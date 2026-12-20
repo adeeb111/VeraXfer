@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var o={owl:["raptor","","","","","","owlet"],owner:["businessman","","","law","","","ownership own"],ownership:["control","","","","","","owner"],owe:["","","","","8 14 15 21"],own:["","","","","8","","owner","personal"],owing:["","","","","","","","unpaid"]};export{o as default};

@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={umbilical:["duct canal channel","embryo fetus","","","","","umbilicus"],umbrella:["canopy defense defence","","","military","","","","comprehensive"],umbria:["","italy italia"],umpire:["official evaluator judge","","","sport","2 8","","umpirage"]};export{e as default};

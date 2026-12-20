@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var a={ghana:["","africa","","","","","ghanian ghanaian"],ghent:["","belgium"],ghetto:["quarter life","","","","","","ghettoize"],ghost:["phantom shadow travel go move","","","","1 2 9 10"],ghz:["rate"],ghostly:["","","","","","","ghost ghostliness","supernatural"]};export{a as default};

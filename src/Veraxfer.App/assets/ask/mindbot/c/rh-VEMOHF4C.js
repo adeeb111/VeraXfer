@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var r={rhyme:["v",[5326],[],["verse"]],rheumatoid:["a",[1436],[],["rheumatic"]],rhythmic:["a",[],["rhythm"],["rhythm"]],rhetorical:["a",[],["rhetoric"],["rhetoric"]],rheumatic:["a",[1436],[],["rheumatoid"]],rhythm:["",[2136,3172],["rhythmic"],["rhythmic"]],rhetoric:["",[],["rhetorical"],["rhetorical"]]};export{r as default};

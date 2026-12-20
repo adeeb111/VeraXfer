@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var o={Topic:["refer|Topic|52|o2=Communicator,s=Communicator,o=Topic,to=Topic|2599","concern|Topic|20|s=Text,o=Topic|2847","discuss|Topic|76|s=Topic,at=Manner,in=Text,by=Text,o=Topic|2886"],Touring:["tour|Touring|43|o=Attraction,with=Co-participant,o2=Time,at=Time,s=Tourist|22569"]};export{o as default};

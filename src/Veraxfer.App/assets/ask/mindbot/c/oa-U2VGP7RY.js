@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var a={oak:["wood"],oakland:["","california"],oasis:["tract parcel shelter","desert"],oat:["cereal grain"],oath:["profanity commitment dedication"],oatmeal:["meal"],oaxaca:["","mexico"]};export{a as default};

@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var o={Dodging:["dodge|Dodging|36|s=Dodger,o=Bad_entity|99999"],Domination:["dominate|Domination|44|s=Agent,by=Agent,for=Duration,o=Situation,o2=Situation|9148","dominate|Domination|27|s=Agent,by=Agent,o=Competitor|9148"]};export{o as default};

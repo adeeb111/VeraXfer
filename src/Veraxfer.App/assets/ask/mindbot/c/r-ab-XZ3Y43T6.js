@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var n={Abandonment:[],Abundance:["abound|Abundance|37|s=Collection,at=Place,in=Place|99999"],Abusing:["abuse|Abusing|29|s=Abuser,o=Victim|11719","maltreat|Abusing|9|s=Victim,o=Victim|99999"],Absorb_heat:["singe|Absorb_heat|3|s=Entity|99999","sizzle|Absorb_heat|27|in=Container,on=Heat_source,s=Entity|99999"]};export{n as default};

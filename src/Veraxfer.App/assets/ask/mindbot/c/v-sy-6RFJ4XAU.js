@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={sympathize:["sympathize|Emotion_directed|31|s=Experiencer,with=Stimulus|99999","sympathize|Others_situation_as_stimulus|24|s=Experiencer,with=Other|99999"]};export{e as default};

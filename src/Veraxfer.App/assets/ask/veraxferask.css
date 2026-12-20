@@ -1,0 +1,3 @@
+/* Ask: only what VeraXfer adds to MindBot's own stylesheet (mindbot.css, copied unchanged by tools/ask/build.mjs).
+   VeraXfer's colours are set as the "System" theme from the app at start (tools/ask/main.ts). */
+:root { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent; }

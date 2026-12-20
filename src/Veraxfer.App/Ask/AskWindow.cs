@@ -1,0 +1,412 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Veraxfer.App.Controls;
+using Veraxfer.Engine.Agents;
+using Veraxfer.Engine.Download;
+using Veraxfer.Engine.Jobs;
+using Veraxfer.Engine.Store;
+
+namespace Veraxfer.App.Ask;
+
+/// <summary>
+/// Ask: MindBot's own screens (Chat, Memory, Academy) in a WebView2 window, with VeraXfer as its hands. Nothing starts
+/// until the window opens; closing it closes the browser. The page reaches VeraXfer only by named calls. A download or
+/// transfer goes through the same actions AI apps use (<see cref="AgentDesk"/>), and VeraXfer asks first, on a strip it
+/// draws below the page: the page can't answer for you. No AI model, nothing sent anywhere but the transfers you allow.
+/// </summary>
+internal sealed class AskWindow : Form
+{
+    private readonly JobManager _manager;
+    private readonly AgentDesk _desk;
+    private WebView2Host? _view;
+    private string? _fail;
+    private static AskWindow? _open;
+
+    public static AskWindow Open(JobManager manager, IWin32Window owner)
+    {
+        if (_open is { IsDisposed: false } w)
+        {
+            if (w.WindowState == FormWindowState.Minimized) w.WindowState = FormWindowState.Normal;
+            w.Activate();
+            return w;
+        }
+        _open = new AskWindow(manager);
+        _open.Show(owner);
+        AskLog.Write("opened");
+        return _open;
+    }
+
+    private AskWindow(JobManager manager)
+    {
+        _manager = manager;
+        /* You are the one asking, so Ask may act; each start still waits for Run on the strip. */
+        _desk = new AgentDesk(manager, OnWindowAsync, ApproveAsync, new AgentAccess { Level = AgentLevel.Act, AskFirst = true });
+        Text = "Ask VeraXfer";
+        Icon = Owner?.Icon;
+        ShowInTaskbar = true;
+        StartPosition = FormStartPosition.Manual;
+        MinimizeBox = true;
+        MaximizeBox = true;
+        BackColor = Theme.Background;
+        Font = Theme.Body;
+        var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+        ClientSize = new Size(Math.Min(LogicalToDeviceUnits(600), wa.Width - LogicalToDeviceUnits(48)), Math.Min(LogicalToDeviceUnits(760), wa.Height - LogicalToDeviceUnits(48)));
+        MinimumSize = new Size(LogicalToDeviceUnits(380), LogicalToDeviceUnits(460));
+        Location = new Point(wa.Right - Width - LogicalToDeviceUnits(24), wa.Bottom - Height - LogicalToDeviceUnits(24));
+        Theme.ApplyChrome(this, Theme.Background);
+        _trim.Tick += (_, _) => { _trim.Stop(); _view?.Trim(); };
+        _idle.Tick += (_, _) => { _idle.Stop(); Rest(); };
+        try { Icon = new Icon(typeof(AskWindow).Assembly.GetManifestResourceStream("VeraXfer.icon")!); }
+        catch (ArgumentException) { }
+    }
+
+    // ---- the page ------------------------------------------------------------------------------------------------------
+
+    /// <summary>The page: the copy inside VeraXfer.exe, unpacked once per build into the data folder. A folder named ask beside
+    /// the exe is used only by a build that has no copy inside (a developer's), so one dropped there can't replace it.</summary>
+    public static string? Folder()
+    {
+        lock (UnpackGate) _unpacked ??= Unpack();
+        if (_unpacked != null) return _unpacked;
+        var here = Path.Combine(AppContext.BaseDirectory, "ask");
+        return File.Exists(Path.Combine(here, "index.html")) ? here : null;
+    }
+    private static readonly object UnpackGate = new();
+    private static string? _unpacked;
+
+    internal static string? Unpack()
+    {
+        using var rs = typeof(AskWindow).Assembly.GetManifestResourceStream("VeraXfer.ask.zip");
+        return rs == null ? null : PageCopy.Unpack(rs, Path.Combine(AppPaths.Root, "ask-page"), AskLog.Write);
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        _ = Task.Run(() =>
+        {
+            string? f = null;
+            try { f = Folder(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AskLog.Write("page folder: " + ex.Message); }
+            try { if (!IsDisposed) BeginInvoke(() => StartView(f)); } catch (InvalidOperationException) { }
+        });
+    }
+
+    private void StartView(string? folder)
+    {
+        if (IsDisposed) return;
+        if (folder == null || !File.Exists(Path.Combine(folder, "index.html"))) { _fail = "The Ask page isn't in this VeraXfer.exe."; Invalidate(); return; }
+        _kept = folder;
+        _resting = false;
+        _fail = null;
+        _view = new WebView2Host(Handle, folder, _waking ? "index.html#wake" : "index.html") { BottomInset = _showing != null ? _strip!.Height : 0 };
+        _waking = false;
+        _view.Message = OnMessage;
+        _view.Failed = why => { _fail = why; Invalidate(); };
+        var data = Path.Combine(AppPaths.Root, "ask-webview");
+        try { Directory.CreateDirectory(data); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        _view.Start(data);
+    }
+
+    protected override void OnResize(EventArgs e) { base.OnResize(e); _view?.Resize(); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var say = _fail ?? (_resting ? RestText : null);
+        if (say == null) return;
+        TextRenderer.DrawText(e.Graphics, say, Theme.Body, Rectangle.Inflate(ClientRectangle, -24, -24), Theme.Text,
+            TextFormatFlags.WordBreak | TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        AskLog.Write("closed (" + e.CloseReason + ")");
+        base.OnFormClosed(e);
+        if (_open == this) _open = null;
+        _idle.Stop();
+        _trim.Stop();
+        _stripTick.Stop();
+        /* whatever still waits for Run is no */
+        while (_waitingOk.Count > 0) _waitingOk.Dequeue().Answer.TrySetResult(false);
+        _showing?.Answer.TrySetResult(false);
+        CloseView();
+        _idle.Dispose();
+        _trim.Dispose();
+        _stripTick.Dispose();
+    }
+
+    private void CloseView()
+    {
+        var v = _view;
+        _view = null;
+        if (v == null) return;
+        v.Dispose();
+        /* the runtime may still call a handler for a moment while it shuts down: their memory goes 30 s later */
+        var t = new System.Windows.Forms.Timer { Interval = 30000 };
+        t.Tick += (_, _) => { t.Stop(); t.Dispose(); v.FreeHandlers(); };
+        t.Start();
+    }
+
+    // ---- resting: 3 minutes in the background and the browser closes; coming back wakes it with the chat as it was ----
+
+    public const int RestAfterMs = 180_000;
+    private const string RestText = "Ask is resting, to keep VeraXfer light.\nClick here to wake it. The chat comes back as it was.";
+    private readonly System.Windows.Forms.Timer _idle = new() { Interval = RestAfterMs };
+    private readonly System.Windows.Forms.Timer _trim = new() { Interval = 4000 };
+    private string? _kept;
+    private bool _resting, _waking;
+    private int _working;
+
+    protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); if (_view != null) { _idle.Stop(); _idle.Start(); } }
+    protected override void OnActivated(EventArgs e) { base.OnActivated(e); _idle.Stop(); if (_resting) Wake(); }
+    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (_resting) Wake(); }
+
+    private void Rest()
+    {
+        if (_view == null || _resting || IsDisposed) return;
+        /* never while a call is answered or a start waits for Run */
+        if (_working > 0 || _showing != null) { _idle.Start(); return; }
+        _trim.Stop();
+        CloseView();
+        _resting = true;
+        AskLog.Write("resting: the browser closed after 3 min in the background");
+        Invalidate();
+    }
+
+    private void Wake()
+    {
+        if (!_resting || IsDisposed) return;
+        _resting = false;
+        _waking = true;
+        Invalidate();
+        StartView(_kept);
+    }
+
+    // ---- the bridge: named calls, each answered once ----------------------------------------------------------------------
+
+    private void Post(JsonObject m) { if (!IsDisposed) _view?.Post(m.ToJsonString()); }
+
+    private void Reply(JsonNode? id, bool ok, JsonNode? data)
+    {
+        if (_working > 0) _working--;
+        Post(new JsonObject { ["t"] = "reply", ["id"] = id?.DeepClone(), ["ok"] = ok, ["data"] = data });
+    }
+
+    private void OnMessage(string raw)
+    {
+        if (raw.Length > 20000) return;
+        JsonObject? m;
+        try { m = JsonNode.Parse(raw) as JsonObject; }
+        catch (JsonException) { return; }
+        if (m == null) return;
+        var t = S(m, "t");
+        if (t == "turn") { _trim.Stop(); _trim.Start(); }
+        if (t != "call") return;
+        _working++;
+        var id = m["id"];
+        var args = m["args"] as JsonObject ?? new JsonObject();
+        switch (S(m, "name"))
+        {
+            case "registry": Reply(id, true, Registry()); return;
+            case "status": Reply(id, true, Status()); return;
+            case "run": _ = RunAsync(id, args); return;
+            case "hang": AskLog.Write($"MindBot held the page {S(args, "ms")} ms"); Reply(id, true, ""); return;
+        }
+        Reply(id, false, "Unknown call.");
+    }
+
+    private static string S(JsonObject? o, string k) => o?[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
+
+    /// <summary>Runs one of VeraXfer's actions for the page. A file to send is named by the page and looked for in the download folder only.</summary>
+    private async Task RunAsync(JsonNode? id, JsonObject a)
+    {
+        var call = S(a, "call");
+        var args = a["args"] as JsonObject ?? new JsonObject();
+        if (call == "send" && S(args, "file") is { Length: > 0 } name && !Path.IsPathFullyQualified(name))
+        {
+            if (SegmentedDownloader.SafeName(name) != name) { Reply(id, false, "That isn't a file name I can use."); return; }
+            args["file"] = Path.Combine(_manager.Settings.DefaultFolder, name);
+        }
+        AgentResult r;
+        using (var doc = JsonDocument.Parse(args.ToJsonString()))
+            r = await _desk.CallAsync(call, doc.RootElement.Clone(), CancellationToken.None);
+        if (IsDisposed) return;
+        JsonNode? data;
+        try { data = JsonNode.Parse(r.Text); }
+        catch (JsonException) { data = r.Text; }
+        Reply(id, r.Ok, r.Ok ? data : r.Text);
+    }
+
+    private Task<object?> OnWindowAsync(Func<object?> step)
+    {
+        var done = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Run()
+        {
+            try { done.SetResult(step()); }
+            catch (Exception ex) { done.SetException(ex); }
+        }
+        if (IsDisposed) done.SetException(new AgentRefusedException("Ask is closed."));
+        else if (InvokeRequired) BeginInvoke(Run);
+        else Run();
+        return done.Task;
+    }
+
+    /// <summary>What MindBot is given: VeraXfer's own names and numbers, nothing written for it.</summary>
+    private JsonObject Registry()
+    {
+        string Hex(Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+        var s = _manager.Settings;
+        var status = Status();
+        var files = new JsonArray();
+        try
+        {
+            foreach (var f in new DirectoryInfo(s.DefaultFolder).EnumerateFiles().Where(f => !f.Name.EndsWith(".part", StringComparison.OrdinalIgnoreCase))
+                         .OrderByDescending(f => f.LastWriteTimeUtc).Take(200))
+                files.Add(f.Name);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+        return new JsonObject
+        {
+            ["version"] = typeof(AskWindow).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+                .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "dev",
+            ["about"] = "Ask: the chat inside VeraXfer. It downloads links and sends files to your servers when you press Run, and says what your transfers are doing.",
+            ["help"] = "Paste a link to download it, say \"send report.pdf to web1\", or ask \"what's downloading?\". I only understand English.",
+            ["greeting"] = "Hi. Paste a link to download, or tell me what to send where.",
+            ["folder"] = s.DefaultFolder,
+            ["servers"] = new JsonArray(s.Destinations.Select(d => (JsonNode?)new JsonObject { ["name"] = d.Name, ["kind"] = d.Protocol.ToString(), ["host"] = d.Host }).ToArray()),
+            ["files"] = files,
+            ["transfers"] = status["transfers"]!.DeepClone(),
+            ["history"] = status["history"]!.DeepClone(),
+            ["colors"] = new JsonObject
+            {
+                ["bg"] = Hex(Theme.Background), ["card"] = Hex(Theme.Surface), ["ink"] = Hex(Theme.Text), ["muted"] = Hex(Theme.Muted),
+                ["line"] = Hex(Theme.Border), ["blue"] = Hex(Theme.Accent), ["soft"] = Hex(Theme.AccentTint),
+            },
+        };
+    }
+
+    /// <summary>The transfers now and the last finished ones, short, for "what's downloading?" and pause or resume by name.</summary>
+    private JsonObject Status()
+    {
+        var now = new JsonArray();
+        foreach (var j in _manager.Jobs.Where(j => !j.Removed && !j.DryRun).OrderByDescending(j => j.Added).Take(50))
+            now.Add(new JsonObject
+            {
+                ["id"] = j.Id.ToString(), ["file"] = j.DisplayName,
+                ["kind"] = j.Kind switch { JobKind.Download => "download", JobKind.Upload => "upload", JobKind.RemoteFetch => "fetch", _ => "transfer" },
+                ["state"] = j.State.ToString(), ["done"] = j.State == JobState.Completed && j.TotalBytes is { } all ? all : j.ProgressBytes, ["total"] = j.TotalBytes,
+                ["servers"] = new JsonArray(j.Deliveries.Select(d => (JsonNode?)d.Destination.Name).ToArray()), ["error"] = j.Error,
+            });
+        var past = new JsonArray();
+        foreach (var r in _manager.History.All.OrderByDescending(r => r.Finished).Take(10))
+            past.Add(new JsonObject { ["file"] = r.FileName, ["result"] = r.State, ["checked"] = r.Verification, ["finished"] = r.Finished.ToString("o") });
+        return new JsonObject { ["transfers"] = now, ["history"] = past };
+    }
+
+    // ---- the approval strip: VeraXfer's own controls, outside the page ---------------------------------------------------
+    // One start at a time. Run counts only once this window has been the one in front for AgentApproval.ArmDelay (a key or
+    // click meant for something else can't land on it); Esc or 60 s is Not now.
+
+    private sealed record Waiting(AgentAction Action, TaskCompletionSource<bool> Answer);
+    private readonly Queue<Waiting> _waitingOk = new();
+    private Waiting? _showing;
+    private DateTime _showingAt;
+    private DateTime? _frontSince;
+    private bool _armed;
+    private Panel? _strip;
+    private Label? _stripText;
+    private Button? _stripRun, _stripNo;
+    private readonly System.Windows.Forms.Timer _stripTick = new() { Interval = 250 };
+
+    [DllImport("user32.dll"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr GetForegroundWindow();
+
+    private Task<bool> ApproveAsync(AgentAction action, CancellationToken ct)
+    {
+        var w = new Waiting(action, new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+        BeginInvoke(() =>
+        {
+            if (IsDisposed) { w.Answer.TrySetResult(false); return; }
+            _waitingOk.Enqueue(w);
+            if (_showing == null) NextApproval();
+        });
+        return w.Answer.Task;
+    }
+
+    private void NextApproval()
+    {
+        if (_waitingOk.Count == 0)
+        {
+            _showing = null;
+            _stripTick.Stop();
+            if (_strip != null) _strip.Visible = false;
+            if (_view != null) { _view.BottomInset = 0; _view.Resize(); }
+            return;
+        }
+        _showing = _waitingOk.Dequeue();
+        _showingAt = DateTime.UtcNow;
+        _frontSince = null;
+        _armed = false;
+        if (_strip == null) MakeStrip();
+        _stripText!.Text = _showing.Action.What + (_waitingOk.Count > 0 ? $"  ({_waitingOk.Count} more after this)" : "");
+        _stripRun!.Enabled = false;
+        _strip!.Visible = true;
+        _strip.BringToFront();
+        if (_view != null) { _view.BottomInset = _strip.Height; _view.Resize(); }
+        _stripNo!.Focus();
+        _stripTick.Start();
+        AskLog.Write("asking before " + _showing.Action.Tool);
+    }
+
+    private void Answer(bool yes)
+    {
+        var w = _showing;
+        if (w == null) return;
+        if (yes && !_armed) return;
+        _showing = null;
+        _stripTick.Stop();
+        AskLog.Write(w.Action.Tool + (yes ? " allowed" : " not now"));
+        w.Answer.TrySetResult(yes);
+        NextApproval();
+    }
+
+    private void MakeStrip()
+    {
+        int Px(int v) => LogicalToDeviceUnits(v);
+        _strip = new Panel { Dock = DockStyle.Bottom, Height = Px(110), BackColor = Theme.Surface, Visible = false, Padding = new Padding(Px(16), Px(10), Px(16), Px(10)) };
+        _strip.Paint += (_, e) => { using var p = new Pen(Theme.Border); e.Graphics.DrawLine(p, 0, 0, _strip.Width, 0); };
+        var head = new Label { Text = "Ask wants to:", ForeColor = Theme.Muted, AutoSize = true, Dock = DockStyle.Top };
+        _stripText = new Label { ForeColor = Theme.Text, AutoSize = false, Dock = DockStyle.Fill, AutoEllipsis = true, Padding = new Padding(0, Px(4), 0, 0) };
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = Px(40), FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Surface, WrapContents = false };
+        _stripNo = Ui.Button("Not now", width: 100);
+        _stripRun = Ui.Button("Run", primary: true, width: 100);
+        _stripNo.Click += (_, _) => Answer(false);
+        /* checked in Answer too: a disabled button can still be pressed through Windows' automation */
+        _stripRun.Click += (_, _) => Answer(true);
+        buttons.Controls.AddRange(new Control[] { _stripNo, _stripRun });
+        _strip.Controls.Add(_stripText);
+        _strip.Controls.Add(head);
+        _strip.Controls.Add(buttons);
+        Controls.Add(_strip);
+        _stripTick.Tick += (_, _) =>
+        {
+            var front = IsHandleCreated && GetForegroundWindow() == Handle;
+            _frontSince = front ? _frontSince ?? DateTime.UtcNow : null;
+            _armed = _frontSince is { } since && DateTime.UtcNow - since >= AgentApproval.ArmDelay;
+            if (_stripRun.Enabled != _armed) _stripRun.Enabled = _armed;
+            /* nobody answered: no */
+            if ((DateTime.UtcNow - _showingAt).TotalSeconds >= 60) Answer(false);
+        };
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.Escape && _showing != null) { Answer(false); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+}

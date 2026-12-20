@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={oil:["lipid cover bless","","","","8 9 17","","oily oiler"],ointment:["remedy cure therapeutic","","","medicine"],oily:["","","","","","","oil oiliness","fatty fat"]};export{e as default};

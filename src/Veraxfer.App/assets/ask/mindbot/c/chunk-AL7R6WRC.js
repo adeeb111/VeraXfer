@@ -1,0 +1,1 @@
+var n=Object.prototype.hasOwnProperty,s=(e,t)=>e&&n.call(e,t)?e[t]:void 0,c=(e,t)=>!!e&&n.call(e,t),l=e=>Object.isExtensible(e)?Object.setPrototypeOf(e,null):Object.freeze(Object.assign(Object.create(null),e));export{s as a,c as b,l as c};

@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={dwarf:["fairy faerie fay sprite dominate command overlook stunt","","","","11"],dwelling:["housing lodging","","","","","","dwell"],dwell:["worry care exist be","","","","2 4 22"]};export{e as default};

@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={Wearing:["wear|Wearing|512|in=Time,o=Clothing,s=Wearer,for=Purpose,beneath=Relative_location,around=Relative_location,over=Relative_location,above=Relative_location|11366","sport|Wearing|20|o2=Clothing,o=Clothing,s=Wearer|99999"]};export{e as default};

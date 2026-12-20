@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var a={koala:["possum"],kodiak:["","alaska"],kohl:["makeup"],koran:["","","","","","","koranic"],korea:["","asia","","","","","korean"],korean:["asian","","","","","","korea"],kosher:["nourishment nutrition","","","judaism","","","","clean proper"],kosovo:["","serbia"]};export{a as default};

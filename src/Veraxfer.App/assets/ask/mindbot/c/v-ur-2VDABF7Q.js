@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={urge:["urge|Request|113|s=Speaker,o=Addressee,on=Addressee,upon=Addressee,in=Medium,by=Speaker|9578","urge|Attempt_suasion|94|s=Speaker,o=Addressee,upon=Addressee,by=Speaker,o2=Time|9578"],urinate:["urinate|Excreting|18|s=Excreter,against=Goal,on=Goal,in=Place|99999"]};export{e as default};
