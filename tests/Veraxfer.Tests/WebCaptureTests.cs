@@ -341,6 +341,22 @@ public sealed class WebCaptureTests : IDisposable
         Assert.Equal(new[] { Out }, Directory.GetFileSystemEntries(_dir));
     }
 
+    /// <summary>On Windows this failed with "access denied": several fetches put the same contents in place at once.</summary>
+    [Fact]
+    public async Task The_same_file_at_many_addresses_at_once_is_kept_once()
+    {
+        using var s = new TestSite();
+        var names = Enumerable.Range(0, 120).Select(i => $"/img/{i}.png").ToList();
+        s.Html("/", string.Concat(names.Select(n => $"<img src=\"{n}\">")));
+        foreach (var n in names) s.Put(n, "image/png", Png);
+        var r = await new SiteCapture(For(s)).RunAsync();
+        Assert.Empty(r.Missing);
+        using var f = await BrickWebFile.OpenAsync(Out);
+        Assert.Empty(await f.VerifyAsync());
+        Assert.Equal(names.Count + 1, f.Index.Files.Count);
+        Assert.Equal(2, f.Index.Files.Values.DistinctBy(x => x.Sha256).Count());
+    }
+
     [Fact]
     public async Task The_same_website_gives_the_same_contents()
     {

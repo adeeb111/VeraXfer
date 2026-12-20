@@ -35,6 +35,8 @@ internal sealed class WebFetcher : IDisposable
     private readonly RateLimiter? _limiter;
     private readonly Func<string, bool> _mayBeLocal;
     private int _temp;
+    /// <summary>The hashes already in the work folder.</summary>
+    private readonly HashSet<string> _placed = new(StringComparer.Ordinal);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, IPAddress> _answered = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The address a website really answered on. A name can have several, and the first may be dead (often the IPv6 one, or the IPv4 one).</summary>
@@ -179,7 +181,7 @@ internal sealed class WebFetcher : IDisposable
                 }
             }
             var hash = BrickWeb.Hex(sha.GetHashAndReset());
-            OnDisk(() => { File.Move(temp, PathOf(hash), true); return 0; });
+            OnDisk(() => { Place(temp, hash, size); return 0; });
             return new Fetched
             {
                 Final = at.AbsoluteUri, Sha256 = hash, Size = size,
@@ -192,6 +194,28 @@ internal sealed class WebFetcher : IDisposable
             ArrayPool<byte>.Shared.Return(buffer);
             try { File.Delete(temp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    /// <summary>
+    /// Gives a finished file its name, the hash of its contents. Two addresses often send the same file at the same moment, and
+    /// Windows refuses to replace a file somebody is replacing or reading: so one at a time, and never over a good copy.
+    /// </summary>
+    private void Place(string temp, string hash, long size)
+    {
+        var to = PathOf(hash);
+        lock (_placed)
+        {
+            if (_placed.Contains(hash) || Holds(to, hash, size)) File.Delete(temp);
+            else File.Move(temp, to, true);
+            _placed.Add(hash);
+        }
+    }
+
+    private static bool Holds(string path, string hash, long size)
+    {
+        if (!File.Exists(path) || new FileInfo(path).Length != size) return false;
+        using var file = File.OpenRead(path);
+        return BrickWeb.Hex(SHA256.HashData(file)) == hash;
     }
 
     private static T OnDisk<T>(Func<T> act)
@@ -209,7 +233,7 @@ internal sealed class WebFetcher : IDisposable
         {
             var temp = Path.Combine(_folder, $"{Interlocked.Increment(ref _temp)}.part");
             await File.WriteAllBytesAsync(temp, b, ct).ConfigureAwait(false);
-            File.Move(temp, to, true);
+            Place(temp, hash, b.Length);
         }
         return (hash, b.Length);
     }
