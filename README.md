@@ -20,7 +20,7 @@ dotnet build Veraxfer.sln -c Release
 dotnet test tests/Veraxfer.Tests
 ```
 
-Needs the .NET 8 SDK. Before committing: `python3 tools/ci_checks.py`.
+Needs the .NET 10 SDK. Before committing: `python3 tools/ci_checks.py`.
 Theory of Everything PDF: `python3 tools/toe/build_pdf.py` (needs `pip install playwright` and `playwright install chromium`).
 
 ## More

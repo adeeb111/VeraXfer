@@ -61,7 +61,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
       - name: Wait for servers
         # Docker opens the host port before the server inside is listening, so an open port proves
         # nothing: wait until each server sends its real greeting, and fail clearly if one never does.
@@ -149,7 +149,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
 
       - name: Unit, download and security tests
         run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --blame-hang-timeout 5m --logger "console;verbosity=normal"
