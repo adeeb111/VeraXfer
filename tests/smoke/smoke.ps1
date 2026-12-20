@@ -1,11 +1,13 @@
 # Windows smoke test: launch the real exe, start a download, click through every section,
 # check the native messaging host, close cleanly. Screenshots are printed as base64 lines
 # (SHOT:<name>:<data>) so they can be read from the job log.
-param([string]$App, [string]$Data)
+# -StartOnly: opens, shows every section, closes without a crash. No download, no screenshots; for every push.
+param([string]$App, [string]$Data, [switch]$StartOnly)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
 
 function Shot($name) {
+  if ($StartOnly) { return }
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
   $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -24,36 +26,56 @@ function Alive($p) { if ($p.HasExited) { if (Test-Path "$Data\crash.log") { Get-
 
 $env:VERAXFER_DATA = $Data
 New-Item -ItemType Directory -Force -Path $Data | Out-Null
-$p = Start-Process -FilePath $App -ArgumentList "http://localhost:8765/big.bin" -PassThru
+$start = @{ FilePath = $App; PassThru = $true }
+if (-not $StartOnly) { $start.ArgumentList = "http://localhost:8765/big.bin" }
+$p = Start-Process @start
 Write-Host "STEP: app started (pid $($p.Id))"
-Start-Sleep -Seconds 10
-Alive $p
-Shot "transfers"
 
+# Only things that can be pressed: a section's title on the page has the same name as its button.
+function Find($in, $name) {
+  $c = New-Object System.Windows.Automation.AndCondition (
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)),
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty, $true)))
+  return $in.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
+}
+
+# The window is there when its Explorer button is. A crash shows a message box instead, which says so in crash.log.
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
-$win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
-if ($null -eq $win) { throw "Main window not found" }
+$win = $null
+$deadline = (Get-Date).AddSeconds(60)
+while ($null -eq $win -and (Get-Date) -lt $deadline) {
+  Alive $p
+  if (Test-Path "$Data\crash.log") { Get-Content "$Data\crash.log"; $p.Kill(); throw "The app crashed while starting" }
+  foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)) { if (Find $w 'Explorer') { $win = $w } }
+  if ($null -eq $win) { Start-Sleep -Milliseconds 250 }
+}
+if ($null -eq $win) { $p.Kill(); throw "Main window not found within 60 s" }
+Write-Host "STEP: main window found"
+Shot "transfers"
 
 function Click($name) {
-  $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
-  $el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
+  $el = Find $win $name
   if ($null -eq $el) { throw "Button '$name' not found" }
   $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
   Start-Sleep -Seconds 2
 }
 
-foreach ($s in 'Explorer', 'Network', 'Destinations', 'History', 'Transfers') {
+foreach ($s in 'Explorer', 'Network', 'Servers (destinations)', 'History', 'Certificates', 'Remote', 'Transfers') {
   Click $s
   Alive $p
   Shot $s.ToLower()
 }
 
-# Units: every speed switches to megabits and back.
+# Units: every speed switches to megabits and back (the switch is on the Network page).
+Click 'Network'
 Click 'Show speeds in Mbps'
 Alive $p
-Shot "transfers-mbps"
+Shot "network-mbps"
 Click 'Show speeds in MB/s'
+Click 'Transfers'
+
+if (-not $StartOnly) {
 
 # The live "What's happening" window for the running download.
 Click "What's happening"
@@ -107,6 +129,7 @@ if ($good -notmatch '"ok":true') { throw "Native host did not answer the extensi
 $bad = Ping "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
 if ($bad -ne "") { throw "Native host answered an unknown extension" }
 Write-Host "STEP: native host OK"
+}
 
 $p.CloseMainWindow() | Out-Null
 if (-not $p.WaitForExit(15000)) { throw "App did not close within 15 s" }

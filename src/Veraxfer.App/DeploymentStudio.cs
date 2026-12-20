@@ -15,13 +15,13 @@ namespace Veraxfer.App;
 internal sealed class DeploymentStudio : Form
 {
     private readonly JobManager _manager;
-    private readonly TextBox _file = new() { PlaceholderText = "Image or file to deploy", AccessibleName = "File to deploy" };
-    private readonly TextBox _expected = new() { PlaceholderText = "Expected SHA-256 (from the vendor), optional", AccessibleName = "Expected SHA-256", Font = Theme.Mono };
+    private readonly TextField _file = new() { PlaceholderText = "Image or file to deploy", AccessibleName = "File to deploy" };
+    private readonly TextField _expected = new() { PlaceholderText = "Expected SHA-256 (from the vendor), optional", AccessibleName = "Expected SHA-256", Font = Theme.Mono };
     private readonly Label _signature = new() { AutoSize = false, Height = 18, ForeColor = Theme.Muted, Font = Theme.Small };
     private readonly ComboBox _group = new() { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Device group" };
     private readonly CheckedListBox _devices = new() { CheckOnClick = true, BorderStyle = BorderStyle.None, IntegralHeight = false, AccessibleName = "Devices" };
     private readonly (CheckBox On, ComboBox Command)[] _steps;
-    private readonly TextBox _rollback = new() { PlaceholderText = "optional, e.g. request system software rollback", AccessibleName = "Rollback command" };
+    private readonly TextField _rollback = new() { PlaceholderText = "optional, e.g. request system software rollback", AccessibleName = "Rollback command" };
     private readonly NumericUpDown _canary = new() { Minimum = 0, Maximum = 32, Value = 1, Width = 56, AccessibleName = "Canary devices" };
     private readonly NumericUpDown _atOnce = new() { Minimum = 1, Maximum = 32, Value = 4, Width = 56, AccessibleName = "Devices at once" };
     private readonly NumericUpDown _limit = new() { Minimum = 1, Maximum = 120, Value = 20, Width = 56, AccessibleName = "Time limit per command, minutes" };
@@ -210,7 +210,7 @@ internal sealed class DeploymentStudio : Form
 
         var tableCard = new BorderPanel { Dock = DockStyle.Fill, Padding = new Padding(4) };
         _table.Dock = DockStyle.Fill;
-        _table.Resize += (_, _) => { var w = _table.ClientSize.Width - 150 - 110 - 90 - 4; if (w > 120) _table.Columns[3].Width = w; };
+        _table.Resize += (_, _) => { var w = _table.ClientSize.Width - _table.Columns[0].Width - _table.Columns[1].Width - _table.Columns[2].Width - 4; if (w > 120) _table.Columns[3].Width = w; };
         tableCard.Controls.Add(_table);
 
         var logCard = new BorderPanel { Dock = DockStyle.Bottom, Height = 190, Padding = new Padding(4) };

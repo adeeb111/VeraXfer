@@ -25,7 +25,7 @@ internal sealed partial class MainForm : Form
     private readonly TopBar _header = new() { Dock = DockStyle.Top, Height = 64 };
     private readonly Label _title = new() { AutoSize = true, Font = Theme.PageTitle, ForeColor = Theme.Text, BackColor = Theme.Surface };
     private readonly SegmentedToggle _units = new("MB/s", "Mbps");
-    private readonly TextBox _paste = new() { PlaceholderText = "Paste a link and press Enter", AccessibleName = "Paste a link to download" };
+    private readonly TextField _paste = new() { PlaceholderText = "Paste a link and press Enter", AccessibleName = "Paste a link to download" };
     private readonly RoundedInput _pasteBox;
     private readonly PillButton _add = new() { Kind = PillKind.Primary, Text = "Add", IconGlyph = Glyph.Add, Height = 38, Width = 92, AccessibleName = "Add: download, upload, send to many, import" };
     private readonly SpeedGraph _graph = new();
@@ -314,6 +314,8 @@ internal sealed partial class MainForm : Form
         _units.BackColor = Theme.Surface;
         _header.Controls.AddRange(new Control[] { _title, _pasteBox, _add, _graph, _units, _explorer.HeaderBar });
         _header.Resize += (_, _) => LayoutHeader();
+        /* The graph takes its real size only once it is on a screen. */
+        _graph.SizeChanged += (_, _) => LayoutHeader();
     }
 
     /// <summary>A link (or several) typed or pasted in the box: the usual Add download window, filled in.</summary>
@@ -1191,6 +1193,8 @@ internal sealed partial class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        /* First: a tick after the window is gone would ask for a window that no longer exists. */
+        foreach (var t in new[] { _timer, _politeTimer, _backupTimer, _certTimer }) t.Stop();
         /* The lab server stops with the app, whichever bottom tab was showing. */
         _lab.Dispose();
         /* So does remote control: nobody stays connected to a PC whose VeraXfer is closed. */

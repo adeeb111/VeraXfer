@@ -137,7 +137,7 @@ internal sealed class RecipeDialog : FormDialog
     {
         _manager = manager;
         _existing = existing;
-        _name = Field("Name", new TextBox { Text = existing?.Name ?? "", PlaceholderText = "e.g. Router images" });
+        _name = Field("Name", new TextField { Text = existing?.Name ?? "", PlaceholderText = "e.g. Router images" });
         _folder = FolderField("Save to", existing?.Folder ?? "");
         _folder.PlaceholderText = "Empty: the folder chosen when adding";
         _requireHash = Field("", new CheckBox { Text = "Deliver only if it matches a SHA-256", Checked = existing?.RequireSha256 ?? false, AutoSize = true });

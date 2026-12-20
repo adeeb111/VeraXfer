@@ -16,7 +16,7 @@ internal sealed class LinksDialog : Form
     private readonly HashSet<Uri> _unticked = new();
     private bool _filling;
     private readonly ListView _list = Ui.List(("File", 260), ("Size", 90), ("Link", 360));
-    private readonly TextBox _filter = new() { Width = 220, PlaceholderText = "pdf zip, or any text" };
+    private readonly TextField _filter = new() { Width = 220, PlaceholderText = "pdf zip, or any text" };
     private readonly CheckBox _filesOnly = new() { Text = "Files only", Checked = true, AutoSize = true, Margin = new Padding(10, 6, 0, 0) };
     private readonly NumericUpDown _minMb = new() { Minimum = 0, Maximum = 100_000, Width = 70 };
     private readonly Label _count = new() { AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(8, 8, 0, 0) };

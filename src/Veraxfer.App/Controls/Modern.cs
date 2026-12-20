@@ -287,26 +287,51 @@ internal static class Units
 
 
 /// <summary>
+/// A text box whose lines are as tall as their letters (with several lines it keeps the height it is given). Windows draws Barlow taller than the height .NET reports for it, so an
+/// ordinary text box cuts off the bottom of g, p and y.
+/// </summary>
+internal sealed class TextField : TextBox
+{
+    public TextField() => AutoSize = false;
+
+    /// <summary>Room for the letters, and for the border when there is one.</summary>
+    public int FittedHeight => Multiline ? Height : PreferredHeight - Font.Height + Math.Max(Font.Height, TextRenderer.MeasureText("Ag", Font).Height);
+
+    protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified) =>
+        base.SetBoundsCore(x, y, width, Multiline ? height : FittedHeight, Multiline ? specified : specified | BoundsSpecified.Height);
+
+    public override Size GetPreferredSize(Size proposedSize) => new(Width, FittedHeight);
+
+    protected override void OnFontChanged(EventArgs e)
+    {
+        base.OnFontChanged(e);
+        Height = FittedHeight;
+    }
+}
+
+/// <summary>
 /// A text box in a rounded field: soft fill, hairline border, accent ring while typing. The real TextBox stays inside,
 /// so typing, paste, password masking and accessibility are all native.
 /// </summary>
 internal sealed class RoundedInput : Panel
 {
-    public TextBox Box { get; }
+    public TextField Box { get; }
 
-    public RoundedInput(TextBox box)
+    public RoundedInput(TextField box)
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         Box = box;
         box.BorderStyle = BorderStyle.None;
         box.BackColor = Color.FromArgb(248, 249, 252);
         box.ForeColor = Theme.Text;
-        Height = Math.Max(38, box.PreferredHeight + 18);
+        Height = Math.Max(38, box.FittedHeight + 14);
         Width = Math.Max(box.Width + 28, 200);
         Margin = box.Margin;
-        Padding = new Padding(14, (Height - box.PreferredHeight) / 2, 14, 0);
-        box.Dock = DockStyle.Fill;
+        box.Dock = DockStyle.Top;
         Controls.Add(box);
+        Centre();
+        /* The box grows with its font and the screen's scale: centred again each time. */
+        box.SizeChanged += (_, _) => Centre();
         box.GotFocus += (_, _) => Invalidate();
         box.LostFocus += (_, _) => Invalidate();
         box.EnabledChanged += (_, _) => Invalidate();
@@ -316,7 +341,7 @@ internal sealed class RoundedInput : Panel
     /// <summary>Never shorter than the text box plus its border (a layout that asks for less, at 150%, gets enough).</summary>
     protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified)
     {
-        if (Box != null) height = Math.Max(height, Box.PreferredHeight + 8);
+        if (Box != null) height = Math.Max(height, Box.FittedHeight + 8);
         base.SetBoundsCore(x, y, width, height, specified);
     }
 
@@ -324,8 +349,10 @@ internal sealed class RoundedInput : Panel
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
-        if (Box != null) Padding = new Padding(14, Math.Max(3, (Height - Box.PreferredHeight) / 2), 14, 0);
+        if (Box != null) Centre();
     }
+
+    private void Centre() => Padding = new Padding(14, Math.Max(3, (Height - Box.FittedHeight) / 2), 14, 0);
 
     protected override void OnPaint(PaintEventArgs e)
     {

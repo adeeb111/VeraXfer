@@ -22,7 +22,7 @@ internal sealed class LabServerPanel : Panel
     private readonly NumericUpDown _tftpPort = new() { Minimum = 1, Maximum = 65535, Value = 69, Width = 64, AccessibleName = "TFTP port" };
     private readonly CheckBox _http = new() { Text = "HTTP", Checked = true, AutoSize = true };
     private readonly NumericUpDown _httpPort = new() { Minimum = 1, Maximum = 65535, Value = 8080, Width = 70, AccessibleName = "HTTP port" };
-    private readonly TextBox _onlyFrom = new() { PlaceholderText = "any device · or 192.168.50.21, 192.168.50.0/28", AccessibleName = "Only these devices may fetch" };
+    private readonly TextField _onlyFrom = new() { PlaceholderText = "any device · or 192.168.50.21, 192.168.50.0/28", AccessibleName = "Only these devices may fetch" };
     private readonly ComboBox _duration = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110, AccessibleName = "Stops after" };
     private readonly PillButton _start = new() { Kind = PillKind.Primary, Text = "Start", IconGlyph = Glyph.Play, Height = 34, Width = 96 };
     private readonly StatusPill _state = new();

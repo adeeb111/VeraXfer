@@ -33,7 +33,7 @@ internal sealed class CategoryTabs : Control
     private readonly int[] _counts = new int[Tabs.Length];
     private readonly int[] _stateCounts = new int[States.Length];
     private readonly List<(RectangleF Area, int Tab, StateFilter? State)> _hits = new();
-    private readonly TextBox _searchBox = new() { PlaceholderText = "Search", Font = Theme.Body };
+    private readonly TextField _searchBox = new() { PlaceholderText = "Search", Font = Theme.Body };
     private readonly RoundedInput _search;
     private int _hover = -1;
     private StateFilter? _hoverState;
@@ -48,12 +48,13 @@ internal sealed class CategoryTabs : Control
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw
                  | ControlStyles.Selectable, true);
         TabStop = true;
+        /* Before the height: setting a size lays the bar out, and that needs the search box. */
+        _search = new RoundedInput(_searchBox) { Width = SearchW };
         Height = RowH;
         BackColor = Theme.Surface;
         AccessibleRole = AccessibleRole.PageTabList;
         AccessibleName = "Filter transfers";
         _searchBox.AccessibleName = "Search transfers";
-        _search = new RoundedInput(_searchBox) { Width = SearchW };
         _searchBox.TextChanged += (_, _) => FilterChanged?.Invoke(this, EventArgs.Empty);
         _searchBox.KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) { _searchBox.Clear(); e.SuppressKeyPress = true; } };
         Controls.Add(_search);

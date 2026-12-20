@@ -45,13 +45,25 @@ internal abstract class FormDialog : Form
     {
         Grid.Controls.Add(new Label { Text = label, AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(0, 11, 0, 0), BackColor = Theme.Surface });
         control.Width = Math.Max(control.Width, 300);
-        if (control is TextBox tb)
+        if (control is TextField tb)
         {
             /* Fits the field column, inside the dialog's padding. */
             tb.Width = Math.Min(tb.Width, FieldWidth - 28);
             Grid.Controls.Add(new RoundedInput(tb) { Width = tb.Width + 28, Margin = new Padding(0, 3, 0, 5) });
         }
-        else Grid.Controls.Add(control);
+        else
+        {
+            var room = FieldWidth - control.Margin.Horizontal;
+            if (control is ComboBox) control.Width = Math.Min(LogicalToDeviceUnits(control.Width), room);
+            Grid.Controls.Add(control);
+            /* A long label goes on to a second line. Windows wraps it but keeps the box one line tall, so the height is set here. */
+            if (control is CheckBox { AutoSize: true } && control.PreferredSize.Width > room)
+            {
+                var text = TextRenderer.MeasureText(control.Text, control.Font, new Size(room - LogicalToDeviceUnits(22), 0), TextFormatFlags.WordBreak);
+                control.AutoSize = false;
+                control.Size = new Size(room, text.Height + LogicalToDeviceUnits(6));
+            }
+        }
         return control;
     }
 
@@ -62,12 +74,13 @@ internal abstract class FormDialog : Form
     /// <summary>A folder box with a Browse button, so nobody has to type a path.</summary>
     protected TextBox FolderField(string label, string text)
     {
-        var tb = new TextBox { Text = text, Width = FieldWidth - 28 - 44 };
+        var browse = Ui.Button("", width: 36, icon: Glyph.Folder);
+        browse.Margin = new Padding(0, 5, 0, 0);
+        /* What the button really takes at this screen's scale, and the gap beside it. */
+        var tb = new TextField { Text = text, Width = FieldWidth - 28 - browse.Width - 12 };
         Grid.Controls.Add(new Label { Text = label, AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(0, 11, 0, 0), BackColor = Theme.Surface });
         var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0), BackColor = Theme.Surface };
         row.Controls.Add(new RoundedInput(tb) { Width = tb.Width + 28, Margin = new Padding(0, 3, 4, 5) });
-        var browse = Ui.Button("", width: 36, icon: Glyph.Folder);
-        browse.Margin = new Padding(0, 5, 0, 0);
         browse.AccessibleName = $"Choose a folder for {label}";
         Ui.Tip(browse, "Choose a folder");
         browse.Click += (_, _) =>
@@ -104,12 +117,12 @@ internal sealed class DestinationDialog : FormDialog
         _existing = existing;
         var p = existing ?? new DestinationProfile();
 
-        _name = Field("Name", new TextBox { Text = p.Name });
+        _name = Field("Name", new TextField { Text = p.Name });
         _protocol = Field("Protocol", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
         /* Shown as people write them (SFTP, not "Sftp"); the index is the enum value. */
         _protocol.Items.AddRange(new object[] { "SFTP", "SCP", "FTP", "FTPS", "Network share or folder", "WebDAV (https)", "S3-compatible storage", "One of my PCs" });
         _protocol.SelectedIndex = (int)p.Protocol;
-        _host = Field("Server", new TextBox { Text = p.Host });
+        _host = Field("Server", new TextField { Text = p.Host });
         _port = Field("Port", new NumericUpDown { Minimum = 1, Maximum = 65535, Value = p.Port, Width = 100 });
         _protocol.SelectedIndexChanged += (_, _) =>
         {
@@ -119,12 +132,12 @@ internal sealed class DestinationDialog : FormDialog
                 _port.Value = proto switch { DeliveryProtocol.Ftp or DeliveryProtocol.Ftps => 21, DeliveryProtocol.WebDav or DeliveryProtocol.S3 => 443, _ => 22 };
             ShowFieldsFor(proto);
         };
-        _user = Field("User name", new TextBox { Text = p.Username });
+        _user = Field("User name", new TextField { Text = p.Username });
         _auth = Field("Sign in with", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
         _auth.Items.AddRange(new object[] { "Password", "Key file", "SSH agent (key stays in the agent)" });
         _auth.SelectedIndex = (int)p.Auth;
         var saved = existing != null && manager.Secrets is SecretBroker b0 && b0.IsSaved(p.SecretKey);
-        _password = Field("Password / passphrase", new TextBox
+        _password = Field("Password / passphrase", new TextField
         {
             UseSystemPasswordChar = true,
             PlaceholderText = saved ? "(saved on this PC)" : "Leave empty to be asked when needed",
@@ -139,12 +152,12 @@ internal sealed class DestinationDialog : FormDialog
             _password.Enabled = _remember.Enabled = !agent;
             if (_key != null) _key.Enabled = _auth.SelectedIndex == (int)AuthMethod.PrivateKey;
         };
-        _key = Field("Private key file", new TextBox { Text = p.KeyPath ?? "", PlaceholderText = "Only for key sign-in" });
-        _folder = Field("Remote folder", new TextBox { Text = p.RemoteFolder });
-        _jumpHost = Field("Jump host (optional)", new TextBox { Text = p.JumpHost ?? "", PlaceholderText = "bastion.example.com" });
+        _key = Field("Private key file", new TextField { Text = p.KeyPath ?? "", PlaceholderText = "Only for key sign-in" });
+        _folder = Field("Remote folder", new TextField { Text = p.RemoteFolder });
+        _jumpHost = Field("Jump host (optional)", new TextField { Text = p.JumpHost ?? "", PlaceholderText = "bastion.example.com" });
         _jumpPort = Field("Jump port", new NumericUpDown { Minimum = 1, Maximum = 65535, Value = p.JumpPort, Width = 100 });
-        _jumpUser = Field("Jump user", new TextBox { Text = p.JumpUser ?? "", PlaceholderText = "Same as user name" });
-        _jumpPassword = Field("Jump password", new TextBox { UseSystemPasswordChar = true, PlaceholderText = "Same as above if empty" });
+        _jumpUser = Field("Jump user", new TextField { Text = p.JumpUser ?? "", PlaceholderText = "Same as user name" });
+        _jumpPassword = Field("Jump password", new TextField { UseSystemPasswordChar = true, PlaceholderText = "Same as above if empty" });
         _check = Field("Minimum check", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
         _check.Items.AddRange(new object[] { "Not checked", "Size only", "Verified" });
         _check.SelectedIndex = (int)p.MinimumCheck;
@@ -173,11 +186,11 @@ internal sealed class DestinationDialog : FormDialog
         _proxy = Field("Proxy", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 });
         _proxy.Items.AddRange(new object[] { "None", "SOCKS5", "HTTP" });
         _proxy.SelectedIndex = (int)p.Proxy;
-        _proxyHost = Field("Proxy server", new TextBox { Text = p.ProxyHost ?? "", PlaceholderText = "proxy.example.com" });
+        _proxyHost = Field("Proxy server", new TextField { Text = p.ProxyHost ?? "", PlaceholderText = "proxy.example.com" });
         _proxyPort = Field("Proxy port", new NumericUpDown { Minimum = 1, Maximum = 65535, Value = Math.Clamp(p.ProxyPort, 1, 65535), Width = 100 });
         _proxy.SelectedIndexChanged += (_, _) => _proxyHost.Enabled = _proxyPort.Enabled = _proxy.SelectedIndex > 0;
         _proxyHost.Enabled = _proxyPort.Enabled = p.Proxy != ProxyKind.None;
-        _afterCommand = Field("After delivery, run", new TextBox { Text = p.AfterCommand ?? "", PlaceholderText = "Optional, e.g. systemctl reload myapp" });
+        _afterCommand = Field("After delivery, run", new TextField { Text = p.AfterCommand ?? "", PlaceholderText = "Optional, e.g. systemctl reload myapp" });
         _afterNoAsk = Field("", new CheckBox { Text = "Run it without asking (watch folders, recipes)", Checked = p.AfterCommandNoAsk, AutoSize = true });
         var tips = new ToolTip();
         tips.SetToolTip(_deviceCheck, "For routers and switches: the device's own checksum command. {path} is the file on the device. Empty: the usual check.");
@@ -340,12 +353,12 @@ internal sealed class AddDownloadDialog : FormDialog
     public AddDownloadDialog(JobManager manager, string? url = null) : base("Add download", 600, 470)
     {
         Ok.Text = "Download";
-        _url = Field("URL", new TextBox { Width = 400, Text = url ?? "", PlaceholderText = "Ranges work too: https://site/file_[001-120].pdf" });
+        _url = Field("URL", new TextField { Width = 400, Text = url ?? "", PlaceholderText = "Ranges work too: https://site/file_[001-120].pdf" });
         if (url == null && Ui.TryClipboardText() is { } copied && Uri.TryCreate(copied.Trim(), UriKind.Absolute, out var clip)
             && (clip.Scheme == Uri.UriSchemeHttp || clip.Scheme == Uri.UriSchemeHttps))
             _url.Text = clip.ToString();
         _folder = FolderField("Save to", manager.Settings.DefaultFolder);
-        _sha = Field("SHA-256 (optional)", new TextBox { PlaceholderText = "Paste the publisher's SHA-256", Width = 400 });
+        _sha = Field("SHA-256 (optional)", new TextField { PlaceholderText = "Paste the publisher's SHA-256", Width = 400 });
         _deliver = Field("Then deliver to", new CheckedListBox { Height = 90, CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle });
         foreach (var d in manager.Settings.Destinations) _deliver.Items.Add(d.Name);
         if (manager.Settings.Destinations.Count == 0) _deliver.Items.Add("(add servers under Destinations)", false);
@@ -470,7 +483,7 @@ internal sealed class SettingsDialog : FormDialog
         _proxy = Field("Web proxy", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 });
         _proxy.Items.AddRange(new object[] { "Windows settings (recommended)", "No proxy", "This proxy:" });
         _proxy.SelectedIndex = (int)s.Proxy;
-        _proxyAddress = Field("", new TextBox { Text = s.ProxyAddress ?? "", PlaceholderText = "http://proxy.example.com:8080" });
+        _proxyAddress = Field("", new TextField { Text = s.ProxyAddress ?? "", PlaceholderText = "http://proxy.example.com:8080" });
         _proxyAddress.Enabled = s.Proxy == Veraxfer.Engine.Links.ProxyMode.Manual;
         _proxy.SelectedIndexChanged += (_, _) => _proxyAddress.Enabled = _proxy.SelectedIndex == (int)Veraxfer.Engine.Links.ProxyMode.Manual;
         Ui.Tip(_proxy, "For web downloads. Proxies that ask for a sign-in get your Windows account, like your browser.");
@@ -833,7 +846,7 @@ internal sealed class SparklineControl : Control
 /// <summary>Asks for one password or passphrase when a transfer needs it. Nothing typed here is written to disk.</summary>
 internal sealed class SecretPrompt : Form
 {
-    private readonly TextBox _box = new() { UseSystemPasswordChar = true, Width = 360, Font = Theme.Body };
+    private readonly TextField _box = new() { UseSystemPasswordChar = true, Width = 360, Font = Theme.Body };
     /* Taken from the box as the dialog closes with OK; the box itself is emptied straight after. */
     private string _secret = "";
     public string Secret => _secret;

@@ -14,10 +14,10 @@ internal sealed partial class ExplorerView
 {
     private readonly QuickConnectBar _quick;
     private readonly ComboBox _qcProtocol = new() { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, AccessibleName = "Protocol" };
-    private readonly TextBox _qcUser = new() { AccessibleName = "User name" };
-    private readonly TextBox _qcHost = new() { AccessibleName = "Server address", PlaceholderText = "IP or name" };
-    private readonly TextBox _qcPort = new() { AccessibleName = "Port", Text = "22" };
-    private readonly TextBox _qcPassword = new() { AccessibleName = "Password", UseSystemPasswordChar = true, PlaceholderText = "asked if empty" };
+    private readonly TextField _qcUser = new() { AccessibleName = "User name", PlaceholderText = "User" };
+    private readonly TextField _qcHost = new() { AccessibleName = "Server address", PlaceholderText = "IP or name" };
+    private readonly TextField _qcPort = new() { AccessibleName = "Port", Text = "22" };
+    private readonly TextField _qcPassword = new() { AccessibleName = "Password", UseSystemPasswordChar = true, PlaceholderText = "asked if empty" };
     private readonly PillButton _qcGo = new() { Kind = PillKind.Primary, Text = "Connect", Height = 34 };
     private readonly ToolTip _qcTips = new();
 

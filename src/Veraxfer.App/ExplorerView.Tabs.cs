@@ -23,8 +23,8 @@ internal sealed partial class ExplorerView
     private readonly List<ServerTab> _tabs = new() { new ServerTab() };
     private int _tab;
     private readonly ServerTabStrip _tabStrip = new() { Dock = DockStyle.Top };
-    private readonly TextBox _localFilter = new() { PlaceholderText = "Filter", AccessibleName = "Filter this PC's folder" };
-    private readonly TextBox _remoteFilter = new() { PlaceholderText = "Filter", AccessibleName = "Filter the server folder" };
+    private readonly TextField _localFilter = new() { PlaceholderText = "Filter", AccessibleName = "Filter this PC's folder" };
+    private readonly TextField _remoteFilter = new() { PlaceholderText = "Filter", AccessibleName = "Filter the server folder" };
     private readonly ToolTip _filterTips = new();
 
     private void SetUpTabsAndFilters()

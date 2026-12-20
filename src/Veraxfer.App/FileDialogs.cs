@@ -16,7 +16,7 @@ internal sealed class NameDialog : FormDialog
     public NameDialog(string title, string label, string initial) : base(title, 460, 120)
     {
         Ok.Text = "OK";
-        _name = Field(label, new TextBox { Text = initial, Width = 260 });
+        _name = Field(label, new TextField { Text = initial, Width = 260 });
         Shown += (_, _) =>
         {
             /* Select the name without its extension, like Explorer, so typing replaces just that. */
@@ -70,7 +70,7 @@ internal sealed class PermissionsDialog : FormDialog
             }
         }
         Field("Who can", grid);
-        _octal = Field("Number", new TextBox { Width = 80, Text = Convert.ToString(Mode, 8).PadLeft(3, '0') });
+        _octal = Field("Number", new TextField { Width = 80, Text = Convert.ToString(Mode, 8).PadLeft(3, '0') });
         _octal.TextChanged += (_, _) => FromText();
         _inside = Field("", new CheckBox
         {

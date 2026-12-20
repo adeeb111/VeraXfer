@@ -59,7 +59,8 @@ internal static class Ui
             View = View.Details, FullRowSelect = true, HideSelection = false, BorderStyle = BorderStyle.None,
             Font = Theme.Body, BackColor = Theme.Surface, ForeColor = Theme.Text, OwnerDraw = true, SmallImageList = RowHeight,
         };
-        foreach (var (title, width) in columns) lv.Columns.Add(title, width);
+        /* Widths are for 100%; they grow with the text at 125% and 150%. */
+        foreach (var (title, width) in columns) lv.Columns.Add(title, lv.LogicalToDeviceUnits(width));
         /* Flat headers in the theme. */
         lv.DrawColumnHeader += (_, e) =>
         {
@@ -157,7 +158,7 @@ internal sealed class NetworkView : Panel
     private readonly Dictionary<string, SparklineControl> _lanes = new();
     private readonly NumericUpDown _limit = new() { Minimum = 0, Maximum = 100000, DecimalPlaces = 1, Increment = 1, Width = 90 };
     private readonly NumericUpDown _uploadLimit = new() { Minimum = 0, Maximum = 100000, DecimalPlaces = 1, Increment = 1, Width = 90 };
-    private readonly TextBox _compareUrl = new() { Width = 460, PlaceholderText = "A large file URL to test each link with" };
+    private readonly TextField _compareUrl = new() { Width = 460, PlaceholderText = "A large file URL to test each link with" };
     private readonly Label _compareResult = new() { AutoSize = true, Font = Theme.Numbers, ForeColor = Theme.Text };
 
     public NetworkView(JobManager manager)
@@ -443,9 +444,9 @@ internal sealed partial class ExplorerView : Panel
 {
     private readonly JobManager _manager;
     private readonly LabServerPanel _lab;
-    private readonly TextBox _localPath = new() { AccessibleName = "Folder on this PC" };
+    private readonly TextField _localPath = new() { AccessibleName = "Folder on this PC" };
     private readonly ListView _local = Ui.List(("Name", 240), ("Size", 76), ("Modified", 96));
-    private readonly TextBox _remotePath = new() { AccessibleName = "Folder on the server" };
+    private readonly TextField _remotePath = new() { AccessibleName = "Folder on the server" };
     private readonly ListView _remote = Ui.List(("Name", 240), ("Size", 76), ("Modified", 96), ("Rights", 92));
     private readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Fill, ForeColor = Theme.Muted, Font = Theme.Small, TextAlign = ContentAlignment.MiddleRight, AutoEllipsis = true, BackColor = Theme.Surface };
     private readonly Label _localFooter = new() { AutoSize = false, Dock = DockStyle.Bottom, Height = 30, ForeColor = Theme.Muted, Font = Theme.Small, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 12, 0), BackColor = Theme.Surface };
@@ -873,7 +874,7 @@ internal sealed class BorderPanel : Panel
 internal sealed class HistoryView : Panel
 {
     private readonly JobManager _manager;
-    private readonly ListView _list = Ui.List(("Finished", 130), ("File", 220), ("Size", 110), ("Result", 110), ("Check", 150), ("Delivered to", 220), ("Source", 260));
+    private readonly ListView _list = Ui.List(("Finished", 150), ("File", 220), ("Size", 110), ("Result", 110), ("Check", 150), ("Delivered to", 220), ("Source", 260));
     private readonly Label _count = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, Padding = new Padding(8, 10, 0, 0) };
 
     public HistoryView(JobManager manager)

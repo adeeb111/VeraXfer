@@ -27,7 +27,7 @@ internal sealed class RemoteView : Panel
     private readonly ComboBox _length = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120, AccessibleName = "Turns off after", Margin = new Padding(0, 6, 8, 0) };
     private readonly Button _switch = Ui.Button("Turn on", width: 120, icon: Glyph.Play);
     private readonly Label _note = Ui.Note("");
-    private readonly TextBox _address = new() { ReadOnly = true, Width = 420, BorderStyle = BorderStyle.FixedSingle, Font = Theme.Mono, BackColor = Theme.Surface, AccessibleName = "Name and addresses of this PC", Margin = new Padding(0, 6, 8, 0) };
+    private readonly TextField _address = new() { ReadOnly = true, Width = 420, BorderStyle = BorderStyle.FixedSingle, Font = Theme.Mono, BackColor = Theme.Surface, AccessibleName = "Name and addresses of this PC", Margin = new Padding(0, 6, 8, 0) };
     private readonly Button _copy = Ui.Button("Copy", width: 90, icon: Glyph.Copy);
     private readonly FlowLayoutPanel _addressRow = Ui.Row();
     private readonly ComboBox _network = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240, AccessibleName = "Network to let PCs in from", Margin = new Padding(0, 6, 8, 0) };

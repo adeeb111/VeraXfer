@@ -48,8 +48,8 @@ internal sealed class FleetCheckDialog : Form
 {
     private readonly JobManager _manager;
     private readonly ComboBox _group;
-    private readonly TextBox _local = new() { Width = 360, PlaceholderText = "Your copy of the file" };
-    private readonly TextBox _remote = new() { Width = 360, PlaceholderText = "Name or full path on the devices" };
+    private readonly TextField _local = new() { Width = 360, PlaceholderText = "Your copy of the file" };
+    private readonly TextField _remote = new() { Width = 360, PlaceholderText = "Name or full path on the devices" };
     private readonly NumericUpDown _atOnce = new() { Minimum = 1, Maximum = 16, Value = 4, Width = 60 };
     private readonly ListView _list = Ui.List(("Device", 180), ("Result", 110), ("Note", 260), ("Path", 220));
     private readonly Label _summary = new() { AutoSize = false, Dock = DockStyle.Top, Height = 26, ForeColor = Theme.Muted, BackColor = Theme.Surface };
@@ -318,11 +318,11 @@ internal sealed class BackupPlanDialog : FormDialog
 
     public BackupPlanDialog(JobManager manager) : base("New config backup", 560, 360)
     {
-        _name = Field("Name", new TextBox { Text = "Lab configs" });
+        _name = Field("Name", new TextField { Text = "Lab configs" });
         _group = Field("Group", DevicePicker.Groups(manager));
         _preset = Field("Device type", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
         foreach (var p in ConfigBackup.Presets) _preset.Items.Add(p.Name);
-        _command = Field("Command", new TextBox { Text = ConfigBackup.Presets[0].Command });
+        _command = Field("Command", new TextField { Text = ConfigBackup.Presets[0].Command });
         _preset.SelectedIndexChanged += (_, _) => _command.Text = ConfigBackup.Presets[_preset.SelectedIndex].Command;
         _preset.SelectedIndex = 0;
         _every = Field("Every (hours)", new NumericUpDown { Minimum = 0, Maximum = 720, Value = 24, Width = 90 });
@@ -393,7 +393,7 @@ internal sealed class DeviceImportDialog : Form
 {
     private readonly JobManager _manager;
     private readonly ListView _list = Ui.List(("Device", 200), ("Address", 160), ("User", 80), ("Folder", 120), ("Check", 200));
-    private readonly TextBox _group = new() { Width = 240, Text = "Lab" };
+    private readonly TextField _group = new() { Width = 240, Text = "Lab" };
     private readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Top, Height = 26, ForeColor = Theme.Muted, BackColor = Theme.Surface };
     public int Added { get; private set; }
 
@@ -489,9 +489,9 @@ internal sealed class ScriptRunDialog : Form
     private readonly RadioButton _onDevice = new() { Text = "Send it and run it on the devices", AutoSize = true, Checked = true };
     private readonly RadioButton _onPc = new() { Text = "Run a program on this PC for each device", AutoSize = true, Margin = new Padding(16, 3, 0, 0) };
     private readonly ComboBox _preset = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
-    private readonly TextBox _file = new() { Width = 380 };
-    private readonly TextBox _command = new() { Width = 520 };
-    private readonly TextBox _variable = new() { Width = 180, PlaceholderText = "e.g. GNMIC_PASSWORD" };
+    private readonly TextField _file = new() { Width = 380 };
+    private readonly TextField _command = new() { Width = 520 };
+    private readonly TextField _variable = new() { Width = 180, PlaceholderText = "e.g. GNMIC_PASSWORD" };
     private readonly NumericUpDown _atOnce = new() { Minimum = 1, Maximum = 32, Value = 4, Width = 60 };
     private readonly NumericUpDown _first = new() { Minimum = 0, Maximum = 32, Value = 1, Width = 60 };
     private readonly NumericUpDown _timeout = new() { Minimum = 5, Maximum = 3600, Value = 120, Width = 80 };

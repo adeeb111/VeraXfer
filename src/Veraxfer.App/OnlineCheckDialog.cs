@@ -108,11 +108,11 @@ internal sealed class OnlineChecksSettingsDialog : FormDialog
         _cve = Field("", new CheckBox { AutoSize = true, Checked = s.Cve, Text = "CVE (NVD): issues mentioning the program's name and version" });
         _osv = Field("", new CheckBox { AutoSize = true, Checked = s.Osv, Text = "OSV.dev: known issues for GitHub release files" });
         _mb = Field("With your key", new CheckBox { AutoSize = true, Checked = s.MalwareBazaar, Text = "MalwareBazaar: is it known malware? (free key at bazaar.abuse.ch)" });
-        _mbKey = Field("MalwareBazaar key", new TextBox { UseSystemPasswordChar = true, PlaceholderText = KeySaved(OnlineCheckSettings.MalwareBazaarKey) ? "saved (type to replace)" : "Auth-Key" });
+        _mbKey = Field("MalwareBazaar key", new TextField { UseSystemPasswordChar = true, PlaceholderText = KeySaved(OnlineCheckSettings.MalwareBazaarKey) ? "saved (type to replace)" : "Auth-Key" });
         _vt = Field("", new CheckBox { AutoSize = true, Checked = s.VirusTotal, Text = "VirusTotal: what antivirus engines say (hash only; check its terms for work use)" });
-        _vtKey = Field("VirusTotal key", new TextBox { UseSystemPasswordChar = true, PlaceholderText = KeySaved(OnlineCheckSettings.VirusTotalKey) ? "saved (type to replace)" : "API key" });
+        _vtKey = Field("VirusTotal key", new TextField { UseSystemPasswordChar = true, PlaceholderText = KeySaved(OnlineCheckSettings.VirusTotalKey) ? "saved (type to replace)" : "API key" });
         _rememberKeys = Field("", new CheckBox { AutoSize = true, Checked = true, Text = "Remember keys on this PC (encrypted); otherwise for this session only" });
-        _sites = Field("Your own sites", new TextBox
+        _sites = Field("Your own sites", new TextField
         {
             Multiline = true, Height = 90, ScrollBars = ScrollBars.Vertical,
             Text = string.Join(Environment.NewLine, s.Sites.Select(x => $"{x.Name} | {x.Template}")),

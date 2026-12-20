@@ -26,7 +26,7 @@ internal sealed class StoreDialog : FormDialog
     {
         _manager = manager;
         Ok.Text = "Get";
-        _what = Field("Store link or ID", new TextBox { PlaceholderText = "apps.microsoft.com/detail/9N…  or  7zip.7zip", Width = 410 });
+        _what = Field("Store link or ID", new TextField { PlaceholderText = "apps.microsoft.com/detail/9N…  or  7zip.7zip", Width = 410 });
         _folder = FolderField("Save to", manager.Settings.DefaultFolder);
         _license = Field("", new CheckBox { AutoSize = true, Text = "Also get the offline licence (needs an admin role in your organisation)" });
         Field("", Ui.Note("Store apps need a work or school account: Windows shows Microsoft's own sign-in. A personal Microsoft account can't download Store apps this way."));

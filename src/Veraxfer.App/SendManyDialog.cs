@@ -12,7 +12,7 @@ namespace Veraxfer.App;
 internal sealed class SendManyDialog : Form
 {
     private readonly JobManager _manager;
-    private readonly TextBox _file = new() { Width = 420, PlaceholderText = "File to send" };
+    private readonly TextField _file = new() { Width = 420, PlaceholderText = "File to send" };
     private readonly ComboBox _group = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
     private readonly ListView _servers = Ui.List(("Server", 220), ("Type", 70), ("Check", 200));
     private readonly NumericUpDown _atOnce = new() { Minimum = 1, Maximum = 32, Value = 4, Width = 64 };
