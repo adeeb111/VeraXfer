@@ -81,8 +81,16 @@ if (-not $StartOnly) {
 # details panel, which a small screen like the CI's doesn't have room for.)
 Add-Type -Namespace Smoke -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'
 # What UI Automation calls the list differs between PowerShell versions, so by size: of the large parts only the list does
-# anything with Enter.
-foreach ($e in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { if ($e.Current.NativeWindowHandle -ne 0 -and $e.Current.BoundingRectangle.Height -gt 250) { $c = $e.Current; $sent = [Smoke.Keys]::PostMessage([IntPtr]$c.NativeWindowHandle, 0x100, [IntPtr]0x0D, [IntPtr]::Zero); Write-Host "STEP: Enter ($sent) to $($c.ControlType.ProgrammaticName) '$($c.Name)' $($c.BoundingRectangle)" } }
+# anything with a click and Enter. The click on its first row comes first, as from a person: without it Enter goes to the
+# button pressed last.
+$firstRow = [IntPtr]((50 -shl 16) -bor 200)
+foreach ($e in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+  $c = $e.Current
+  if ($c.NativeWindowHandle -eq 0 -or $c.BoundingRectangle.Height -le 250 -or $c.BoundingRectangle.Width -le 400) { continue }
+  $to = [IntPtr]$c.NativeWindowHandle
+  $sent = [Smoke.Keys]::PostMessage($to, 0x201, [IntPtr]1, $firstRow) -and [Smoke.Keys]::PostMessage($to, 0x202, [IntPtr]::Zero, $firstRow) -and [Smoke.Keys]::PostMessage($to, 0x100, [IntPtr]0x0D, [IntPtr]::Zero)
+  Write-Host "STEP: click and Enter ($sent) to $($c.ControlType.ProgrammaticName) '$($c.Name)' $($c.BoundingRectangle)"
+}
 $ic = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
 # An owned window can sit under the main window or under the desktop in the UI Automation tree: look in both. A slow PC
 # needs a while to open it.
