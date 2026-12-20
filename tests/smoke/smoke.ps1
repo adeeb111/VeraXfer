@@ -82,22 +82,23 @@ if (-not $StartOnly) {
 Add-Type -Namespace Smoke -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'
 # What UI Automation calls the list differs between PowerShell versions, so by size: of the large parts only the list does
 # anything with Enter.
-foreach ($e in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { if ($e.Current.NativeWindowHandle -ne 0 -and $e.Current.BoundingRectangle.Height -gt 250) { [Smoke.Keys]::PostMessage([IntPtr]$e.Current.NativeWindowHandle, 0x100, [IntPtr]0x0D, [IntPtr]::Zero) | Out-Null; $c = $e.Current; Write-Host "STEP: Enter to $($c.ControlType.ProgrammaticName) '$($c.Name)' $($c.BoundingRectangle)" } }
-Start-Sleep -Seconds 3
-Alive $p
-Shot "inspector"
+foreach ($e in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { if ($e.Current.NativeWindowHandle -ne 0 -and $e.Current.BoundingRectangle.Height -gt 250) { $c = $e.Current; $sent = [Smoke.Keys]::PostMessage([IntPtr]$c.NativeWindowHandle, 0x100, [IntPtr]0x0D, [IntPtr]::Zero); Write-Host "STEP: Enter ($sent) to $($c.ControlType.ProgrammaticName) '$($c.Name)' $($c.BoundingRectangle)" } }
 $ic = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
-# An owned window can sit under the main window or under the desktop in the UI Automation tree: look in both.
-$seen = $false
-$found = @($win.FindAll([System.Windows.Automation.TreeScope]::Children, $ic)) + @($root.FindAll([System.Windows.Automation.TreeScope]::Children, $ic))
-foreach ($w in $found) {
-  if ($w.Current.Name -like "What's happening*") {
-    Write-Host "STEP: inspector window found"
-    $seen = $true
-    $w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
-  }
+# An owned window can sit under the main window or under the desktop in the UI Automation tree: look in both. A slow PC
+# needs a while to open it.
+$live = $null
+$deadline = (Get-Date).AddSeconds(30)
+while ($null -eq $live -and (Get-Date) -lt $deadline) {
+  Start-Sleep -Milliseconds 500
+  Alive $p
+  $found = @($win.FindAll([System.Windows.Automation.TreeScope]::Children, $ic)) + @($root.FindAll([System.Windows.Automation.TreeScope]::Children, $ic))
+  $live = $found | Where-Object { $_.Current.Name -like "What's happening*" } | Select-Object -First 1
 }
-if (-not $seen) { throw "The What's happening window did not open" }
+Start-Sleep -Seconds 1
+Shot "inspector"
+if ($null -eq $live) { throw "The What's happening window did not open" }
+Write-Host "STEP: inspector window found"
+$live.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
 Start-Sleep -Seconds 1
 
 # Wait for the download to finish and check it in History.

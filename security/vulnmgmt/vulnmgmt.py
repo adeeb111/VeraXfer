@@ -32,6 +32,7 @@ from pathlib import Path
 SEVERITY_ORDER = {"critical": 4, "high": 3, "medium": 2, "moderate": 2, "low": 1, "negligible": 0, "unknown": -1, "": -1}
 EPSS_URL = "https://api.first.org/data/v1/epss?cve="
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+DOTNET_URL = "https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json"
 UTC = dt.timezone.utc
 
 
@@ -65,7 +66,7 @@ def fetch_json(url: str, timeout: int = 60) -> object:
         raise CheckError(f"refusing non-HTTPS URL {url}")
     req = urllib.request.Request(url, headers={"User-Agent": "vulnmgmt/1 (CI)"})
     try:
-        # https only (checked above) and only the two fixed feed hosts
+        # https only (checked above) and only the three fixed feed hosts
         with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310
             if r.status != 200:
                 raise CheckError(f"{url} answered {r.status}")
@@ -296,6 +297,31 @@ def from_dotnet(path: str) -> list[dict]:
     return out
 
 
+def from_dotnet_support(sboms: list[str], index: object) -> list[dict]:
+    """A bundled .NET that Microsoft no longer supports. Advisories stop naming a version once its support ends, so the
+    scanners find nothing in it however many holes are fixed in the versions after it."""
+    channels = {c.get("channel-version"): c for c in index.get("releases-index", [])} if isinstance(index, dict) else {}
+    if not channels:
+        raise CheckError("the .NET release list has an unexpected shape")
+    out = []
+    for p in sboms:
+        for c in load_json(p).get("components", []) or []:
+            name, version = str(c.get("name", "")), str(c.get("version", ""))
+            if not re.search(r"Microsoft\.(NETCore|WindowsDesktop|AspNetCore)\.App\.Runtime", name, re.I):
+                continue
+            channel = ".".join(version.split(".")[:2])
+            row = channels.get(channel)
+            if row is None or not row.get("eol-date"):
+                raise CheckError(f"{name} {version}: the .NET release list does not say how long {channel} is supported")
+            if dt.date.fromisoformat(row["eol-date"]) < now().date():
+                out.append({
+                    "ids": [f"DOTNET-{channel}-END-OF-SUPPORT"], "package": name, "version": version, "purl": c.get("purl", ""),
+                    "type": "dotnet", "severity": "high", "cvss": None, "fixed": [], "tools": ["dotnet-support"], "locations": [],
+                    "summary": f".NET {channel} gets no security fixes since {row['eol-date']}. Move to a supported version.",
+                })
+    return out
+
+
 def dedupe(raw: list[dict]) -> list[dict]:
     """One finding per (package, version, advisory) - advisories match through any shared alias (CVE, GHSA, OSV)."""
     merged: list[dict] = []
@@ -407,7 +433,10 @@ def apply_exceptions(f: dict, exceptions: list[dict]) -> None:
             f["status"] = "exception expired" if expired else f"accepted risk until {e['expires']} ({e['owner']})"
             return
     f["exception"] = None
-    f["status"] = f"open - fix available: {', '.join(f['fixed'])}" if f["fixed"] else "open - no fixed version published yet"
+    if "dotnet-support" in f["tools"]:
+        f["status"] = f"open - {f['summary']}"
+    else:
+        f["status"] = f"open - fix available: {', '.join(f['fixed'])}" if f["fixed"] else "open - no fixed version published yet"
 
 
 def cmd_triage(a: argparse.Namespace) -> int:
@@ -419,6 +448,8 @@ def cmd_triage(a: argparse.Namespace) -> int:
         raw += from_osv(p)
     for p in a.dotnet or []:
         raw += from_dotnet(p)
+    if a.sbom:
+        raw += from_dotnet_support(a.sbom, load_json(a.dotnet_releases) if a.dotnet_releases else fetch_json(DOTNET_URL))
     inventory = load_json(a.inventory) if a.inventory else {}
     findings = dedupe(raw)
     for f in findings:
@@ -576,6 +607,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--osv", action="append")
     s.add_argument("--dotnet", action="append")
     s.add_argument("--inventory")
+    s.add_argument("--sbom", action="append", help="check that the bundled .NET in this SBOM is still supported")
+    s.add_argument("--dotnet-releases", help="file to use instead of Microsoft's .NET release list (tests only)")
     s.add_argument("--exceptions")
     s.add_argument("--offline", action="store_true", help="skip EPSS/KEV (tests only)")
     s.add_argument("-o", "--output", required=True)

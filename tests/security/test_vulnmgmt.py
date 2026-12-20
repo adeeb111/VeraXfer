@@ -159,6 +159,27 @@ class VulnMgmtTests(unittest.TestCase):
         self.assertIn("CVE-2026-48798", text)
         self.assertIn("not a claim that there are zero vulnerabilities", text)
 
+    def support(self, eol):
+        sbom = write(self.d, "rt.cdx.json", {"bomFormat": "CycloneDX", "components": [
+            {"name": "runtimepack.Microsoft.NETCore.App.Runtime.win-x64", "version": "8.0.34", "purl": ""}]})
+        index = write(self.d, "index.json", {"releases-index": [{"channel-version": "8.0", "eol-date": eol}]})
+        _, doc = self.triage(extra=("--sbom", sbom, "--dotnet-releases", index))
+        return [f for f in doc["findings"] if "END-OF-SUPPORT" in f["id"]]
+
+    def test_a_bundled_dotnet_without_support_blocks(self):
+        found = self.support("2020-01-01")
+        self.assertEqual(["DOTNET-8.0-END-OF-SUPPORT"], [f["id"] for f in found])
+        self.assertEqual("high, shipped, no approved exception", vulnmgmt.blocking(found[0], CONFIG["policy"]))
+        self.assertIn("no security fixes since 2020-01-01", found[0]["status"])
+
+    def test_a_supported_dotnet_is_no_finding(self):
+        self.assertEqual([], self.support("2999-01-01"))
+
+    def test_an_unknown_dotnet_version_is_an_error_not_clean(self):
+        sbom = write(self.d, "rt.cdx.json", {"components": [{"name": "Microsoft.NETCore.App.Runtime.win-x64", "version": "99.0.1"}]})
+        with self.assertRaises(vulnmgmt.CheckError):
+            vulnmgmt.from_dotnet_support([sbom], {"releases-index": [{"channel-version": "8.0", "eol-date": "2999-01-01"}]})
+
     def test_every_copied_in_library_file_is_declared_with_its_hash(self):
         """Updating or adding a file in vendor/ means updating security/vendored.cdx.json, or the scan looks at the wrong version."""
         root = Path(__file__).resolve().parents[2]

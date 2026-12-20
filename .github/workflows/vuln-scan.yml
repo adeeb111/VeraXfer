@@ -87,7 +87,7 @@ jobs:
           set -e
           # 0 = nothing found, 1 = vulnerabilities found (triaged below); anything else = the scan did not work
           if [ $rc -gt 1 ]; then echo "::error::osv-scanner failed (exit $rc)"; exit 2; fi
-          args=(--grype "out/grype-$SAFE.json" --osv "out/osv-$SAFE.json")
+          args=(--grype "out/grype-$SAFE.json" --osv "out/osv-$SAFE.json" --sbom "out/sbom-$SAFE.cdx.json")
           [ -f scan/nuget-vulns.json ] && args+=(--dotnet scan/nuget-vulns.json)
           if [ -f scan/nuget.json ]; then
             python3 security/vulnmgmt/vulnmgmt.py nuget scan/nuget.json --config "$CONFIG" -o out/inventory.json
@@ -111,7 +111,7 @@ jobs:
             set +e; osv-scanner scan source -L "$sbom" --format json --output-file "out/osv-rel-$t.json"; rc=$?; set -e
             if [ $rc -gt 1 ]; then echo "::error::osv-scanner failed on $tag (exit $rc)"; exit 2; fi
             inv=(); [ -f "rel/$t/nuget-inventory.json" ] && inv=(--inventory "rel/$t/nuget-inventory.json")
-            python3 security/vulnmgmt/vulnmgmt.py triage --config "$CONFIG" --release "$tag" --grype "out/grype-rel-$t.json" --osv "out/osv-rel-$t.json" "${inv[@]}" -o "out/triage-rel-$t.json"
+            python3 security/vulnmgmt/vulnmgmt.py triage --config "$CONFIG" --release "$tag" --grype "out/grype-rel-$t.json" --osv "out/osv-rel-$t.json" --sbom "$sbom" "${inv[@]}" -o "out/triage-rel-$t.json"
           done < out/releases.txt
       - name: Deduplicate across builds and releases, report
         run: |
