@@ -5,7 +5,8 @@ For the coding session that takes over. Rules are in [CLAUDE.md](../CLAUDE.md).
 ## Where things stand
 
 `v0.2.1-dev` holds everything: 0.2.1 plus **Web Capture** and **Remote control**, combined. `web-capture` and
-`remote-control` are merged and can be deleted once the owner agrees. `main` is untouched. Nothing was released or packaged.
+`remote-control` are merged and can be deleted once the owner agrees. `main` is untouched. Nothing was released.
+Built with .NET 10 since 2026-12-20 (`dotnet-10` is merged too). The owner's PC has 0.2.1 installed from the full CI's setup file.
 
 **Owner's decision needed before release:** an independent security test of remote control. The review asks to freeze new
 features until then; so do that first.

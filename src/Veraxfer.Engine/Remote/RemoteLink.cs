@@ -43,9 +43,12 @@ public sealed class RemoteLink : IDisposable
     private readonly object _lock = new();
     private Process? _process;
 
-    public bool On { get; private set; }
+    /* Read from other threads without the lock: the address is set before On, so On never shows without it. */
+    private volatile bool _on;
+    private volatile string _address = "";
+    public bool On { get => _on; private set => _on = value; }
     public bool Starting { get; private set; }
-    public string Address { get; private set; } = "";
+    public string Address { get => _address; private set => _address = value; }
     public DateTime Until { get; private set; }
     public RemoteViewer? Viewer { get; private set; }
     public IReadOnlyList<RemoteDevice> Devices { get; private set; } = Array.Empty<RemoteDevice>();
@@ -128,8 +131,8 @@ public sealed class RemoteLink : IDisposable
             DateTime D(JsonElement e, string k) => e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String && v.TryGetDateTime(out var t) ? t.ToLocalTime() : DateTime.MinValue;
             switch (S(o, "t"))
             {
-                case "on": (On, Starting, Address, Until) = (true, false, S(o, "address"), D(o, "until")); break;
-                case "desk": (On, Starting, Address) = (true, false, S(o, "address")); break;
+                case "on": (Address, Until, On, Starting) = (S(o, "address"), D(o, "until"), true, false); break;
+                case "desk": (Address, On, Starting) = (S(o, "address"), true, false); break;
                 case "file": LastFile = $"{S(o, "name")} from {S(o, "from")}"; break;
                 case "off": Why = S(o, "why"); break;
                 case "viewer": Viewer = S(o, "id").Length > 0 ? new RemoteViewer(S(o, "name"), B(o, "control"), B(o, "screen")) : null; break;

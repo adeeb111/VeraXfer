@@ -16,8 +16,8 @@ release carries its own SBOM (`sbom-<tag>.cdx.json`) and NuGet inventory (`nuget
 | Microsoft.Extensions.Logging.Abstractions | 8.0.3 | transitive | logging interfaces (SSH.NET, FluentFTP) | none |
 | Microsoft.Extensions.DependencyInjection.Abstractions | 8.0.2 | transitive | as above | none |
 | Microsoft.NETCore.Platforms | 1.1.0 | transitive | netstandard platform metadata | none |
-| .NET runtime (Microsoft.NETCore.App, win-x64) | 8.0.34 | bundled (self-contained) | runtime | **no security fixes since 2026-11-10** (support for .NET 8 ended) |
-| Windows Desktop runtime (WinForms) | 8.0.34 (same release as the .NET runtime) | bundled (self-contained) | UI | none |
+| .NET runtime (Microsoft.NETCore.App, win-x64) | 10.0.16 | bundled (self-contained) | runtime | none known (.NET 8 got no security fixes after 2026-11-10; moved 2026-12-20, .NET 10 is supported until 2028-11-14) |
+| Windows Desktop runtime (WinForms) | 10.0.16 (same release as the .NET runtime) | bundled (self-contained) | UI | none |
 
 ## Development only (never shipped)
 
@@ -40,6 +40,6 @@ CI-only Python: bandit 1.9.4. Scanners: see VULNERABILITY-MANAGEMENT.md.
   for the second kind, read the release notes of SSH.NET, FluentFTP and Bouncy Castle before a release.
 
 - Microsoft.NETCore.Platforms 1.1.0 and NETStandard.Library 2.0.3 come from targeting netstandard2.0 in
-  Adeebo.NetCore. Retargeting it to net8.0 would remove both from the shipped set.
+  Adeebo.NetCore. Retargeting it to net10.0 would remove both from the shipped set.
 - Licences of shipped packages: SSH.NET MIT, SshNet.Agent MIT, FluentFTP MIT, BouncyCastle MIT-style,
   Microsoft.Extensions.* MIT, Barlow font SIL OFL 1.1 (bundled in the package).

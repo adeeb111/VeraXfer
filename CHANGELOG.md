@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+**Security**
+- .NET 10 instead of .NET 8, which gets no more security fixes.
+- SSH.NET 2026.0.1: a hostile SFTP server can no longer use up the PC's memory.
+
 **Remote control** (not yet through an independent security test)
 - Several of your PCs in one window: see, type, paste. Straight between your PCs, encrypted, no account.
 - Off by default, for a limited time, on one network. You choose what each PC may use, and change it any time.
