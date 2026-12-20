@@ -1,5 +1,6 @@
 """Tests for security/vulnmgmt (standard library unittest; run: python3 -m unittest discover -s tests/security)."""
 import datetime as dt
+import hashlib
 import json
 import sys
 import tempfile
@@ -157,6 +158,18 @@ class VulnMgmtTests(unittest.TestCase):
         text = Path(md).read_text()
         self.assertIn("CVE-2026-48798", text)
         self.assertIn("not a claim that there are zero vulnerabilities", text)
+
+    def test_every_copied_in_library_file_is_declared_with_its_hash(self):
+        """Updating or adding a file in vendor/ means updating security/vendored.cdx.json, or the scan looks at the wrong version."""
+        root = Path(__file__).resolve().parents[2]
+        doc = json.loads((root / "security" / "vendored.cdx.json").read_text(encoding="utf-8"))
+        said = {f["name"]: f["hashes"][0]["content"] for c in doc["components"] for f in c["components"]}
+        there = {}
+        for p in (root / "src" / "Veraxfer.Remote" / "vendor").iterdir():
+            if not p.name.startswith("LICENSE"):
+                # Git may check text out with Windows line ends; the hash is of what is committed.
+                there[p.relative_to(root).as_posix()] = hashlib.sha256(p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        self.assertEqual(there, said)
 
 
 if __name__ == "__main__":

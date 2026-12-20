@@ -1,0 +1,95 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "name": "VeraXfer",
+      "bom-ref": "VeraXfer"
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40xterm/xterm@6.0.0",
+      "group": "@xterm",
+      "name": "xterm",
+      "version": "6.0.0",
+      "purl": "pkg:npm/%40xterm/xterm@6.0.0",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/@xterm/xterm/-/xterm-6.0.0.tgz"
+        }
+      ],
+      "components": [
+        {
+          "type": "file",
+          "bom-ref": "src/Veraxfer.Remote/vendor/xterm.js",
+          "name": "src/Veraxfer.Remote/vendor/xterm.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "98d0973151aff2991d335b1adbbdac2e14da26341abe329d677d4c0034402bdf"
+            }
+          ]
+        },
+        {
+          "type": "file",
+          "bom-ref": "src/Veraxfer.Remote/vendor/xterm.css",
+          "name": "src/Veraxfer.Remote/vendor/xterm.css",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40xterm/addon-fit@0.11.0",
+      "group": "@xterm",
+      "name": "addon-fit",
+      "version": "0.11.0",
+      "purl": "pkg:npm/%40xterm/addon-fit@0.11.0",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/@xterm/addon-fit/-/addon-fit-0.11.0.tgz"
+        }
+      ],
+      "components": [
+        {
+          "type": "file",
+          "bom-ref": "src/Veraxfer.Remote/vendor/fit.js",
+          "name": "src/Veraxfer.Remote/vendor/fit.js",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "4df3789fa7bff5d545ba38462a8cd2f7460ba971021bce3f81c2870f937a201e"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

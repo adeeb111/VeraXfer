@@ -60,8 +60,8 @@ SHA-256 the sender gave. Never written through a link; with "downloads folder", 
 - The PC's name and that remote control is on are visible on its network while it is on.
 - Programs running as the same Windows user can read what VeraXfer can (DPAPI protects against other users, not those).
 - "Any address and port" and Telnet/FTP are as risky as they sound; the last two aren't encrypted beyond the PC.
-- xterm.js 6.0.0 and its fit add-on 0.11.0 are copied into `src/Veraxfer.Remote/vendor`. **The SBOM and the six-hourly scan
-  don't see them.** The terminal needs `style-src 'unsafe-inline'` on the local page.
+- xterm.js 6.0.0 and its fit add-on 0.11.0 are copied into `src/Veraxfer.Remote/vendor`, declared in
+  `security/vendored.cdx.json` for the SBOM and the scan (a test compares the hashes). The terminal needs `style-src 'unsafe-inline'` on the local page.
 
 ## For the independent test, start here
 

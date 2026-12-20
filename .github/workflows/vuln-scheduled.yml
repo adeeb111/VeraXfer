@@ -20,7 +20,7 @@ jobs:
     with:
       label: ${{ github.ref_name }}
       # the scan must see the bundled runtimes and the protocol libraries, or it fails
-      require-components: "Microsoft.NETCore.App|coreclr|System.Private.CoreLib,WindowsDesktop|System.Windows.Forms,SSH.NET,FluentFTP"
+      require-components: "Microsoft.NETCore.App|coreclr|System.Private.CoreLib,WindowsDesktop|System.Windows.Forms,SSH.NET,FluentFTP,@xterm/xterm|%40xterm/xterm,addon-fit"
       rescan-releases: true
       enforce: true
 

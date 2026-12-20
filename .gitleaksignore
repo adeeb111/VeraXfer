@@ -3,3 +3,7 @@
 7154a35821e9e3b190623016a5d00afe4a7b65e5:tests/Veraxfer.Tests/SecurityTests.cs:generic-api-key:253
 # A made-up token in the diagnostic-redaction test (redaction must remove it); replaced by a run-time value since.
 316ae5773ad1bc06444a07a9c678e46788f349d4:tests/Veraxfer.Tests/LabTests.cs:generic-api-key:374
+# The example Sec-WebSocket-Key printed in RFC 6455, in a test's handshake. Not a secret: the header is a nonce.
+f568dba9c5d30d4df5fcb4049eab21f95ca277ad:tests/Veraxfer.Tests/RemoteControlTests.cs:generic-api-key:139
+# Names ending in "Key" in the published, minified xterm.js 6.0.0 (compared with the npm package).
+f568dba9c5d30d4df5fcb4049eab21f95ca277ad:src/Veraxfer.Remote/vendor/xterm.js:generic-api-key:1
