@@ -207,7 +207,8 @@ internal sealed class AskWindow : Form
 
     private void OnMessage(string raw)
     {
-        if (raw.Length > 20000) return;
+        /* a model call carries what is sent to the model (the question and the parts of files found for it); everything else is short */
+        if (raw.Length > (raw.Contains("\"name\":\"model\"", StringComparison.Ordinal) ? 2_200_000 : 20000)) return;
         JsonObject? m;
         try { m = JsonNode.Parse(raw) as JsonObject; }
         catch (JsonException) { return; }
@@ -224,6 +225,8 @@ internal sealed class AskWindow : Form
             case "status": Reply(id, true, Status()); return;
             case "run": _ = RunAsync(id, args); return;
             case "measure": Reply(id, true, Measure()); return;
+            case "model": _ = ModelAsync(id, args); return;
+            case "addModel": AddModel(id, args); return;
             case "read": Reply(id, ReadPart(args, out var part), part); return;
             case "hang": AskLog.Write($"MindBot held the page {S(args, "ms")} ms"); Reply(id, true, ""); return;
         }
@@ -322,6 +325,32 @@ internal sealed class AskWindow : Form
         var failed = _manager.Jobs.Where(j => !j.Removed && j.State is JobState.Failed or JobState.VerificationFailed)
             .OrderByDescending(j => j.Added).Take(3).Select(j => (JsonNode?)new JsonObject { ["file"] = j.DisplayName, ["error"] = j.Error }).ToArray();
         return new JsonObject { ["running"] = list, ["failed"] = new JsonArray(failed), ["limit"] = _manager.Limiter.CeilingBytesPerSecond };
+    }
+
+    private ModelWire? _wireOnce;
+    private ModelWire Wire => _wireOnce ??= new ModelWire(_manager.Secrets);
+
+    /// <summary>One call to a model for MindBot (mindbot/models' Wire). The key is added here; the page never has it.</summary>
+    private async Task ModelAsync(JsonNode? id, JsonObject a)
+    {
+        var body = a["body"] is JsonNode b && b.GetValueKind() != JsonValueKind.Null ? b.ToJsonString() : null;
+        try
+        {
+            var text = await Wire.CallAsync(S(a, "provider"), S(a, "base") is { Length: > 0 } x ? x : null, S(a, "path"), body, CancellationToken.None);
+            JsonNode? data;
+            try { data = JsonNode.Parse(text); }
+            catch (JsonException) { data = null; }
+            if (!IsDisposed) Reply(id, data != null, data ?? "the answer wasn't JSON");
+        }
+        catch (ModelWireException ex) { if (!IsDisposed) Reply(id, false, ex.Message); }
+    }
+
+    /// <summary>VeraXfer's own dialog for adding or removing a model: the key is typed there, never in the page.</summary>
+    private void AddModel(JsonNode? id, JsonObject a)
+    {
+        using var d = new AddModelDialog(Wire, a["list"] as JsonArray);
+        if (d.ShowDialog(this) != DialogResult.OK) { Reply(id, true, new JsonObject()); return; }
+        Reply(id, true, new JsonObject { ["put"] = d.Entry, ["remove"] = new JsonArray(d.Removed.Select(r => (JsonNode?)r).ToArray()) });
     }
 
     private const int MaxRead = 4 * 1048576;

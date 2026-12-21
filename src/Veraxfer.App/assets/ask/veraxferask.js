@@ -208,7 +208,10 @@ export function makeHost(reg, bridge) {
       { id: 'slow', label: 'a slow download', examples: ['why is my download slow', 'downloads are slow', 'it is taking forever', 'the speed dropped'] },
       { id: 'failed', label: 'a failed transfer', examples: ['my download failed', 'why did it fail', 'the upload keeps failing', 'it stopped'] },
     ],
-    measure: async () => {
+    /* only a problem: MindBot read trouble in the words, or surely one of VeraXfer's problems. Its last-resort guess
+       ("write a poem about downloads" is not a slow download) is declined, so the message goes on as asked. */
+    measure: async (q, ctx) => {
+      if (ctx && ctx.by === 'last' && ctx.sure !== true) return null;
       const r = await bridge.call('measure', {});
       return r && r.ok ? measured(r.data) : null;
     },

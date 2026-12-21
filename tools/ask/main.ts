@@ -10,6 +10,7 @@
 import * as mindbot from '../mindbot/index.js';
 import { mountMindBotUI } from '../mindbot/ui.js';
 import { readDocument, kindOf } from '../mindbot/documents.js';
+import { Models } from '../mindbot/models.js';
 import { askBot, fileIn } from '../../src/Veraxfer.App/assets/ask/veraxferask.js';
 
 type Msg = Record<string, any>;
@@ -93,12 +94,26 @@ async function docsFor(q: string, files: string[]) {
   const registry: Msg = reg.ok ? reg.data : { servers: [], files: [], transfers: [] };
   let files: string[] = registry.files || [];
   const ab = askBot({ mindbot, registry, bridge, docs: (q: string) => docsFor(q, files) });
+  /* models: offline until one is picked in the list; VeraXfer holds the keys and makes the calls */
+  const models = new Models({ call: async ({ provider, base, path, body }: Msg) => {
+    const r = await call('model', { provider, base: base ?? '', path, body: body ?? null }, 310000);
+    if (!r.ok) throw new Error(typeof r.data === 'string' ? r.data : 'not reached');
+    return r.data;
+  } } as any, { store: localStorage, key: 'veraxferask.models' });
   const target = document.getElementById('mindbot')!;
   appColours(target, registry.colors);
   const ui = mountMindBotUI({
     target, bot: ab.bot as any, title: 'Ask', subtitle: 'VeraXfer', injectStyles: false,
     storageKey: 'veraxferask.chat', settingsKey: 'veraxferask.settings',
     docs: async (q: string) => { const f = await call('registry', {}); if (f.ok) files = f.data.files || files; return docsFor(q, files) as any; },
+    models: models as any,
+    addModel: () => { void (async () => {
+      const r = await call('addModel', { list: models.list }, 600000);
+      if (!r.ok || !r.data) return;
+      for (const id of r.data.remove || []) models.remove(String(id));
+      if (r.data.put) { const p = models.put(r.data.put); if ('entry' in p) { models.use.all = p.entry.id; models.save(); } }
+      ui.drawModels();
+    })(); },
     onApprovePlan: async (plan: any, _turn, { signal }) => {
       const done: string[] = []; let ok = true;
       for (const s of plan.steps || []) {

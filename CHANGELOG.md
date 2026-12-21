@@ -9,6 +9,8 @@
 - "Why is my download slow?" is answered with VeraXfer's live figures and Transfer Doctor's verdict. "How do I add a server?" and other how-tos give VeraXfer's own steps.
 - A server can be named by its short name: "send it to pe1" finds PE1-OTT, when only one server has that short name.
 - Ask can say what's in a file in your download folder: a zip's contents, a PDF's or Word file's text, a program's details. It only reads files, never runs them.
+- Ask can use a language model if you want one: on this PC (Ollama, LM Studio) or in the cloud (Anthropic, OpenAI, Google, OpenRouter). It stays offline until you pick one in the list beside the message box. A model answers only what MindBot can't; downloads and transfers are still VeraXfer's own plans. A cloud model needs its prices and a monthly budget, and stops at nine tenths of it.
+- A model's key is typed in VeraXfer's own window, never in the chat page, and kept with your server passwords. Calls go only to that provider's own address, or to a server on this PC, and redirects are not followed.
 - The page is built into VeraXfer. MindBot's files are unpacked into the data folder once per MindBot version, in the background after start-up; VeraXfer's own page files once per build. Old copies are removed file by file, never with a folder-wide delete.
 
 **Security**
