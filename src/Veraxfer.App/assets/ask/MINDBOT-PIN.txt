@@ -8,4 +8,4 @@ tree     sha256 of every file's sha256, sorted by path: a0963a0777a73857
          check: node tools/ask/build.mjs --check  (the same on Windows and Linux; files are kept byte for byte, .gitattributes)
 options  createMindBot({ host, space: 'veraxfer', autoStudy: false }); respond(..., { model: false })
          research is not passed at all, so the research engine and research.conversation are off.
-Never edit mindbot/, app.js, mindbot.css or mindbot-ui.css. To move the pin: check out the new commit, run this again.
+Never edit mindbot/, app.js, mindbot.css, mindbot-ui.css or speech.worker.js. To move the pin: check out the new commit, run this again.

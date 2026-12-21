@@ -11,6 +11,7 @@ import * as mindbot from '../mindbot/index.js';
 import { mountMindBotUI } from '../mindbot/ui.js';
 import { readDocument, kindOf } from '../mindbot/documents.js';
 import { Models } from '../mindbot/models.js';
+import { VoicePack, ENGLISH, offlineRecognizer } from '../mindbot/speech.js';
 import { askBot, fileIn } from '../../src/Veraxfer.App/assets/ask/veraxferask.js';
 
 type Msg = Record<string, any>;
@@ -33,6 +34,10 @@ if (wv) wv.addEventListener('message', (e: MessageEvent) => {
   if (m.t === 'reply') { const f = waiting.get(m.id); if (f) { waiting.delete(m.id); f(m); } }
 });
 const bridge = { call: (name: string, args: Msg) => call(name, args) };
+/* what goes wrong in the page goes to VeraXfer's ask.log (no developer tools here): its message only, short */
+const oops = (x: unknown) => tell({ t: 'error', text: String(x instanceof Error ? x.message : x).slice(0, 300) });
+window.addEventListener('error', e => oops(e.message));
+window.addEventListener('unhandledrejection', e => oops(e.reason));
 
 /* ---------------------------------------------------------------- VeraXfer's colours */
 function appColours(el: HTMLElement, c: Record<string, string> | undefined) {
@@ -100,12 +105,33 @@ async function docsFor(q: string, files: string[]) {
     if (!r.ok) throw new Error(typeof r.data === 'string' ? r.data : 'not reached');
     return r.data;
   } } as any, { store: localStorage, key: 'veraxferask.models' });
+  /* voice: off until turned on in Settings; the pack (40 MB, once) comes through VeraXfer's Transfers when Mic is first
+     pressed, and is checked again here before it is kept */
+  let say: ((t: string) => void) | null = null;
+  const pack = new VoicePack(ENGLISH, { fetch: (async (url: string, init?: RequestInit) => {
+    if (url !== ENGLISH.url) throw new Error('Only the voice pack.');
+    say?.('Getting the voice pack (40 MB, once). It shows in Transfers.');
+    const r = await call('voicePack', {}, 31 * 60000);
+    if (!r.ok) throw new Error(typeof r.data === 'string' ? r.data : 'The voice pack could not be fetched.');
+    return fetch(r.data.url, { ...init, credentials: 'omit' });
+  }) as typeof fetch });
+  const ears = offlineRecognizer({ worker: new URL('speech.worker.js', location.href), pack });
+  const speechRecognizer = {
+    name: ears.name,
+    async start(o: any) {
+      try {
+        if (!await pack.have()) await pack.get({ signal: o.signal });
+        return await ears.start(o);
+      } catch (x) { oops('voice: ' + (x instanceof Error ? x.message : String(x))); throw x; }
+    },
+  };
   const target = document.getElementById('mindbot')!;
   appColours(target, registry.colors);
   const ui = mountMindBotUI({
     target, bot: ab.bot as any, title: 'Ask', subtitle: 'VeraXfer', injectStyles: false,
     storageKey: 'veraxferask.chat', settingsKey: 'veraxferask.settings',
     docs: async (q: string) => { const f = await call('registry', {}); if (f.ok) files = f.data.files || files; return docsFor(q, files) as any; },
+    speechRecognizer: speechRecognizer as any,
     models: models as any,
     addModel: () => { void (async () => {
       const r = await call('addModel', { list: models.list }, 600000);
@@ -114,6 +140,7 @@ async function docsFor(q: string, files: string[]) {
       if (r.data.put) { const p = models.put(r.data.put); if ('entry' in p) { models.use.all = p.entry.id; models.save(); } }
       ui.drawModels();
     })(); },
+    onSettingsChange: (st: any) => tell({ t: 'voice', on: !!st.voice }),
     onApprovePlan: async (plan: any, _turn, { signal }) => {
       const done: string[] = []; let ok = true;
       for (const s of plan.steps || []) {
@@ -129,11 +156,13 @@ async function docsFor(q: string, files: string[]) {
       return { ok: !!r.ok, summary: typeof r.data === 'string' ? r.data : r.ok ? 'Done.' : 'That didn\'t work.' };
     },
   } as any);
+  say = t => ui.note('', t);
   /* VeraXfer's look, not Windows' dark setting: the shell carries its own colours, so they go on it */
   appColours(ui.root, registry.colors);
   const bg = /^#([0-9a-f]{6})$/i.exec(registry.colors?.bg || '');
   if (bg) { const n = parseInt(bg[1], 16); ui.root.dataset.theme = ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 > 128 ? 'light' : 'dark'; }
   tell({ t: 'ready', ms: Math.round(performance.now()) });
+  tell({ t: 'voice', on: !!ui.settings().voice });
   const box = target.querySelector('textarea');
   if (box) { box.setAttribute('placeholder', 'Paste a link, or say what to send where'); box.setAttribute('aria-label', 'Message'); (box as HTMLElement).focus(); }
   let last = 0;

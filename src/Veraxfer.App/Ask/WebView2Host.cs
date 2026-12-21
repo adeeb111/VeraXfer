@@ -15,6 +15,11 @@ sealed class WebView2Host : IDisposable
 {
     public const string Host = "veraxferask.example";   /* .example never resolves: nothing can reach a real server by this name */
     public static string Origin { get { return "https://" + Host + "/"; } }
+    /* the voice pack's folder (VeraXfer downloads the one pack MindBot names, checked by its SHA-256), served read only under
+       its own name so the page can read it: nothing else is there */
+    public const string VoiceHost = "veraxfervoice.example";
+    public static string VoiceOrigin { get { return "https://" + VoiceHost + "/"; } }
+    public string VoiceFolder;
 
     // ---------- the runtime
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern IntPtr LoadLibraryW(string path);
@@ -110,6 +115,9 @@ sealed class WebView2Host : IDisposable
     // one small page needs one browser process: no separate renderer, GPU, network or storage process, software drawing,
     // and a small JS engine (12 Dec bench, peak while answering: 196 MB in 6 processes -> about 85 MB in 2)
     public const string LeanArgs = "--single-process --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-software-rasterizer --renderer-process-limit=1 --enable-features=NetworkServiceInProcess2 --disable-features=msSmartScreenProtection,SpareRendererForSitePerProcess,BackForwardCache,StorageServiceOutOfProcess \"--js-flags=--lite-mode --optimize-for-size --max-semi-space-size=1\"";
+    /* voice: the speech engine is WebAssembly, which V8's lite mode turns off; with voice on, the same but for that */
+    public const string VoiceArgs = "--single-process --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-software-rasterizer --renderer-process-limit=1 --enable-features=NetworkServiceInProcess2 --disable-features=msSmartScreenProtection,SpareRendererForSitePerProcess,BackForwardCache,StorageServiceOutOfProcess \"--js-flags=--optimize-for-size --max-semi-space-size=1\"";
+    public bool Voice;
     // starts the runtime on this thread; Failed is called if it can't (the page itself says when it is ready)
     readonly System.Diagnostics.Stopwatch since = System.Diagnostics.Stopwatch.StartNew();
     void Took(string what, System.Diagnostics.Stopwatch sw) { AskLog.Write("ask open: " + what + " " + sw.ElapsedMilliseconds + " ms (at " + since.ElapsedMilliseconds + " ms)"); }   /* where the window thread spends its time while opening */
@@ -127,7 +135,7 @@ sealed class WebView2Host : IDisposable
         /* fewer, smaller browser processes: the runtime reads its extra arguments from this variable when it starts the
            browser; set only until the environment exists, then the old value is back (VX_ASK_ARGS overrides, for the bench) */
         const string ArgsVar = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
-        string oldArgs = Environment.GetEnvironmentVariable(ArgsVar), args = Environment.GetEnvironmentVariable("VX_ASK_ARGS") ?? LeanArgs;
+        string oldArgs = Environment.GetEnvironmentVariable(ArgsVar), args = Environment.GetEnvironmentVariable("VX_ASK_ARGS") ?? (Voice ? VoiceArgs : LeanArgs);
         Environment.SetEnvironmentVariable(ArgsVar, args); AskLog.Write("ask open: browser arguments " + args);
         Action restore = () => Environment.SetEnvironmentVariable(ArgsVar, oldArgs);
         var onEnv = H((hr, e) => { restore(); if ((int)(long)hr < 0 || e == IntPtr.Zero) { Fail("WebView2 didn't start (0x" + ((int)(long)hr).ToString("X8") + ")."); return; } AddRef(e); env = e; MakeController(); });
@@ -188,7 +196,10 @@ sealed class WebView2Host : IDisposable
         // the folder, served under the virtual host (ICoreWebView2_3::SetVirtualHostNameToFolderMapping, access: deny CORS)
         var iid3 = new Guid("A0D6DF20-3B92-416D-AA0C-437A9C727857"); IntPtr wv3;
         if (Slot<QiFn>(wv, 0)(wv, ref iid3, out wv3) < 0 || wv3 == IntPtr.Zero) { Fail("This WebView2 Runtime is too old for Ask (needs 1.0.864 or newer)."); return; }
-        int mr = Slot<MapFn>(wv3, 71)(wv3, Host, folder, 2); Release(ref wv3);
+        int mr = Slot<MapFn>(wv3, 71)(wv3, Host, folder, 2);
+        /* access 1 (allow): the page, on its own name, may read it */
+        if (mr >= 0 && VoiceFolder != null && System.IO.Directory.Exists(VoiceFolder)) Slot<MapFn>(wv3, 71)(wv3, VoiceHost, VoiceFolder, 1);
+        Release(ref wv3);
         if (mr < 0) { Fail("Couldn't serve the Ask page (0x" + mr.ToString("X8") + ")."); return; }
         // ICoreWebView2_19 MemoryUsageTargetLevel = Low (1): the runtime keeps less in memory. Slots counted along
         // ICoreWebView2_2.._19 (get 119, put 120); read first and read back, so a wrong count changes nothing
@@ -202,6 +213,16 @@ sealed class WebView2Host : IDisposable
             string m = TakeString(p); var h = Message; if (m != null && h != null) h(m);
         }));
         Add(25, H((sender, args) => Fail("The Ask view stopped (its process ended).")));   /* add_ProcessFailed */
+        // permissions: the microphone, for Ask's own page only (voice is off until it is turned on in Ask's Settings, and the
+        // page asks only when Mic is pressed); everything else (camera, location, notifications, clipboard...) is refused
+        Add(23, H((sender, args) =>   /* add_PermissionRequested */
+        {
+            IntPtr pu; string uri = null; if (Slot<OutPtrFn>(args, 3)(args, out pu) >= 0) uri = TakeString(pu);   /* get_Uri */
+            uint kind; if (Slot<OutUIntFn>(args, 4)(args, out kind) < 0) kind = 0;   /* get_PermissionKind */
+            bool mic = kind == 1 && uri != null && uri.StartsWith(Origin, StringComparison.OrdinalIgnoreCase);
+            Slot<IntFn>(args, 7)(args, mic ? 1 : 2);   /* put_State: allow / deny */
+            AskLog.Write(mic ? "ask: microphone allowed for Ask" : "ask: refused a permission (" + kind + ")");
+        }));
         // security hunt 13 Dec: no window of its own (window.open, a target=_blank link) and no page but this folder - a new
         // window would have been the runtime's, outside the request filter
         Add(44, H((sender, args) => { Slot<IntFn>(args, 6)(args, 1); Blocked++; AskLog.Write("ask: refused a new window"); }));   /* add_NewWindowRequested: put_Handled(TRUE) with no window = none opens */
@@ -222,6 +243,7 @@ sealed class WebView2Host : IDisposable
         IntPtr pu; string uri = null; if (Slot<OutPtrFn>(req, 3)(req, out pu) >= 0) uri = TakeString(pu);   /* get_Uri */
         Release(ref req);
         if (uri != null && uri.StartsWith(Origin, StringComparison.OrdinalIgnoreCase)) return;   /* the page's own folder */
+        if (uri != null && VoiceFolder != null && uri.StartsWith(VoiceOrigin, StringComparison.OrdinalIgnoreCase)) return;   /* the voice pack */
         Blocked++;
         string host = "?"; Uri u; if (uri != null && Uri.TryCreate(uri, UriKind.Absolute, out u)) host = u.Scheme + "://" + u.Host;
         lock (BlockedHosts) if (BlockedHosts.Count < 20 && !BlockedHosts.Contains(host)) BlockedHosts.Add(host);

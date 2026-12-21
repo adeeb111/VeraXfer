@@ -11,6 +11,8 @@
 - Ask can say what's in a file in your download folder: a zip's contents, a PDF's or Word file's text, a program's details. It only reads files, never runs them.
 - Ask can use a language model if you want one: on this PC (Ollama, LM Studio) or in the cloud (Anthropic, OpenAI, Google, OpenRouter). It stays offline until you pick one in the list beside the message box. A model answers only what MindBot can't; downloads and transfers are still VeraXfer's own plans. A cloud model needs its prices and a monthly budget, and stops at nine tenths of it.
 - A model's key is typed in VeraXfer's own window, never in the chat page, and kept with your server passwords. Calls go only to that provider's own address, or to a server on this PC, and redirects are not followed.
+- Voice for Ask, off until you turn it on in Ask's Settings. The first time you press Mic, VeraXfer downloads MindBot's English voice pack (40 MB) through Transfers, kept only if its SHA-256 matches. Speech is recognised on this PC; nothing is sent and the sound isn't kept. Only Ask's own page may use the microphone; any other permission is refused.
+- With voice on, Ask's browser runs with WebAssembly (the speech engine needs it). Without voice it stays in its leaner mode.
 - The page is built into VeraXfer. MindBot's files are unpacked into the data folder once per MindBot version, in the background after start-up; VeraXfer's own page files once per build. Old copies are removed file by file, never with a folder-wide delete.
 
 **Security**

@@ -111,7 +111,9 @@ internal sealed class AskWindow : Form
         _kept = folder;
         _resting = false;
         _fail = null;
-        _view = new WebView2Host(Handle, folder.Site, _waking ? folder.Start + "#wake" : folder.Start) { BottomInset = _showing != null ? _strip!.Height : 0 };
+        try { Directory.CreateDirectory(VoiceFolder); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        _view = new WebView2Host(Handle, folder.Site, _waking ? folder.Start + "#wake" : folder.Start) { BottomInset = _showing != null ? _strip!.Height : 0, VoiceFolder = VoiceFolder, Voice = VoiceOn };
         _waking = false;
         _view.Message = OnMessage;
         _view.Failed = why => { _fail = why; Invalidate(); };
@@ -215,6 +217,8 @@ internal sealed class AskWindow : Form
         if (m == null) return;
         var t = S(m, "t");
         if (t == "turn") { _trim.Stop(); _trim.Start(); }
+        if (t == "voice") { VoiceSwitch(m["on"] is JsonValue on && on.TryGetValue<bool>(out var b) && b); return; }
+        if (t == "error") { AskLog.Write("page: " + new string(S(m, "text").Where(c => !char.IsControl(c)).Take(300).ToArray())); return; }
         if (t != "call") return;
         _working++;
         var id = m["id"];
@@ -227,6 +231,7 @@ internal sealed class AskWindow : Form
             case "measure": Reply(id, true, Measure()); return;
             case "model": _ = ModelAsync(id, args); return;
             case "addModel": AddModel(id, args); return;
+            case "voicePack": _ = VoicePackAsync(id); return;
             case "read": Reply(id, ReadPart(args, out var part), part); return;
             case "hang": AskLog.Write($"MindBot held the page {S(args, "ms")} ms"); Reply(id, true, ""); return;
         }
@@ -351,6 +356,90 @@ internal sealed class AskWindow : Form
         using var d = new AddModelDialog(Wire, a["list"] as JsonArray);
         if (d.ShowDialog(this) != DialogResult.OK) { Reply(id, true, new JsonObject()); return; }
         Reply(id, true, new JsonObject { ["put"] = d.Entry, ["remove"] = new JsonArray(d.Removed.Select(r => (JsonNode?)r).ToArray()) });
+    }
+
+    /* MindBot's English voice pack (mindbot/speech ENGLISH): the one file VeraXfer fetches for voice, fixed here, not
+       taken from the page */
+    private static readonly Uri VoiceUrl = new("https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz");
+    private const long VoiceBytes = 41184862;
+    private const string VoiceSha = "f0b24bb92a48ca575b6a96500d6b543f0f079c573dfe85bbe16001fc0404e1d8";
+    private const string VoiceFile = "english.tar.gz";
+    internal static string VoiceFolder => Path.Combine(AppPaths.Root, "ask-voice");
+    private static string VoiceMark => Path.Combine(VoiceFolder, "voice-on");
+    /// <summary>Whether voice is on in Ask's Settings, as the page last said: Ask's browser then starts with WebAssembly.</summary>
+    internal static bool VoiceOn => File.Exists(VoiceMark);
+
+    /// <summary>The page says voice was turned on or off: remembered, and the browser starts again the way voice needs (once).</summary>
+    private void VoiceSwitch(bool on)
+    {
+        try
+        {
+            if (on) { Directory.CreateDirectory(VoiceFolder); File.WriteAllText(VoiceMark, ""); }
+            else if (File.Exists(VoiceMark) && !LocalFiles.IsLink(VoiceMark)) File.Delete(VoiceMark);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AskLog.Write("voice setting: " + ex.Message); return; }
+        if (_view == null || _view.Voice == on || _working > 0 || _showing != null) return;
+        _ = RestartAsync(on);
+    }
+
+    private async Task RestartAsync(bool voice)
+    {
+        var pid = _view?.BrowserPid ?? 0;
+        CloseView();
+        AskLog.Write(voice ? "voice on: Ask's browser starts again with WebAssembly" : "voice off: Ask's browser starts again lean");
+        /* the runtime keeps the arguments of a browser still running: the new one starts once the old one is gone */
+        if (pid != 0)
+            try
+            {
+                using var p = Process.GetProcessById((int)pid);
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                await p.WaitForExitAsync(cts.Token);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception) { }
+        if (IsDisposed || _kept == null) return;
+        _waking = true;
+        StartView(_kept);
+    }
+
+    /// <summary>
+    /// The voice pack, for the page to read from VeraXfer's voice address: downloaded once through Transfers (so it is seen,
+    /// can be paused and is resumed), kept only if its SHA-256 is MindBot's. 40 MB, only when the person turns voice on and
+    /// presses Mic.
+    /// </summary>
+    private async Task VoicePackAsync(JsonNode? id)
+    {
+        var path = Path.Combine(VoiceFolder, VoiceFile);
+        try
+        {
+            if (!Have(path))
+            {
+                if (File.Exists(path) && !LocalFiles.IsLink(path)) File.Delete(path);
+                Directory.CreateDirectory(VoiceFolder);
+                AskLog.Write("getting the voice pack");
+                var job = _manager.AddDownload(new DownloadRequest
+                {
+                    Url = VoiceUrl, OutputFolder = VoiceFolder, FileName = VoiceFile, ExpectedSha256 = VoiceSha, RequireSha256 = true,
+                });
+                var until = DateTime.UtcNow.AddMinutes(30);
+                while (job.State is not (JobState.Completed or JobState.Failed or JobState.VerificationFailed or JobState.Paused) && !job.Removed && DateTime.UtcNow < until && !IsDisposed)
+                    await Task.Delay(500);
+                if (job.State != JobState.Completed) { if (!IsDisposed) Reply(id, false, job.Removed ? "The voice pack was removed from Transfers." : job.State == JobState.Paused ? "The voice pack is paused in Transfers. Resume it there, then press Mic again." : "The voice pack didn't arrive: " + (job.Error ?? job.State.ToString())); return; }
+            }
+            if (!Have(path)) { if (!IsDisposed) Reply(id, false, "That is not the voice pack."); return; }
+            if (!IsDisposed) Reply(id, true, new JsonObject { ["url"] = WebView2Host.VoiceOrigin + VoiceFile });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            if (!IsDisposed) Reply(id, false, "Couldn't get the voice pack: " + ex.Message);
+        }
+    }
+
+    private static bool Have(string path)
+    {
+        var fi = new FileInfo(path);
+        if (!fi.Exists || fi.Length != VoiceBytes || LocalFiles.IsLink(path)) return false;
+        using var f = File.OpenRead(path);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(f)).Equals(VoiceSha, StringComparison.OrdinalIgnoreCase);
     }
 
     private const int MaxRead = 4 * 1048576;
