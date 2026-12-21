@@ -1,0 +1,1 @@
+import{e}from"./chunk-PL6MSZRZ.js";var s={steps:[],heard:[],fixed:[],questions:[],notes:[],name:"",followUp:!1},r=async(t,o={})=>await e().understand?.(t,o)??{...s,steps:[],heard:[],fixed:[],questions:[],notes:[]},a=async t=>{try{return await e().labelOf?.(t)??t}catch{return t}};export{r as a,a as b};

@@ -1,8 +1,13 @@
 
+/* the same graphite family as the desktop app: quiet greys, one dark button, colour only in the face. The colours are
+   defaults of no weight (:where): an app that sets any of them on its own element (light or dark, as the app is) wins
+   whatever the order of the styles */
+:where(.mb-shell) { --mb-bg: #f4f4f6; --mb-card: #fff; --mb-soft: #f1f2f4; --mb-line: #e5e6ea; --mb-ink: #17181b; --mb-text: #2a2c31; --mb-muted: #656973; --mb-accent: #1b1c1f; --mb-on-accent: #fff; --mb-focus: #2457c5; --mb-danger: #b4381d; --mb-ok: #177a4c; }
+@media (prefers-color-scheme: dark) { :where(.mb-shell:not([data-theme="light"])) { --mb-bg: #161719; --mb-card: #1d1e22; --mb-soft: #2a2c31; --mb-line: #313338; --mb-ink: #f1f2f4; --mb-text: #dcdee2; --mb-muted: #9b9fa8; --mb-accent: #ecedef; --mb-on-accent: #1b1c1f; --mb-focus: #8fb0f7; --mb-danger: #ff8a6e; --mb-ok: #4cc38a; } }
+:where(.mb-shell[data-theme="dark"]) { --mb-bg: #161719; --mb-card: #1d1e22; --mb-soft: #2a2c31; --mb-line: #313338; --mb-ink: #f1f2f4; --mb-text: #dcdee2; --mb-muted: #9b9fa8; --mb-accent: #ecedef; --mb-on-accent: #1b1c1f; --mb-focus: #8fb0f7; --mb-danger: #ff8a6e; --mb-ok: #4cc38a; }
 .mb-shell {
-  /* the same graphite family as the desktop app: quiet greys, one dark button, colour only in the face. An app sets any of these on its own element to fit its look */
-  --mb-bg: #f4f4f6; --mb-card: #fff; --mb-soft: #f1f2f4; --mb-line: #e5e6ea; --mb-ink: #17181b; --mb-text: #2a2c31; --mb-muted: #656973; --mb-accent: #1b1c1f; --mb-on-accent: #fff; --mb-focus: #2457c5; --mb-danger: #b4381d; --mb-ok: #177a4c;
-  font: 400 14.5px/1.5 "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, system-ui, sans-serif;
+  position: relative;
+  font: 400 14.5px/1.5 var(--mb-font, "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, system-ui, sans-serif);
   color: var(--mb-text);
   background: var(--mb-card);
   border: 1px solid var(--mb-line);
@@ -12,11 +17,15 @@
   min-height: 540px;
   overflow: hidden;
 }
-@media (prefers-color-scheme: dark) { .mb-shell:not([data-theme="light"]) { --mb-bg: #161719; --mb-card: #1d1e22; --mb-soft: #2a2c31; --mb-line: #313338; --mb-ink: #f1f2f4; --mb-text: #dcdee2; --mb-muted: #9b9fa8; --mb-accent: #ecedef; --mb-on-accent: #1b1c1f; --mb-focus: #8fb0f7; --mb-danger: #ff8a6e; --mb-ok: #4cc38a; } }
-.mb-face { position: relative; flex: none; width: 30px; height: 30px; border-radius: 50%; background: radial-gradient(circle at 34% 24%, #d6dbff 0, #a9b4ff 38%, #6a74e8 100%); }
-.mb-face i { position: absolute; top: 11px; width: 3.5px; height: 6.5px; border-radius: 2px; background: #1b1c1f; } .mb-face i:first-child { left: 9px; } .mb-face i:last-child { right: 9px; }
-.mb-head {
+/* the screen's own parts keep their place whatever an app's styles say of the same class names (a phone layout's
+   .mb-tabs fixed to the window's foot, a large .mb-title): each part's rules below set the rest */
+.mb-shell [class*="mb-"] { position: static; inset: auto; z-index: auto; margin: 0; border-top: 0; letter-spacing: normal; line-height: inherit; font-weight: inherit; }
+.mb-shell .mb-face { position: relative; flex: none; width: 30px; height: 30px; border-radius: 50%; background: radial-gradient(circle at 34% 24%, #d6dbff 0, #a9b4ff 38%, #6a74e8 100%); }
+.mb-shell .mb-face i { position: absolute; top: 11px; width: 3.5px; height: 6.5px; border-radius: 2px; background: #1b1c1f; } .mb-shell .mb-face i:first-child { left: 9px; } .mb-shell .mb-face i:last-child { right: 9px; }
+.mb-shell .mb-head {
   display: flex;
+  flex: none;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -24,17 +33,19 @@
   background: var(--mb-card);
   border-bottom: 1px solid var(--mb-line);
 }
-.mb-title { flex: 1; min-width: 0; font-size: 15.5px; font-weight: 600; color: var(--mb-ink); letter-spacing: -0.01em; }
-.mb-sub { font-size: 12.5px; color: var(--mb-muted); white-space: nowrap; }
-.mb-tabs {
+.mb-shell .mb-title { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15.5px; font-weight: 600; color: var(--mb-ink); letter-spacing: -0.01em; }
+.mb-shell .mb-sub { font-size: 12.5px; color: var(--mb-muted); white-space: nowrap; }
+.mb-shell .mb-tabs {
   display: flex;
+  flex: none;
+  align-items: stretch;
   gap: 2px;
   margin: 12px 18px 0;
   padding: 3px;
   border-radius: 10px;
   background: var(--mb-soft);
 }
-.mb-tabs button {
+.mb-shell .mb-tabs button {
   flex: 1;
   min-height: 32px;
   padding: 4px 8px;
@@ -47,31 +58,43 @@
   cursor: pointer;
   white-space: nowrap;
 }
-.mb-tabs button[aria-selected="true"] {
+.mb-shell .mb-tabs button[aria-selected="true"] {
   color: var(--mb-ink);
   background: var(--mb-card);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
   font-weight: 600;
 }
-.mb-tabs button:focus-visible,
-.mb-btn:focus-visible {
+.mb-shell .mb-tabs button:focus-visible,
+.mb-shell .mb-btn:focus-visible {
   outline: 2px solid var(--mb-focus);
   outline-offset: -2px;
 }
-.mb-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 16px 18px; gap: 14px; }
-.mb-pane[hidden] { display: none; }
-.mb-hint { margin: 0; font-size: 12.5px; color: var(--mb-muted); }
-.mb-thread { flex: 1; display: flex; flex-direction: column; gap: 10px; min-height: 180px; }
-.mb-empty { margin: auto; text-align: center; color: var(--mb-muted); font-size: 14px; max-width: 42ch; }
-.mb-msg { max-width: 84%; padding: 9px 15px; border-radius: 19px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.mb-me { align-self: flex-end; background: var(--mb-soft); color: var(--mb-ink); }
-.mb-bot { align-self: flex-start; max-width: 100%; padding: 3px 0; border-radius: 6px; }
-.mb-note { margin-top: 6px; font-size: 12px; color: var(--mb-muted); }
-.mb-cites { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.mb-cite { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: var(--mb-soft); color: var(--mb-muted); }
-.mb-guide { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--mb-bg); border: 1px solid var(--mb-line); display: flex; flex-direction: column; gap: 6px; }
-.mb-guide-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
-.mb-approve {
+.mb-shell .mb-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 16px 18px; gap: 14px; }
+.mb-shell .mb-pane[hidden] { display: none; }
+/* Ask: the thread scrolls, the question box stays at the foot */
+.mb-shell #mb-pane-ask { overflow: hidden; }
+.mb-shell .mb-thread { overflow-y: auto; overscroll-behavior: contain; }
+.mb-shell .mb-form, .mb-shell .mb-voice-bar { flex: none; }
+.mb-shell .mb-hint { margin: 0; font-size: 12.5px; color: var(--mb-muted); }
+.mb-shell .mb-thread { flex: 1; display: flex; flex-direction: column; gap: 10px; min-height: 120px; }
+.mb-shell .mb-empty { margin: auto; text-align: center; color: var(--mb-muted); font-size: 14px; max-width: 42ch; }
+.mb-shell .mb-msg { max-width: 84%; padding: 9px 15px; border-radius: 19px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mb-shell .mb-me { align-self: flex-end; background: var(--mb-soft); color: var(--mb-ink); }
+.mb-shell .mb-bot { align-self: flex-start; max-width: 100%; padding: 3px 0; border-radius: 6px; }
+.mb-shell .mb-note { margin-top: 6px; font-size: 12px; color: var(--mb-muted); }
+.mb-shell .mb-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.mb-shell .mb-cites { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.mb-shell button.mb-cite { font: inherit; font-size: 12px; border: 0; cursor: pointer; }
+.mb-shell .mb-cite { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: var(--mb-soft); color: var(--mb-muted); }
+.mb-shell .mb-guide { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--mb-bg); border: 1px solid var(--mb-line); display: flex; flex-direction: column; gap: 6px; }
+.mb-shell .mb-guide-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.mb-shell .mb-opens { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.mb-shell .mb-open { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; padding: 8px 12px; border: 1px solid var(--mb-line); border-radius: 10px; background: var(--mb-card); color: var(--mb-ink); font: inherit; font-size: 13.5px; text-align: start; cursor: pointer; }
+.mb-shell .mb-open:hover { background: var(--mb-soft); }
+.mb-shell .mb-open:focus-visible { outline: 2px solid var(--mb-focus); outline-offset: -2px; }
+.mb-shell .mb-open strong { font-weight: 600; }
+.mb-shell .mb-open small { color: var(--mb-muted); font-size: 12.5px; }
+.mb-shell .mb-approve {
   margin-top: 10px;
   padding: 10px 12px;
   border: 1px solid var(--mb-line);
@@ -81,12 +104,12 @@
   flex-direction: column;
   gap: 8px;
 }
-.mb-approve-head { font-size: 13px; font-weight: 600; color: var(--mb-ink); }
-.mb-approve-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.mb-outcome { font-size: 12.5px; color: var(--mb-muted); font-variant-numeric: tabular-nums; }
-.mb-outcome.ok { color: var(--mb-ok); }
-.mb-outcome.err { color: var(--mb-danger); }
-.mb-btn {
+.mb-shell .mb-approve-head { font-size: 13px; font-weight: 600; color: var(--mb-ink); }
+.mb-shell .mb-approve-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.mb-shell .mb-outcome { font-size: 12.5px; color: var(--mb-muted); font-variant-numeric: tabular-nums; }
+.mb-shell .mb-outcome.ok { color: var(--mb-ok); }
+.mb-shell .mb-outcome.err { color: var(--mb-danger); }
+.mb-shell .mb-btn {
   min-height: 36px;
   padding: 6px 12px;
   border-radius: 9px;
@@ -100,12 +123,12 @@
   white-space: nowrap;
   transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-.mb-btn:active:not(:disabled) { transform: scale(0.97); }
-@media (prefers-reduced-motion: reduce) { .mb-btn:active:not(:disabled) { transform: none; } }
-.mb-btn-primary { background: var(--mb-accent); border-color: var(--mb-accent); color: var(--mb-on-accent); }
-.mb-btn-danger { color: var(--mb-danger); }
-.mb-btn:disabled { opacity: 0.5; cursor: default; }
-.mb-form {
+.mb-shell .mb-btn:active:not(:disabled) { transform: scale(0.97); }
+@media (prefers-reduced-motion: reduce) { .mb-shell .mb-btn:active:not(:disabled) { transform: none; } }
+.mb-shell .mb-btn-primary { background: var(--mb-accent); border-color: var(--mb-accent); color: var(--mb-on-accent); }
+.mb-shell .mb-btn-danger { color: var(--mb-danger); }
+.mb-shell .mb-btn:disabled { opacity: 0.5; cursor: default; }
+.mb-shell .mb-form {
   display: flex;
   align-items: flex-end;
   gap: 8px;
@@ -114,7 +137,7 @@
   border-radius: 22px;
   background: var(--mb-card);
 }
-.mb-form textarea {
+.mb-shell .mb-form textarea {
   flex: 1;
   min-height: 24px;
   max-height: 120px;
@@ -125,23 +148,29 @@
   resize: none;
   outline: none;
 }
-.mb-form .mb-btn { border-radius: 17px; }
-.mb-form textarea { align-self: center; }
-.mb-voice-bar { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--mb-muted); }
-.mb-voice-bar[hidden] { display: none; }
-.mb-card { padding: 16px 18px; border: 1px solid var(--mb-line); border-radius: 14px; background: var(--mb-card); }
-.mb-card h3 { margin: 0 0 8px; font-size: 15px; color: var(--mb-ink); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.mb-setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--mb-line); cursor: pointer; }
-.mb-setting:first-of-type { border-top: 0; }
-.mb-setting input { width: 18px; height: 18px; accent-color: var(--mb-accent); flex: none; }
-.mb-setting small { display: block; color: var(--mb-muted); font-size: 12.5px; }
+.mb-shell .mb-form .mb-btn { border-radius: 17px; }
+.mb-shell .mb-form textarea { align-self: center; }
+/* (a narrow screen: the box takes the first line, the model, the mode and Send the line under it) */
+.mb-shell .mb-form { flex-wrap: wrap; align-items: center; border-radius: 16px; padding: 8px 8px 8px 12px; }
+.mb-shell .mb-form textarea { flex: 1 1 100%; order: 0; min-height: 28px; padding: 4px; line-height: 1.45; overflow-y: auto; scrollbar-width: thin; }
+.mb-shell .mb-form .mb-model, .mb-shell .mb-form .mb-modes { order: 1; flex: none; }
+.mb-shell .mb-form [data-role="mic-btn"], .mb-shell .mb-form [data-role="send-btn"] { order: 2; }
+.mb-shell .mb-form [data-role="mic-btn"]:not([hidden]), .mb-shell .mb-form [data-role="mic-btn"][hidden] + [data-role="send-btn"] { margin-inline-start: auto; }
+.mb-shell .mb-voice-bar { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--mb-muted); }
+.mb-shell .mb-voice-bar[hidden] { display: none; }
+.mb-shell .mb-card { padding: 16px 18px; border: 1px solid var(--mb-line); border-radius: 14px; background: var(--mb-card); }
+.mb-shell .mb-card h3 { margin: 0 0 8px; font-size: 15px; color: var(--mb-ink); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mb-shell .mb-setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--mb-line); cursor: pointer; }
+.mb-shell .mb-setting:first-of-type { border-top: 0; }
+.mb-shell .mb-setting input { width: 18px; height: 18px; accent-color: var(--mb-accent); flex: none; }
+.mb-shell .mb-setting small { display: block; color: var(--mb-muted); font-size: 12.5px; }
 .mb-shell {
---ink: var(--mb-ink); --text: var(--mb-text); --muted: var(--mb-muted); --line: var(--mb-line); --card: var(--mb-card); --soft: var(--mb-soft); --accent: var(--mb-accent);
+
 
 /* (what the chat page and the desktop app already have for every screen; inside another app these come with it) */
 *, *::before, *::after { box-sizing: border-box; }
 button, input { font: inherit; }
-.tool { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 0 12px; border: 0; border-radius: 9px; background: none; color: var(--text); font-size: 13.5px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.tool { display: inline-flex; flex-direction: row; flex: none; min-width: 0; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 0 12px; border: 0; border-radius: 9px; background: none; color: var(--text); font-size: 13.5px; font-weight: 500; white-space: nowrap; cursor: pointer; }
 .tool:disabled { opacity: 0.45; cursor: default; } .main-tool { background: var(--accent); color: var(--card); }
 button.icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; } button.icon svg { width: 16px; height: 16px; }
 details.q { display: inline; font-size: 13.5px; color: var(--muted); } details.q summary { display: inline-grid; place-items: center; width: 18px; height: 18px; border: 1px solid var(--line); border-radius: 50%; cursor: pointer; list-style: none; font-size: 11px; } details.q summary::-webkit-details-marker { display: none; } details.q p { margin: 6px 0 0; max-width: 62ch; font-weight: 400; } details.q[open] { display: block; flex-basis: 100%; }
@@ -157,7 +186,7 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--mb-focus)
 .mode-pick .mode-list button { display: flex; align-items: center; gap: 12px; width: 100%; height: auto; min-height: 46px; padding: 5px 12px; border: 0; border-radius: 10px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .mode-pick .mode-list button[aria-pressed="true"] { background: var(--soft); color: var(--ink); } .mode-list b { display: block; font-size: 14px; font-weight: 500; color: var(--ink); } .mode-list small { display: block; font-size: 12.5px; color: var(--muted); }
 .mode-pick button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.page { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 34px; }
+.page { max-width: 860px; margin: 0 auto; position: static; background: none; box-shadow: none; flex: initial; display: flex; flex-direction: column; gap: 34px; }
 .page h2 { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
 .page h3 { margin: 20px 0 4px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
 .page h3:first-child { margin-top: 4px; }

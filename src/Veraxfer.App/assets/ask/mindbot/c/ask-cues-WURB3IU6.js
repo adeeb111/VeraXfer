@@ -1,0 +1,1 @@
+import{a,b,c,d,e,f,g,h,i,j,k,l,m,n,o}from"./chunk-Y4UN4ZZS.js";import"./chunk-SBRLHIXV.js";export{d as ABOUT_FILES,a as CODE_ASKED,n as DIFFERS,e as EVERYDAY_WORDS,o as FILE_NAMED_ASK,b as NOVEL_ASKED,m as PAGE_COUNT,h as PART_WORDS,j as SAY_SIMPLER,i as SHOW_SOURCE,g as STOICAL,c as SUBJECT_ASKED,l as THIS_FILE,k as WHY_ABOVE,f as linuxy};

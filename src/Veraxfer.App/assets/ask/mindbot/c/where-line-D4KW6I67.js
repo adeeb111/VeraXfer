@@ -1,1 +1,0 @@
-import"./chunk-SBRLHIXV.js";function s(i,r){let e=i.find(t=>t.where!=="File name"&&t.covered>=.99);return e&&{kind:"answer",text:e.text.trim().slice(0,400),cites:[r(e)],from:"files",fixed:[],state:"verified"}}export{s as whereLine};

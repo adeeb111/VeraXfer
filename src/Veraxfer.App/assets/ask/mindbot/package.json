@@ -60,9 +60,13 @@
       "types": "./apps.d.ts",
       "default": "./apps.js"
     },
-    "./door": {
-      "types": "./door.d.ts",
-      "default": "./door.js"
+    "./agents": {
+      "types": "./agents.d.ts",
+      "default": "./agents.js"
+    },
+    "./appdoor": {
+      "types": "./appdoor.d.ts",
+      "default": "./appdoor.js"
     },
     "./bots": {
       "types": "./bots.d.ts",
@@ -95,6 +99,10 @@
     "./think": {
       "types": "./think.d.ts",
       "default": "./think.js"
+    },
+    "./terms": {
+      "types": "./terms.d.ts",
+      "default": "./terms.js"
     }
   }
 }
