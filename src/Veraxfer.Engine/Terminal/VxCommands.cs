@@ -5,7 +5,7 @@ using Veraxfer.Engine.Jobs;
 namespace Veraxfer.Engine.Terminal;
 
 /// <summary>
-/// The commands on the running VeraXfer, one list for vxcli (AppCommands, over the pipe) and the Terminal (Shell, through
+/// The commands on the running VeraXfer, one list for veraxfer (AppCommands, over the pipe) and the Terminal (Shell, through
 /// AgentDesk): each is one of the tools AI agents use, under the same rules. Their help, exit codes and the plain-text forms
 /// of the tools' answers live here so both say the same.
 /// </summary>
@@ -15,22 +15,22 @@ public static class VxCommands
 
     public static readonly IReadOnlyDictionary<string, string> Help = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
-        ["tools"] = "vxcli tools [--json]\n  What VeraXfer lets agents and scripts do now (depends on Settings > AI apps and agents).",
-        ["queue"] = "vxcli queue [--limit <n>] [--json]\n  The transfers in VeraXfer's list, newest first.",
-        ["status"] = "vxcli status [<id>] [--json]\n  One transfer, or with no id: what is running, how fast and why, what failed, and the speed limit.",
-        ["download"] = "vxcli download <url> [--sha256 <hash>] [--name <file>] [--server <name>]... [--wait] [--json]\n  Add a download to VeraXfer's list. --wait follows it to the end (exit 0 done, 1 failed, 3 hash mismatch, 4 paused (Ctrl+C pauses it), 5 delivered to only some servers, 8 paused by a rule).",
-        ["deliver"] = "vxcli deliver <url> --server <name>... --sha256 <hash> [--name <file>] [--wait] [--json]\n  Download, check the SHA-256, deliver to your servers, check it there, and keep the copy it replaces as a backup (if that server keeps backups).\n  Nothing reaches a server unless the download matched. download --server does the same.",
-        ["upload"] = "vxcli upload <file> --server <name>... [--name <file>] [--wait] [--json]\n  Send a file from VeraXfer's download folder to servers you added in VeraXfer, checked there afterwards. (send is the same.)",
-        ["fetch"] = "vxcli fetch <server> <path> [--wait] [--json]\n  Copy a file from one of your servers into VeraXfer's download folder.",
-        ["wait"] = "vxcli wait <id> [--seconds <n>] [--json]\n  Wait for a transfer to finish, fail or pause.",
-        ["pause"] = "vxcli pause <id>  |  vxcli resume <id>  |  vxcli cancel <id>\n  Pause, continue, or stop and take off the list (an unfinished download's partial file goes too).",
-        ["retry"] = "vxcli retry --failed [--json]\n  Continue every failed transfer from where it stopped.",
-        ["limit"] = "vxcli limit <speed>  (e.g. 10MB/s, 80Mbps, off)\n  Set VeraXfer's download speed limit.",
-        ["history"] = "vxcli history [--limit <n>] [--last <24h|7d|30m>] [--json]\n  Finished transfers, newest first.",
-        ["servers"] = "vxcli servers [--json]\n  Your servers in VeraXfer, by name. No passwords.",
-        ["diagnose"] = "vxcli diagnose [--json]\n  Why transfers are slow or failed, with VeraXfer's verdict.",
-        ["verify"] = "vxcli verify <file> [--sha256 <hash>] [--json]\n  The SHA-256 and size of a file in VeraXfer's download folder; with --sha256, whether it matches (exit 3 if not).",
-        ["call"] = "vxcli call <tool> [--args <json>]\n  Any tool from vxcli tools, with its arguments as JSON (for agents). Always prints JSON.",
+        ["tools"] = "veraxfer tools [--json]\n  What VeraXfer lets agents and scripts do now (depends on Settings > AI apps and agents).",
+        ["queue"] = "veraxfer queue [--limit <n>] [--json]\n  The transfers in VeraXfer's list, newest first.",
+        ["status"] = "veraxfer status [<id>] [--json]\n  One transfer, or with no id: what is running, how fast and why, what failed, and the speed limit.",
+        ["download"] = "veraxfer download <url> [--sha256 <hash>] [--name <file>] [--server <name>]... [--wait] [--json]\n  Add a download to VeraXfer's list. --wait follows it to the end (exit 0 done, 1 failed, 3 hash mismatch, 4 paused (Ctrl+C pauses it), 5 delivered to only some servers, 8 paused by a rule).",
+        ["deliver"] = "veraxfer deliver <url> --server <name>... --sha256 <hash> [--name <file>] [--wait] [--json]\n  Download, check the SHA-256, deliver to your servers, check it there, and keep the copy it replaces as a backup (if that server keeps backups).\n  Nothing reaches a server unless the download matched. download --server does the same.",
+        ["upload"] = "veraxfer upload <file> --server <name>... [--name <file>] [--wait] [--json]\n  Send a file from VeraXfer's download folder to servers you added in VeraXfer, checked there afterwards. (send is the same.)",
+        ["fetch"] = "veraxfer fetch <server> <path> [--wait] [--json]\n  Copy a file from one of your servers into VeraXfer's download folder.",
+        ["wait"] = "veraxfer wait <id> [--seconds <n>] [--json]\n  Wait for a transfer to finish, fail or pause.",
+        ["pause"] = "veraxfer pause <id>  |  veraxfer resume <id>  |  veraxfer cancel <id>\n  Pause, continue, or stop and take off the list (an unfinished download's partial file goes too).",
+        ["retry"] = "veraxfer retry --failed [--json]\n  Continue every failed transfer from where it stopped.",
+        ["limit"] = "veraxfer limit <speed>  (e.g. 10MB/s, 80Mbps, off)\n  Set VeraXfer's download speed limit.",
+        ["history"] = "veraxfer history [--limit <n>] [--last <24h|7d|30m>] [--json]\n  Finished transfers, newest first.",
+        ["servers"] = "veraxfer servers [--json]\n  Your servers in VeraXfer, by name. No passwords.",
+        ["diagnose"] = "veraxfer diagnose [--json]\n  Why transfers are slow or failed, with VeraXfer's verdict.",
+        ["verify"] = "veraxfer verify <file> [--sha256 <hash>] [--json]\n  The SHA-256 and size of a file in VeraXfer's download folder; with --sha256, whether it matches (exit 3 if not).",
+        ["call"] = "veraxfer call <tool> [--args <json>]\n  Any tool from veraxfer tools, with its arguments as JSON (for agents). Always prints JSON.",
     };
 
     /// <summary>Every command name, with the ones that share a help entry (resume, cancel under pause; send under upload).</summary>
@@ -97,7 +97,7 @@ public static class VxCommands
         nameof(JobState.PartlyDelivered) => Partly, _ => Failed,
     };
 
-    /// <summary>The exit code of a transfer as the tools give it: paused by a rule (battery, schedule: paused_for) is 8, as vxcli get says.</summary>
+    /// <summary>The exit code of a transfer as the tools give it: paused by a rule (battery, schedule: paused_for) is 8, as veraxfer get says.</summary>
     public static int ExitOf(JsonNode transfer)
     {
         var state = transfer["state"] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;

@@ -4,7 +4,7 @@ Snapshot of 2026-11-30 (CI run 46355097655). This file is not updated automatica
 scheduled scan's [status](https://github.com/adeeb111/VeraXfer/blob/security-status/SECURITY-STATUS.md), and each
 release carries its own SBOM (`sbom-<tag>.cdx.json`) and NuGet inventory (`nuget-inventory.json`).
 
-## Shipped in VeraXfer.exe / vxcli.exe
+## Shipped in VeraXfer.exe
 
 | Package | Version | Direct / transitive | Why it is there | Advisories at audit |
 |---|---|---|---|---|

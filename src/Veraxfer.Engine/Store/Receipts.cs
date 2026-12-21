@@ -80,7 +80,7 @@ public static class Receipts
         /* The signature covers the data inside the page, not the table people read. A File Passport is rebuilt from
            that data and must match the page exactly; any other page is reported as its data only. */
         if (inner.Contains("\"Kind\": \"Deployment\"", StringComparison.Ordinal) || inner.Contains("\"Kind\":\"Deployment\"", StringComparison.Ordinal))
-            return check with { Message = check.Message + " Only the signed data is checked: trust the file, hash and devices vxcli shows, not the page around them." };
+            return check with { Message = check.Message + " Only the signed data is checked: trust the file, hash and devices veraxfer shows, not the page around them." };
         string rebuilt;
         try { rebuilt = PassportHtml(inner); }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException) { rebuilt = ""; }
@@ -148,7 +148,7 @@ public static class Receipts
 
     /// <summary>
     /// The File Passport: the signed receipt as a page anyone can read, with the signed JSON inside
-    /// it, so the same file can still be checked with vxcli verify-receipt.
+    /// it, so the same file can still be checked with veraxfer verify-receipt.
     /// </summary>
     public static string PassportHtml(string signedJson)
     {
@@ -208,7 +208,7 @@ public static class Receipts
             sb.Append("</table>");
         }
         sb.Append("<h2>Signature</h2><p class=\"muted\">Signed by key <code>").Append(E(V(sig, "keyId")))
-          .Append("</code>. Check this file with <code>vxcli verify-receipt</code>; compare the key ID with the sender's.</p>");
+          .Append("</code>. Check this file with <code>veraxfer verify-receipt</code>; compare the key ID with the sender's.</p>");
         sb.Append("</div>").Append(EmbedStart)
           .Append(signedJson.Replace("</", "<\\/", StringComparison.Ordinal))
           .Append("</script></body></html>");

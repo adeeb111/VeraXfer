@@ -50,7 +50,7 @@ internal sealed partial class MainForm
                 var ask = shown = new AgentApproval(action, ApprovalWait);
                 ask.FormClosed += (_, _) => answer.TrySetResult(ask.Allowed);
                 /* Shown without taking the keyboard: keys meant for the window you are typing in never answer it. Not owned by
-                   this window, which may be minimized (vxcli --start opens it so), and a minimized owner hides what it owns. */
+                   this window, which may be minimized (veraxfer --start opens it so), and a minimized owner hides what it owns. */
                 ask.Show();
                 ask.Flash();
                 return null;

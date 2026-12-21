@@ -556,7 +556,7 @@ public static class Deployment
             sb.Append("<tr><td>").Append(E(dd.Device.Name)).Append(dd.Canary ? " <span class=\"m\">(canary)</span>" : "").Append("</td><td class=\"")
               .Append(dd.Passed ? "ok" : dd.Stage == DeployStage.RolledBack ? "rb" : dd.Stage == DeployStage.Held ? "m" : "bad").Append("\">").Append(E(dd.Stage.ToString()))
               .Append("</td><td>").Append(E(dd.Check.ToString())).Append("</td><td>").Append(E(dd.Note)).Append("</td></tr>");
-        sb.Append("</table><p class=\"m\">Signed on this PC. Check it with <code>vxcli verify-receipt</code>.</p>")
+        sb.Append("</table><p class=\"m\">Signed on this PC. Check it with <code>veraxfer verify-receipt</code>.</p>")
           .Append("<script type=\"application/json\" id=\"vx-receipt\">").Append(signedJson.Replace("</", "<\\/", StringComparison.Ordinal)).Append("</script></main></body></html>");
         return sb.ToString();
     }

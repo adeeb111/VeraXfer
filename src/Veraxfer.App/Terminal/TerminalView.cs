@@ -9,7 +9,7 @@ namespace Veraxfer.App.Terminal;
 
 /// <summary>
 /// The Terminal section: VeraXfer's own commands (queue, download, deliver, wait...) and the usual text tools,
-/// in /downloads and /data. It never starts another program. Commands go through the same actions as vxcli and agents
+/// in /downloads and /data. It never starts another program. Commands go through the same actions as veraxfer and agents
 /// (<see cref="AgentDesk"/>), with your own rights: you typed the line, so nothing asks again unless the command itself asks.
 /// The shell runs on its own thread; the screen is written in batches on the window's thread.
 /// </summary>

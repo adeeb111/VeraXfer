@@ -6,7 +6,7 @@ namespace Veraxfer.Engine.Remote;
 public sealed record ProxyRoute(string Host, int Port, string User, string Password);
 
 /// <summary>
-/// The way to your other PCs, for transfers. VeraXferRemote.exe holds the encrypted lines and the keys to them; the
+/// The way to your other PCs, for transfers. VeraXfer.exe --remote holds the encrypted lines and the keys to them; the
 /// engine reaches a PC, or a router behind one, through it on this PC's loopback address. Started when first needed.
 /// </summary>
 public sealed class RemoteGateway

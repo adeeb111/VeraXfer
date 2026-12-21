@@ -1,10 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <OutputType>Library</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>vxcli</AssemblyName>
+    <AssemblyName>Veraxfer.Cli</AssemblyName>
+    <RootNamespace>Veraxfer.Cli</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Veraxfer.Engine\Veraxfer.Engine.csproj" />

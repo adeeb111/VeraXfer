@@ -154,14 +154,9 @@ jobs:
       - name: Unit, download and security tests
         run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --blame-hang-timeout 5m --logger "console;verbosity=normal"
 
-      - name: Publish app
+      # One program: the window, commands in a terminal, the AI-app tools and remote control are all VeraXfer.exe.
+      - name: Publish VeraXfer
         run: dotnet publish src/Veraxfer.App/Veraxfer.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o out/app
-
-      - name: Publish CLI
-        run: dotnet publish src/Veraxfer.Cli/Veraxfer.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o out/cli
-
-      - name: Publish remote control
-        run: dotnet publish src/Veraxfer.Remote/Veraxfer.Remote.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o out/remote
 
       - name: Smoke test the real exe
         shell: pwsh
@@ -188,8 +183,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path pkg/VeraXfer | Out-Null
           # The exe and the few native libraries beside it (they are not unpacked to %TEMP% at start, which AppLocker may block).
           Get-ChildItem out/app -File | Where-Object Extension -ne '.pdb' | Copy-Item -Destination pkg/VeraXfer/
-          Copy-Item out/cli/vxcli.exe pkg/VeraXfer/
-          Copy-Item out/remote/VeraXferRemote.exe pkg/VeraXfer/
           Copy-Item -Recurse browser-extension pkg/VeraXfer/browser-extension
           $version = (dotnet msbuild src/Veraxfer.App/Veraxfer.App.csproj -getProperty:Version).Trim()
           (Get-Content docs/START-HERE.txt -Raw).Replace("@VERSION@", $version) | Set-Content pkg/VeraXfer/START-HERE.txt
@@ -216,9 +209,13 @@ jobs:
           $probe = Join-Path $env:RUNNER_TEMP "sums-probe"
           New-Item -ItemType Directory -Force -Path $probe | Out-Null
           Set-Content (Join-Path $probe "a.txt") "hello"
-          & pkg/VeraXfer/vxcli.exe sums make $probe --out (Join-Path $env:RUNNER_TEMP "SUMS.txt")
-          if ($LASTEXITCODE -ne 0) { throw "vxcli from the package failed ($LASTEXITCODE)" }
-          if (-not (Select-String -Path (Join-Path $env:RUNNER_TEMP "SUMS.txt") -Pattern "a.txt" -Quiet)) { throw "vxcli wrote no list" }
+          # A command runs in the terminal, waits, and gives its exit code (the same VeraXfer.exe as the window).
+          & pkg/VeraXfer/VeraXfer.exe sums make $probe --out (Join-Path $env:RUNNER_TEMP "SUMS.txt")
+          if ($LASTEXITCODE -ne 0) { throw "VeraXfer sums from the package failed ($LASTEXITCODE)" }
+          if (-not (Select-String -Path (Join-Path $env:RUNNER_TEMP "SUMS.txt") -Pattern "a.txt" -Quiet)) { throw "VeraXfer sums wrote no list" }
+          & pkg/VeraXfer/VeraXfer.exe deliver https://example.com/a.zip --server x
+          if ($LASTEXITCODE -ne 2) { throw "A wrong command should exit 2, got $LASTEXITCODE" }
+          if ((Get-ChildItem pkg/VeraXfer -Filter *.exe).Count -ne 1) { throw "The package should hold one program, VeraXfer.exe" }
           # The app from the package starts and stays up (native libraries next to it, nothing missing).
           $env:VERAXFER_DATA = Join-Path $env:RUNNER_TEMP "pkgdata"
           $app = Start-Process pkg/VeraXfer/VeraXfer.exe -PassThru

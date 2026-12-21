@@ -59,7 +59,7 @@ public sealed record DownloadRequest
     /// <summary>The recipe this download came from, for History and the receipt.</summary>
     public string? Recipe { get; init; }
 
-    /// <summary>Exactly as asked: no category recipe changes its folder, servers or checks. Agents, vxcli and the Terminal
+    /// <summary>Exactly as asked: no category recipe changes its folder, servers or checks. Agents, veraxfer and the Terminal
     /// set it, so what the person approved (or typed) is what happens.</summary>
     public bool AsAsked { get; init; }
 }

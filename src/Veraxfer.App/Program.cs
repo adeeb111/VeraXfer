@@ -21,15 +21,28 @@ internal static class Program
     public static readonly string PipeName = "VeraXfer.Handoff.v1." + System.Diagnostics.Process.GetCurrentProcess().SessionId.ToString(System.Globalization.CultureInfo.InvariantCulture);
     private const string MutexName = "Local\\VeraXfer.SingleInstance";
 
+    [DllImport("kernel32.dll")]
+    private static extern uint GetConsoleProcessList([Out] uint[] processes, uint count);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FreeConsole();
+
     [STAThread]
     private static int Main(string[] args)
     {
+        /* Remote control: this same program in a process of its own, started by the window below (RemoteLink). */
+        if (args.Length > 0 && args[0] == "--remote") return Veraxfer.Remote.RemoteMain.RunAsync(args[1..]).GetAwaiter().GetResult();
+        /* A command typed in a terminal or run by a script or agent: VeraXfer get, queue, deliver and the rest. */
+        if (args.Length > 0 && Veraxfer.Cli.CommandLine.Handles(args[0])) return Veraxfer.Cli.CommandLine.RunAsync(args).GetAwaiter().GetResult();
         // Chrome/Edge start the native host with the caller origin; Firefox with the manifest path and the extension ID.
         if (args.Length > 0 && (args[0].StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)
                                 || (args.Length > 1 && args[1] == NativeHost.FirefoxId)))
             return NativeHost.Run(args);
         /* Started by an AI app: VeraXfer's tools over stdin and stdout, passed to the open window. No window of its own. */
         if (args.Length > 0 && args[0] == "--mcp") return McpHost.Run();
+
+        if (LeaveTheConsole(args)) return 0;
 
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => Crash(e.Exception, fatal: false);
@@ -69,6 +82,40 @@ internal static class Program
         if (links) form.Shown += (_, _) => form.ShowLinksFromClipboard();
         Application.Run(form);
         return 0;
+    }
+
+    /// <summary>The window never holds a console. Started from a terminal (it shares that console): start again on its own
+    /// and give the terminal back at once. Given a console of its own (older Windows): let it go, so it closes.</summary>
+    private static bool LeaveTheConsole(string[] args)
+    {
+        var others = new uint[4];
+        var count = GetConsoleProcessList(others, (uint)others.Length);
+        if (count == 0) return false;
+        if (count > 1 && Environment.ProcessPath is { } self)
+        {
+            try
+            {
+                var start = new ProcessStartInfo(self) { UseShellExecute = true, WorkingDirectory = AppContext.BaseDirectory };
+                foreach (var a in args) start.ArgumentList.Add(a);
+                Process.Start(start)?.Dispose();
+                return true;
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+        }
+        FreeConsole();
+        return false;
+    }
+
+    /// <summary>Opens VeraXfer's window from this same program, as if from the Start menu: no console, no inherited handles.</summary>
+    public static bool OpenWindow(bool minimized)
+    {
+        if (Environment.ProcessPath is not { } self) return false;
+        try
+        {
+            Process.Start(new ProcessStartInfo(self) { UseShellExecute = true, WorkingDirectory = AppContext.BaseDirectory, WindowStyle = minimized ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal })?.Dispose();
+            return true;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }
     }
 
     public static bool TrySend(string message, int timeoutMs = 1500)

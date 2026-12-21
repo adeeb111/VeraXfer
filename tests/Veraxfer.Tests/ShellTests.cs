@@ -739,6 +739,8 @@ public sealed class ShellTests : IDisposable
     [InlineData("cat x | grep y | sort", ShellNeed.Look)]
     [InlineData("queue", ShellNeed.Look)]
     [InlineData("vxcli status", ShellNeed.Look)]
+    [InlineData("veraxfer status", ShellNeed.Look)]
+    [InlineData("veraxfer deliver https://example.com/a.zip --server box --sha256 x", ShellNeed.Act)]
     [InlineData("servers --json | jq .", ShellNeed.Look)]
     [InlineData("call list_servers", ShellNeed.Look)]
     [InlineData("echo x > f", ShellNeed.Act)]

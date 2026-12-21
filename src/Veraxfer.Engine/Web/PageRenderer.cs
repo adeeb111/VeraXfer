@@ -115,7 +115,7 @@ internal sealed partial class PageRenderer(Func<string, bool> mayBeLocal, Func<s
         return null;
     }
 
-    /// <summary>One browser at a time may use the profile, also when the app and vxcli capture together. Null after two minutes.</summary>
+    /// <summary>One browser at a time may use the profile, also when the window and veraxfer commands capture together. Null after two minutes.</summary>
     private static async Task<FileStream?> HoldAsync(string path, CancellationToken ct)
     {
         for (var i = 0; i < 480; i++)

@@ -30,9 +30,7 @@ internal static class McpHost
     /// <summary>Opens VeraXfer (this same program) and waits up to 20 seconds for it to answer (or to be busy answering others).</summary>
     private static async Task<bool> OpenAsync(CancellationToken ct)
     {
-        if (Environment.ProcessPath is not { } exe) return false;
-        try { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)! })?.Dispose(); }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }
+        if (!Program.OpenWindow(minimized: false)) return false;
         for (var i = 0; i < 40; i++)
         {
             await Task.Delay(500, ct).ConfigureAwait(false);

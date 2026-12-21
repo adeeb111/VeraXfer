@@ -6,7 +6,7 @@ using Veraxfer.Engine.Agents;
 using Veraxfer.Engine.Terminal;
 
 /// <summary>
-/// vxcli's commands that work on the running VeraXfer: its list, history, servers and speed limit. Each is one of the tools
+/// veraxfer's commands that work on the running VeraXfer: its list, history, servers and speed limit. Each is one of the tools
 /// AI agents use over MCP (AgentDesk), sent over the same pipe, which only this Windows user can open. So the terminal gets
 /// exactly what agents get, under the same rules: off until allowed in VeraXfer, and anything that starts or ends a transfer
 /// waits for a yes on VeraXfer's own screen unless "ask first" was turned off there.
@@ -16,7 +16,7 @@ internal static class AppCommands
     private const int Ok = VxCommands.Ok, Mismatch = VxCommands.Mismatch, Usage = VxCommands.Usage;
     private static readonly TimeSpan CallLimit = TimeSpan.FromMinutes(7);
 
-    /* one list for vxcli and VeraXfer's Terminal (Veraxfer.Engine.Terminal.VxCommands) */
+    /* one list for veraxfer and VeraXfer's Terminal (Veraxfer.Engine.Terminal.VxCommands) */
     public static IReadOnlyDictionary<string, string> Help => VxCommands.Help;
 
     public static bool Has(string command) => VxCommands.Has(command);
@@ -32,7 +32,7 @@ internal static class AppCommands
         var json = flags.Contains("--json") || command == "call";
         /* Wrong usage is said before VeraXfer is looked for, so it never comes back as "not running". */
         if (command == "deliver" && (!opts.ContainsKey("--server") || One("--sha256") == null))
-            return Wrong("Use: vxcli deliver <url> --server <name> --sha256 <hash> (nothing reaches a server unless the download matched it).");
+            return Wrong("Use: veraxfer deliver <url> --server <name> --sha256 <hash> (nothing reaches a server unless the download matched it).");
         var limit = VxCommands.TryLimit(One("--limit"));
         if (limit == null) return Wrong("--limit is a whole number above 0.");
         TimeSpan? age = null;
@@ -94,16 +94,16 @@ internal static class AppCommands
                 var r = await Call("wait", new JsonObject { ["id"] = id, ["seconds"] = 60 });
                 if (r.Stopped)
                 {
-                    /* Ctrl+C pauses it, as vxcli get does: it keeps what it has and can go on later */
+                    /* Ctrl+C pauses it, as veraxfer get does: it keeps what it has and can go on later */
                     var paused = await Call("pause", new JsonObject { ["id"] = id }, stoppable: false);
-                    if (!json && !flags.Contains("--quiet")) Console.Error.WriteLine("vxcli: " + (paused.Ok ? "paused. vxcli resume " + id + " goes on." : "stopped following it; it wasn't paused: " + paused.Text));
+                    if (!json && !flags.Contains("--quiet")) Console.Error.WriteLine("veraxfer: " + (paused.Ok ? "paused. veraxfer resume " + id + " goes on." : "stopped following it; it wasn't paused: " + paused.Text));
                     return Say(json, VxCommands.Paused, "stopped (Ctrl+C)");
                 }
                 if (!r.Ok) return Done(r);
                 if (Parsed(r.Text) is not JsonObject now) return Done(r);
                 if (VxCommands.StillGoing(now["state"] is JsonValue sv && sv.TryGetValue<string>(out var st) ? st : null))
                 {
-                    if (!json && !flags.Contains("--quiet")) Console.Error.WriteLine("vxcli: " + VxCommands.Line(now));
+                    if (!json && !flags.Contains("--quiet")) Console.Error.WriteLine("veraxfer: " + VxCommands.Line(now));
                     continue;
                 }
                 Done(r, VxCommands.Line);
@@ -133,7 +133,7 @@ internal static class AppCommands
                 return Done(await Call("list_servers", new JsonObject()), VxCommands.ServerLines);
             case "download" or "deliver":
             {
-                if (pos.Count != 1) return Wrong($"Use: vxcli {command} <url>.");
+                if (pos.Count != 1) return Wrong($"Use: veraxfer {command} <url>.");
                 var a = new JsonObject { ["url"] = pos[0] };
                 if (opts.TryGetValue("--server", out var to)) a["servers"] = new JsonArray(to.Select(x => (JsonNode?)x).ToArray());
                 if (One("--sha256") is { } sha) a["sha256"] = sha;
@@ -142,30 +142,30 @@ internal static class AppCommands
             }
             case "upload" or "send":
             {
-                if (pos.Count != 1 || !opts.TryGetValue("--server", out var servers)) return Wrong("Use: vxcli upload <file> --server <name>.");
+                if (pos.Count != 1 || !opts.TryGetValue("--server", out var servers)) return Wrong("Use: veraxfer upload <file> --server <name>.");
                 var a = new JsonObject { ["file"] = Path.GetFullPath(pos[0]), ["servers"] = new JsonArray(servers.Select(s => (JsonNode?)s).ToArray()) };
                 if (One("--name") is { } name) a["name"] = name;
                 return await Follow(await Call("send", a));
             }
             case "fetch":
-                if (pos.Count != 2) return Wrong("Use: vxcli fetch <server> <path>.");
+                if (pos.Count != 2) return Wrong("Use: veraxfer fetch <server> <path>.");
                 return await Follow(await Call("fetch", new JsonObject { ["server"] = pos[0], ["path"] = pos[1] }));
             case "wait":
             {
-                if (pos.Count != 1) return Wrong("Use: vxcli wait <id>.");
+                if (pos.Count != 1) return Wrong("Use: veraxfer wait <id>.");
                 var a = new JsonObject { ["id"] = pos[0] };
                 if (One("--seconds") is { } s) { if (!int.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out var n)) return Wrong("--seconds is a whole number."); a["seconds"] = n; }
                 return Done(await Call("wait", a), VxCommands.Line);
             }
             case "pause" or "resume" or "cancel":
-                if (pos.Count != 1) return Wrong($"Use: vxcli {command} <id>.");
+                if (pos.Count != 1) return Wrong($"Use: veraxfer {command} <id>.");
                 return Done(await Call(command, new JsonObject { ["id"] = pos[0] }), VxCommands.ChangedLine);
             case "retry":
-                if (!flags.Contains("--failed")) return Wrong("Use: vxcli retry --failed.");
+                if (!flags.Contains("--failed")) return Wrong("Use: veraxfer retry --failed.");
                 return Done(await Call("retry_failed", new JsonObject()), VxCommands.RetryLines);
             case "limit":
             {
-                if (pos.Count != 1 || VxCommands.ParseSpeed(pos[0]) is not { } mbps) return Wrong("Use: vxcli limit 10MB/s  (or 80Mbps, or off).");
+                if (pos.Count != 1 || VxCommands.ParseSpeed(pos[0]) is not { } mbps) return Wrong("Use: veraxfer limit 10MB/s  (or 80Mbps, or off).");
                 return Done(await Call("speed_limit", new JsonObject { ["mbps"] = mbps }), VxCommands.LimitLine);
             }
             case "history":
@@ -176,7 +176,7 @@ internal static class AppCommands
             }
             case "verify":
             {
-                if (pos.Count != 1) return Wrong("Use: vxcli verify <file> [--sha256 <hash>].");
+                if (pos.Count != 1) return Wrong("Use: veraxfer verify <file> [--sha256 <hash>].");
                 var a = new JsonObject { ["file"] = Path.GetFullPath(pos[0]) };
                 if (One("--sha256") is { } sha) a["sha256"] = sha;
                 var r = await Call("verify", a);
@@ -185,7 +185,7 @@ internal static class AppCommands
             }
             case "call":
             {
-                if (pos.Count != 1) return Wrong("Use: vxcli call <tool> [--args <json>].");
+                if (pos.Count != 1) return Wrong("Use: veraxfer call <tool> [--args <json>].");
                 JsonObject a;
                 try { a = One("--args") is { } j ? JsonNode.Parse(j) as JsonObject ?? throw new JsonException() : new JsonObject(); }
                 catch (JsonException) { return Wrong("--args must be a JSON object."); }
@@ -208,21 +208,20 @@ internal static class AppCommands
     private static int Say(bool json, int code, string message)
     {
         if (json) Console.WriteLine(new JsonObject { ["ok"] = false, ["exit"] = code, ["error"] = message }.ToJsonString());
-        else Console.Error.WriteLine("vxcli: " + message);
+        else Console.Error.WriteLine("veraxfer: " + message);
         return code;
     }
 
     private static int Wrong(string message)
     {
-        Console.Error.WriteLine("vxcli: " + message + " Try vxcli --help.");
+        Console.Error.WriteLine("veraxfer: " + message + " Try veraxfer --help.");
         return Usage;
     }
 
-    /// <summary>Opens VeraXfer from beside vxcli, minimized, and waits up to 20 s for it to answer.</summary>
+    /// <summary>Opens VeraXfer's window (this same program), minimized, and waits up to 20 s for it to answer.</summary>
     private static async Task<bool> StartAsync(string pipe)
     {
-        var exe = Path.Combine(AppContext.BaseDirectory, "VeraXfer.exe");
-        if (!File.Exists(exe)) return false;
+        if (Environment.ProcessPath is not { } exe) return false;
         try { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Minimized, WorkingDirectory = AppContext.BaseDirectory })?.Dispose(); }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }
         for (var i = 0; i < 40; i++)

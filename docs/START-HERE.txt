@@ -11,9 +11,10 @@ VeraXfer @VERSION@
    or right-click a finished download > Deploy to devices.
 6. Remote: control your other PCs. On the PC to control: Remote > Turn on. On yours:
    Control other PCs > Add a PC. Allow it only if both show the same code. It is off
-   every time VeraXfer opens. Keep VeraXferRemote.exe next to VeraXfer.exe.
-7. vxcli.exe is the command-line tool: vxcli links, vxcli compare <url>, vxcli get <url>,
-   vxcli web get <url> --out <file.brickweb> (a website you may copy, in one file).
+   every time VeraXfer opens.
+7. The same VeraXfer.exe works in a terminal, for you, scripts and AI agents:
+   VeraXfer --help lists the commands, e.g. VeraXfer get <url>, VeraXfer queue,
+   VeraXfer web get <url> --out <file.brickweb> (a website you may copy, in one file).
 
 Your data lives in %LOCALAPPDATA%\VeraXfer. Problems are logged to crash.log there.
 How it all works: VeraXfer-Theory-of-Everything.pdf in the docs folder on GitHub.

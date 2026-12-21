@@ -50,7 +50,7 @@ public sealed record ShellJobInfo(int Id, string Command, bool Done, int Exit);
 /// and never touches the network itself. It reads and writes only inside two folders (/downloads and /data, no way out by
 /// .., a Windows path or a link), and reaches transfers and servers only through <see cref="ShellHost.Call"/> (AgentDesk), so
 /// files move only through the engine. The language: pipes, redirects, globs, variables, functions, arrays, if/for/while/case,
-/// $( ), $(( )), background jobs, and the text tools (grep sed awk cut sort uniq jq ...). VeraXfer's own commands are vxcli's.
+/// $( ), $(( )), background jobs, and the text tools (grep sed awk cut sort uniq jq ...). VeraXfer's own commands are veraxfer's.
 /// </summary>
 public sealed partial class Shell : IDisposable
 {
@@ -278,7 +278,7 @@ public sealed partial class Shell : IDisposable
         string word = before.Substring(ws);
         string head = before.Substring(0, ws).TrimEnd();
         string prevCmd = Regex.Match(head, @"(?:^|[|;&(`]\s*)(\S+)[^|;&(`]*$").Groups[1].Value.ToLowerInvariant();
-        bool firstWord = head == "" || Regex.IsMatch(head, @"([|;&(`]|(^|[|;&(`\s])(time|!|then|do|else|vxcli))$");
+        bool firstWord = head == "" || Regex.IsMatch(head, @"([|;&(`]|(^|[|;&(`\s])(time|!|then|do|else|veraxfer|vxcli))$");
         var pool = new List<string>();
         if (firstWord && !word.Contains('/', StringComparison.Ordinal) && !word.StartsWith('.') && !word.StartsWith('~'))
         {

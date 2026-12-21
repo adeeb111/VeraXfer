@@ -926,7 +926,7 @@ internal sealed class HistoryView : Panel
         var buttons = Ui.WrapRow(this);
         buttons.Dock = DockStyle.Top;
         var receipt = Ui.Button("File Passport", width: 140, icon: Glyph.Shield);
-        Ui.Tip(receipt, "Save a receipt signed with this PC's key. Anyone can check it with vxcli verify-receipt.");
+        Ui.Tip(receipt, "Save a receipt signed with this PC's key. Anyone can check it with veraxfer verify-receipt.");
         var timeline = Ui.Button("Time Machine", width: 130, icon: Glyph.History);
         Ui.Tip(timeline, "Speed over time and what happened, with a diagnostic report to send.");
         timeline.Click += (_, _) => { if (Selected() is { } t) { using var dlg = new TimelineDialog(t); dlg.ShowDialog(this); } };

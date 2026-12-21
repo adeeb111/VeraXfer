@@ -85,7 +85,8 @@ public sealed partial class Shell
         ["hash"] = "hash <file>\n  The SHA-256 of a file.",
         ["whoami"] = "whoami  ·  hostname  ·  uname [-a]\n  Who and where.",
         ["true"] = "true  ·  false  ·  :\n  Exit 0, exit 1, nothing.",
-        ["vxcli"] = "vxcli <command> ...\n  The same as typing the command: VeraXfer's own commands (help lists them), so pasted vxcli lines work.",
+        ["veraxfer"] = "veraxfer <command> ...\n  The same as typing the command: VeraXfer's own commands (help lists them), so pasted veraxfer lines work.",
+        ["vxcli"] = "vxcli <command> ...\n  The old name of veraxfer: lines written for it still work here.",
     };
 
     // every command the shell knows (Tab, which, help)
@@ -103,7 +104,7 @@ public sealed partial class Shell
             string c = command.Trim();
             if (c is "resume" or "cancel") c = "pause";
             if (c == "send") c = "upload";
-            if (VxCommands.Help.TryGetValue(c, out var vx)) return vx.Replace("vxcli ", "", StringComparison.Ordinal) + "\n  (vxcli " + c + " ... works too)";
+            if (VxCommands.Help.TryGetValue(c, out var vx)) return vx.Replace("veraxfer ", "", StringComparison.Ordinal) + "\n  (veraxfer " + c + " ... works too)";
             if (ShHelp.TryGetValue(c, out var sh)) return sh;
             var alias = c switch
             {
@@ -118,8 +119,8 @@ public sealed partial class Shell
         var sb = new StringBuilder();
         sb.Append("VeraXfer's Terminal: a Linux-like shell. Every command is VeraXfer's own; nothing here starts another program or goes on the network by itself.\n");
         sb.Append("Folders: /downloads and /data (read and write) · /transfers /servers /history (VeraXfer's, read only).\n\n");
-        sb.Append("VERAXFER (the same as vxcli; you typed it, so it runs with your rights, through VeraXfer and its rules)\n");
-        foreach (var h in VxCommands.Help.Values) sb.Append("  ").Append(h.Replace("vxcli ", "", StringComparison.Ordinal).Replace("\n", "\n  ", StringComparison.Ordinal)).Append('\n');
+        sb.Append("VERAXFER (the same as veraxfer; you typed it, so it runs with your rights, through VeraXfer and its rules)\n");
+        foreach (var h in VxCommands.Help.Values) sb.Append("  ").Append(h.Replace("veraxfer ", "", StringComparison.Ordinal).Replace("\n", "\n  ", StringComparison.Ordinal)).Append('\n');
         sb.Append("\nFILES\n  ls cd pwd tree cat head tail grep sort uniq wc cp mv mkdir rm rmdir touch find stat du df realpath basename dirname hash where peek redact\n");
         sb.Append("TEXT\n  echo printf cut tr sed awk xargs rev nl shuf tac paste column fold comm diff split strings expr bc numfmt xxd od jq base64 sha256sum md5sum file cal date seq\n");
         sb.Append("SHELL\n  cmd | cmd · > f · >> f · < f · 2>/dev/null · &> f · <<EOF · <<< text · ; && || · cmd & (jobs wait kill) · $(cmd) $((1+2)) ${x:-d} {1..5} *.txt\n");

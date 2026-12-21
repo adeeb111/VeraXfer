@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>WinExe</OutputType>
+    <!-- One program for people and agents: the window, commands in a terminal, the AI-app tools (mcp) and remote control.
+         A console program, so a command's output and exit code reach the terminal; app.manifest keeps Windows from opening a
+         console for it when it is started any other way. -->
+    <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
@@ -23,6 +26,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Veraxfer.Delivery\Veraxfer.Delivery.csproj" />
+    <ProjectReference Include="..\Veraxfer.Cli\Veraxfer.Cli.csproj" />
+    <ProjectReference Include="..\Veraxfer.Remote\Veraxfer.Remote.csproj" />
   </ItemGroup>
   <!-- Ask's page (MindBot pinned by tools/ask/build.mjs) goes inside VeraXfer.exe as one zip, unpacked on the first open. -->
   <ItemGroup>

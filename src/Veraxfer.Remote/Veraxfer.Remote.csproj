@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Remote control runs as its own program: it has no reference to the engine, so it can't reach saved passwords or transfers. -->
+  <!-- Remote control runs in its own process (VeraXfer.exe, started with remote first): it has no reference to the engine, so it can't reach saved passwords or transfers. -->
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <OutputType>Library</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>VeraXferRemote</AssemblyName>
+    <AssemblyName>Veraxfer.Remote</AssemblyName>
     <RootNamespace>Veraxfer.Remote</RootNamespace>
   </PropertyGroup>
   <ItemGroup>

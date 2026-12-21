@@ -136,7 +136,7 @@ internal sealed class RemoteView : Panel
         _network.SelectedIndex = Math.Max(0, all.ToList().FindIndex(n => n.Address == was));
     }
 
-    private static string Program => Path.Combine(AppContext.BaseDirectory, "VeraXferRemote.exe");
+    private static string Program => Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "VeraXfer.exe");
 
     private void OpenDesk()
     {

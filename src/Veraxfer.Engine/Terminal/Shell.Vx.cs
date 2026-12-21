@@ -1,4 +1,4 @@
-// VeraXfer Terminal: VeraXfer's own commands, the same as vxcli's (VxCommands.Help), with the same arguments, the same tool
+// VeraXfer Terminal: VeraXfer's own commands, the same as veraxfer's (VxCommands.Help), with the same arguments, the same tool
 // calls and the same exit codes as AppCommands. They reach the app only through the host's Call (AgentDesk.CallAsync), so a
 // transfer started here is a row in VeraXfer's list like any other, under the same rules and the same yes.
 #nullable disable
@@ -29,7 +29,7 @@ public sealed partial class Shell
     // is traffic too); call is what its tool is. -1: not one of them
     int VxNeeds(string low, List<string> args, List<string> why)
     {
-        if (low == "vxcli") { if (args.Count == 0) return 0; low = args[0].ToLowerInvariant(); args = args.Skip(1).ToList(); if (!VxCommands.Has(low)) return 0; }
+        if (low is "veraxfer" or "vxcli") { if (args.Count == 0) return 0; low = args[0].ToLowerInvariant(); args = args.Skip(1).ToList(); if (!VxCommands.Has(low)) return 0; }
         if (!VxCommands.Has(low)) return -1;
         if (low == "wait" && !IsVxWait(args)) return -1;
         if (low == "call")
@@ -52,17 +52,17 @@ public sealed partial class Shell
     // int.MinValue: not one of VeraXfer's commands
     int VxCmd(string low, List<string> args, ShCtx c)
     {
-        bool typedVx = low == "vxcli";
+        bool typedVx = low is "veraxfer" or "vxcli";
         if (typedVx)
         {
-            /* people paste vxcli lines: vxcli <command> ... runs the same command here */
+            /* people paste veraxfer lines: veraxfer <command> ... runs the same command here */
             if (args.Count == 0 || args[0] is "-h" or "--help" or "help")
             {
                 foreach (var h in VxCommands.Help.Values) OL(c, h, ShFg);
                 return args.Count == 0 ? VxCommands.Usage : VxCommands.Ok;
             }
             low = args[0].ToLowerInvariant(); args = args.Skip(1).ToList();
-            if (!VxCommands.Has(low)) { Err(c, "vxcli: " + low + " - in the Terminal, vxcli runs VeraXfer's own commands (help vxcli lists them); the others are vxcli's own, outside VeraXfer"); return VxCommands.Usage; }
+            if (!VxCommands.Has(low)) { Err(c, "veraxfer: " + low + " - here, veraxfer runs the commands on VeraXfer's list (help veraxfer lists them); the others, like get and sums, run in a Windows terminal"); return VxCommands.Usage; }
         }
         else if (!VxCommands.Has(low)) return int.MinValue;
         if (low == "wait" && !typedVx && !IsVxWait(args)) return int.MinValue;

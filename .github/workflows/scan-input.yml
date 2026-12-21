@@ -31,16 +31,11 @@ jobs:
       - name: Unbundled self-contained publish (what the single-file exe contains)
         run: |
           dotnet publish src/Veraxfer.App/Veraxfer.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o scan/app
-          dotnet publish src/Veraxfer.Cli/Veraxfer.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o scan/cli
-          dotnet publish src/Veraxfer.Remote/Veraxfer.Remote.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o scan/remote
-          test -f scan/remote/VeraXferRemote.dll
-          test -f scan/app/VeraXfer.dll && test -f scan/app/coreclr.dll && test -f scan/cli/vxcli.dll
+          test -f scan/app/VeraXfer.dll && test -f scan/app/coreclr.dll && test -f scan/app/Veraxfer.Cli.dll && test -f scan/app/Veraxfer.Remote.dll
       - name: Source dependency SBOMs (CycloneDX)
         run: |
           dotnet tool install --global CycloneDX --version 6.3.2
           dotnet-CycloneDX src/Veraxfer.App/Veraxfer.App.csproj -o scan -fn source-app.cdx.json -F Json
-          dotnet-CycloneDX src/Veraxfer.Cli/Veraxfer.Cli.csproj -o scan -fn source-cli.cdx.json -F Json
-          dotnet-CycloneDX src/Veraxfer.Remote/Veraxfer.Remote.csproj -o scan -fn source-remote.cdx.json -F Json
           # Libraries copied into the repository: no package manager knows them, so they are declared by hand (a test checks the hashes).
           cp security/vendored.cdx.json scan/vendored.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

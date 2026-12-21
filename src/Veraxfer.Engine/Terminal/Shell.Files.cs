@@ -234,7 +234,7 @@ public sealed partial class Shell
             if (fb != null) return CallFunc(cmd, fb, args, c);
             { bool ranA; int ra = RunAlias(cmd, args, c, out ranA); if (ranA) return ra; }   /* 29 Nov: alias ll='ls -l' */
             if (cmd.EndsWith(".sh", StringComparison.OrdinalIgnoreCase) || cmd.StartsWith("./", StringComparison.Ordinal)) return Source(cmd, args, c);
-            { int ra2 = VxCmd(low, args, c); if (ra2 != int.MinValue) return ra2; }   /* VeraXfer's own commands, vxcli's (Shell.Vx.cs) */
+            { int ra2 = VxCmd(low, args, c); if (ra2 != int.MinValue) return ra2; }   /* VeraXfer's own commands, veraxfer's (Shell.Vx.cs) */
             int r = Builtin(low, args, c); if (r != int.MinValue) return r;
             var near = ShCmds.Where(w => w.StartsWith(low.Substring(0, Math.Min(2, low.Length)), StringComparison.OrdinalIgnoreCase)).Distinct().Take(6).ToList();
             Err(c, "terminal: " + cmd + ": command not found - the Terminal runs VeraXfer's own commands, never other programs (no cmd, PowerShell or .exe)" + (near.Count > 0 ? " - did you mean: " + string.Join(", ", near) + "?" : "  (help lists them)"));
@@ -381,7 +381,7 @@ public sealed partial class Shell
             case "basename": { if (args.Count == 0) { Err(c, "basename: missing operand"); return 1; } string b = args[0].TrimEnd('/'); b = b.Substring(b.LastIndexOf('/') + 1); if (args.Count > 1 && b.EndsWith(args[1], StringComparison.Ordinal) && b != args[1]) b = b.Substring(0, b.Length - args[1].Length); OL(c, b); return 0; }
             case "dirname": if (args.Count == 0) { Err(c, "dirname: missing operand"); return 1; } foreach (var dn0 in args) OL(c, DirName(dn0)); return 0;   /* 19 Dec: "/" is "/", and every name given gets its line */
             case "realpath": case "readlink": foreach (var f in Files(args)) { string v = Abs(f), r = Real(v); OL(c, r != null ? v + "   (" + r + ")" : v); } return 0;
-            case "which": case "type": { int miss = 0; foreach (var w in args) { bool fn; lock (Env.Vars) fn = Env.Funcs.ContainsKey(w); bool kw = ShKeywords.Contains(w); /* hunters11 L-12: functions and keywords too */ bool known = fn || kw || ShCmds.Contains(w); if (!known) miss++; OL(c, fn ? w + " is a function (defined in this session)" : kw ? w + " is a shell keyword" : VxCommands.Has(w) ? w + " is one of VeraXfer's commands (vxcli's)" : ShCmds.Contains(w) ? w + " is a shell command" : w + ": not found"); } return miss > 0 || args.Count == 0 ? 1 : 0; }   /* round 6 D2-11: not found is exit 1 */
+            case "which": case "type": { int miss = 0; foreach (var w in args) { bool fn; lock (Env.Vars) fn = Env.Funcs.ContainsKey(w); bool kw = ShKeywords.Contains(w); /* hunters11 L-12: functions and keywords too */ bool known = fn || kw || ShCmds.Contains(w); if (!known) miss++; OL(c, fn ? w + " is a function (defined in this session)" : kw ? w + " is a shell keyword" : VxCommands.Has(w) ? w + " is one of VeraXfer's commands" : ShCmds.Contains(w) ? w + " is a shell command" : w + ": not found"); } return miss > 0 || args.Count == 0 ? 1 : 0; }   /* round 6 D2-11: not found is exit 1 */
             // #6: exit / return stop the script (with their code); typed at the prompt, exit also leaves the shell page
             case "exit": case "quit": case "logout": case "return":
                 {

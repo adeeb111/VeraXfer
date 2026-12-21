@@ -28,11 +28,11 @@
 - Each download or transfer they start waits for your yes. The question opens without taking the keyboard, and Allow works only after it has been in front of you for 1.5 seconds, so a key meant for another window never says yes.
 - Downloads go to your default folder. Files are sent only from there, and only to servers you added. On this PC only: no port, nothing over the network.
 - Settings › Copy setup for an AI app gives the lines to paste. The app runs `VeraXfer.exe --mcp`.
-- `vxcli` drives the running VeraXfer from a terminal, with the same tools and the same yes as agents.
-- `vxcli deliver <url> --server <name>`: download, check the SHA-256, deliver to your servers, check it there, and keep the copy it replaces. Nothing reaches a server unless the download matched. Agents can do the same with the download tool's `servers`.
+- One program for people and agents: VeraXfer.exe opens the window, and the same file runs commands in a terminal (`VeraXfer queue`, `VeraXfer get <url>`, `VeraXfer --help`) with the same tools and the same yes as agents. There is no `vxcli.exe` or `VeraXferRemote.exe` any more; remote control runs as a second VeraXfer.exe process, still with no reach into your passwords or transfers.
+- `VeraXfer deliver <url> --server <name> --sha256 <hash>`: download, check the SHA-256, deliver to your servers, check it there, and keep the copy it replaces. Nothing reaches a server unless the download matched. Agents can do the same with the download tool's `servers`.
 
 **Terminal**
-- A Terminal on the left rail, as in AdeeboMeter: your transfers as commands (queue, download, deliver, wait and the rest of vxcli), with pipes, scripts, grep, sed, awk and jq.
+- A Terminal on the left rail, as in AdeeboMeter: your transfers as commands (queue, download, deliver, wait and the rest of VeraXfer's commands; lines written for `vxcli` still work), with pipes, scripts, grep, sed, awk and jq.
 - It works in /downloads and /data only, and reads your list, servers and history as /transfers, /servers and /history. It never starts another program.
 
 **Remote control** (not yet through an independent security test)
@@ -43,7 +43,7 @@
 - Run commands on several routers at once, line by line, stopping at the first error.
 
 **Web Capture** (command line so far)
-- `vxcli web get` saves a website you may copy into one `.brickweb` file that PDFBrick opens offline.
+- `VeraXfer web get` saves a website you may copy into one `.brickweb` file that PDFBrick opens offline.
 
 **Fixed**
 - After a restart, a download that no SHA-256 vouched for could run a server's after-delivery command without asking. It can't now, and a file changed since it was checked is never sent after a restart.

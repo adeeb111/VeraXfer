@@ -140,7 +140,7 @@ internal static class JsonFile
     }
 
     /// <summary>
-    /// One writer at a time for this file across every VeraXfer process of this user (the app and vxcli),
+    /// One writer at a time for this file across every VeraXfer process of this user (the window and veraxfer commands),
     /// so a read-change-write by one never drops what the other just wrote.
     /// </summary>
     public static T Exclusive<T>(string path, Func<T> body)
@@ -154,7 +154,7 @@ internal static class JsonFile
             try { owned = m.WaitOne(TimeSpan.FromSeconds(10)); }
             catch (AbandonedMutexException) { owned = true; }
             /* Never written without the lock: that is the lost update the lock is there to prevent. */
-            if (!owned) throw new IOException($"{Path.GetFileName(path)} is busy in another VeraXfer window or vxcli; try again.");
+            if (!owned) throw new IOException($"{Path.GetFileName(path)} is busy in another VeraXfer window or command; try again.");
             return body();
         }
         finally { if (owned) m.ReleaseMutex(); }
@@ -424,7 +424,7 @@ public sealed class HistoryStore
     public const int TimelinesKept = 200;
 
     /// <summary>
-    /// One change, applied to History as it is on disk now (inside the lock shared with vxcli), then saved: what another
+    /// One change, applied to History as it is on disk now (inside the lock shared with veraxfer commands), then saved: what another
     /// process added, changed or deleted since this one loaded is kept, and only this change is made on top.
     /// </summary>
     private void Change(Action<List<TransferRecord>> change)
@@ -479,7 +479,7 @@ public sealed class HistoryStore
         return removed;
     }
 
-    /// <summary>Empties History, including what vxcli added since the window loaded. Files on disk are not touched.</summary>
+    /// <summary>Empties History, including what veraxfer commands added since the window loaded. Files on disk are not touched.</summary>
     public int Clear()
     {
         var removed = 0;

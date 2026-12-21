@@ -75,7 +75,7 @@ ARCH = """
  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#8A97AD"/></marker></defs>
  <g font-size="17" fill="#0F172A">
   <rect x="10" y="20" width="230" height="78" rx="12" fill="#fff" stroke="#D5DAE6"/><text x="30" y="52" font-weight="700">VeraXfer app</text><text x="30" y="78" fill="#5B6B82" font-size="15">WinForms window, tray</text>
-  <rect x="10" y="150" width="230" height="78" rx="12" fill="#fff" stroke="#D5DAE6"/><text x="30" y="182" font-weight="700">vxcli</text><text x="30" y="208" fill="#5B6B82" font-size="15">scripts, exit codes 0-8</text>
+  <rect x="10" y="150" width="230" height="78" rx="12" fill="#fff" stroke="#D5DAE6"/><text x="30" y="182" font-weight="700">VeraXfer commands</text><text x="30" y="208" fill="#5B6B82" font-size="15">scripts, exit codes 0-8</text>
   <rect x="10" y="280" width="230" height="78" rx="12" fill="#fff" stroke="#D5DAE6"/><text x="30" y="312" font-weight="700">Browser extension</text><text x="30" y="338" fill="#5B6B82" font-size="15">via the native host</text>
   <rect x="320" y="20" width="470" height="338" rx="14" fill="#EEEEFF" stroke="#5B5BF7" stroke-width="2"/>
   <text x="344" y="56" font-weight="700" font-size="19">Engine</text><text x="430" y="56" fill="#5B6B82" font-size="15">one library, no UI, fully tested</text>
@@ -159,7 +159,7 @@ SLIDES = [
                     ("", "code", "Open source", "GPL-3.0. Every rule here has a test in the repo.")])),
 
     slide("The big picture", "Three front ends. One engine.",
-          ARCH + '<p class="note">The engine has no window code, so the app, <code>vxcli</code> and the tests all run the same paths.</p>'),
+          ARCH + '<p class="note">The engine has no window code, so the window, its commands and the tests all run the same paths.</p>'),
 
     slide("Get · the life of a download", "From link to file, nothing guessed.",
           steps([("Ask", "Does the server send ranges and a strong version tag?"),
@@ -244,7 +244,7 @@ SLIDES = [
                  ("Check", "every address, also after a redirect"),
                  ("Pack", "one .brickweb file, each part with its SHA-256"),
                  ("Open", "offline, in PDFBrick")],
-                "Command line so far: <code>vxcli web get &lt;url&gt; --out site.brickweb</code>. Stopped halfway? The same command goes on where it was.")),
+                "Command line so far: <code>VeraXfer web get &lt;url&gt; --out site.brickweb</code>. Stopped halfway? The same command goes on where it was.")),
 
     slide("Prove", "Show someone the file is the one you sent.",
           cards(3, [("a", "shield", "Signed receipts", "The History record plus an ECDSA P-256 signature. Any change breaks it."),

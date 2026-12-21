@@ -38,7 +38,7 @@ public sealed record RemoteNetwork(string Name, string Address)
 }
 
 /// <summary>
-/// VeraXfer's end of remote control. The work is done by VeraXferRemote.exe, a program of its own: a fault in it can't reach
+/// VeraXfer's end of remote control. The work is done by VeraXfer.exe --remote, a process of its own: a fault in it can't reach
 /// saved passwords or transfers, and it ends when this link does. They talk over its stdin and stdout, not a port.
 /// Events come on a background thread.
 /// </summary>
@@ -89,10 +89,11 @@ public sealed class RemoteLink : IDisposable
         lock (_lock)
         {
             if (_process != null) return;
-            if (!File.Exists(program)) { Why = "VeraXferRemote.exe is missing beside VeraXfer. Install VeraXfer again."; }
+            if (!File.Exists(program)) { Why = "VeraXfer.exe wasn't found where it runs from. Install VeraXfer again."; }
             else
             {
                 var start = new ProcessStartInfo(program) { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8 };
+                start.ArgumentList.Add("--remote");
                 foreach (var a in arguments) start.ArgumentList.Add(a);
                 try { _process = Process.Start(start); }
                 catch (System.ComponentModel.Win32Exception ex) { Why = "Remote control couldn't start: " + ex.Message; }

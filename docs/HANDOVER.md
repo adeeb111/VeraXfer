@@ -16,15 +16,15 @@ features until then; so do that first.
 ```
 VeraXfer.exe (App) ── JobManager: the one transfer engine
    │  stdin/stdout, JSON lines (RemoteLink)
-   ├─ VeraXferRemote.exe --list    this PC is controlled:  Host, Rights, Files, Reach, Terminals
-   └─ VeraXferRemote.exe --desk    controls other PCs:     Desk (page on 127.0.0.1) ─ TLS ─► Host on the other PC
+   ├─ VeraXfer.exe --remote --list   this PC is controlled:  Host, Rights, Files, Reach, Terminals
+   └─ VeraXfer.exe --remote --desk   controls other PCs:     Desk (page on 127.0.0.1) ─ TLS ─► Host on the other PC
                                      ▲ HTTP /pc/<id>/fs/…   RemotePcTarget: a PC as a server type
                                      ▲ HTTP CONNECT         SFTP, SCP, FTP to routers behind a PC
 ```
 
 | Where | What |
 |---|---|
-| `src/Veraxfer.Remote` | The separate program. No reference to the engine, so it can't reach saved passwords |
+| `src/Veraxfer.Remote` | Runs in its own process (VeraXfer.exe --remote). No reference to the engine, so it can't reach saved passwords |
 | `…/Secure.cs` | Certificates, pairing code, TLS, DPAPI |
 | `…/Host.cs`, `Rights.cs`, `Files.cs` | The controlled PC: sessions, what is allowed, file requests |
 | `…/Desk.cs`, `web/` | The window. The page only says what you want; `RemoteTransfers` does it |
@@ -32,7 +32,7 @@ VeraXfer.exe (App) ── JobManager: the one transfer engine
 | `…/Frames.cs`, `Jpeg.cs`, `Windows.cs` | Picture, input |
 | `src/Veraxfer.Engine/Remote` | `RemoteLink`, `RemoteGateway`, `RemotePcTarget`, `RemoteTransfers` |
 | `src/Veraxfer.App/RemoteView.cs` | The Remote section, the question, the rights dialog, the bar |
-| `src/Veraxfer.Engine/Web`, `vxcli web` | Web Capture. No screen in the app yet |
+| `src/Veraxfer.Engine/Web`, `VeraXfer web` | Web Capture. No screen in the app yet |
 
 Security: [docs/security/REMOTE-CONTROL.md](security/REMOTE-CONTROL.md) (boundaries, review answers, known gaps).
 
@@ -63,7 +63,7 @@ are the only places that end a connection; keep it so. `The_last_bytes_always_ar
 4. Send a file over 5 GB. Pause, resume. Close the window: it goes on. Press Stop on B: it ends and stays ended.
 5. Explorer on A: B's downloads folder opens, anything above it is refused.
 6. B: What it may use › Routers. From A open a router by SSH, send a file to `cf3:/`, then a console cable.
-7. Close VeraXfer on B: A is cut off, and Task Manager on B shows no `VeraXferRemote.exe`.
+7. Close VeraXfer on B: A is cut off, and Task Manager on B shows no second `VeraXfer.exe`.
 
 ## Next, in this order
 
@@ -71,7 +71,7 @@ are the only places that end a connection; keep it so. `The_last_bytes_always_ar
 2. Independent security test, starting at the list at the end of REMOTE-CONTROL.md.
 3. Then release, all together, once the full CI is green on that commit (it runs on `main`, pull requests and on demand).
 
-Parked by the owner: Web Capture screen, Mac/Linux package of `vxcli`. Missing on purpose: control between different
+Parked by the owner: Web Capture screen, Mac/Linux package of the command line. Missing on purpose: control between different
 networks without a VPN (needs a small server), phone, sound, second monitor, lock screen, starting by itself after a reboot.
 
 ## How to work on it
