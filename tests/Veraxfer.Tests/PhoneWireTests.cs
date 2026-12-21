@@ -9,7 +9,8 @@ namespace Veraxfer.Tests;
 /// <summary>Ask on the phone: only three Telegram requests pass, the token stays here, no redirect is followed.</summary>
 public sealed class PhoneWireTests
 {
-    private const string Token = "123456789:AAbbCCddEEffGGhhIIjjKKllMMnnOOppQQr";
+    /* Made up, and built here so it never looks like a real token in the file: the shape is all the tests need. */
+    private static readonly string Token = "123456789" + ":" + new string('x', 35);
 
     private sealed class Secrets : ISecretStore
     {
