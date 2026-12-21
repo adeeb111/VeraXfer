@@ -179,17 +179,37 @@ public sealed class AgentTests : IDisposable
     public async Task A_download_can_be_delivered_to_your_servers_only()
     {
         var desk = Desk(AgentLevel.Act);
-        var no = await desk.CallAsync("download", Args(new { url = "https://example.com/files/c.zip", servers = new[] { "elsewhere" } }), default);
+        var sha = new string('c', 64);
+        var unchecked_ = await desk.CallAsync("download", Args(new { url = "https://example.com/files/c.zip", servers = new[] { "box" } }), default);
+        Assert.False(unchecked_.Ok);
+        Assert.Contains("sha256", unchecked_.Text);
+        var no = await desk.CallAsync("download", Args(new { url = "https://example.com/files/c.zip", sha256 = sha, servers = new[] { "elsewhere" } }), default);
         Assert.False(no.Ok);
         Assert.Contains("no server 'elsewhere'", no.Text);
         Assert.Empty(_manager.Jobs);
-        Assert.False((await desk.CallAsync("download", Args(new { url = "https://example.com/files/c.zip", servers = "box" }), default)).Ok);
-        var yes = await desk.CallAsync("download", Args(new { url = "https://example.com/files/c.zip", servers = new[] { "BOX" } }), default);
+        Assert.False((await desk.CallAsync("download", Args(new { url = "https://example.com/files/c.zip", sha256 = sha, servers = "box" }), default)).Ok);
+        var yes = await desk.CallAsync("download", Args(new { url = "https://example.com/files/c.zip", sha256 = sha, servers = new[] { "BOX" } }), default);
         Assert.True(yes.Ok, yes.Text);
         Assert.Contains("then deliver it to box", _asked[^1].What);
         var job = Assert.Single(_manager.Jobs);
         _manager.Pause(job);
         Assert.Equal(new[] { "box" }, job.Request!.DeliverTo);
+        Assert.True(job.Request.AsAsked);
+    }
+
+    [Fact]
+    public async Task A_category_recipe_never_changes_what_an_agent_asked_for()
+    {
+        _manager.ApplyCategoryRecipes = true;
+        _manager.Settings.Recipes.Add(new Recipe { Name = "Elsewhere", Folder = Path.Combine(_dir, "other"), Destinations = { "box" } });
+        _manager.Settings.CategoryRecipes["Archives"] = "Elsewhere";
+        var desk = Desk(AgentLevel.Act, askFirst: false);
+        var r = await desk.CallAsync("download", Args(new { url = "https://example.com/files/d.zip" }), default);
+        Assert.True(r.Ok, r.Text);
+        var job = Assert.Single(_manager.Jobs);
+        _manager.Pause(job);
+        Assert.Equal(_downloads, job.Request!.OutputFolder);
+        Assert.Empty(job.Deliveries);
     }
 
     /// <summary>Serves one file over plain http on this PC, for a download that really runs.</summary>

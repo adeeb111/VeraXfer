@@ -28,7 +28,8 @@ public sealed record AgentTool(string Name, string Description, AgentLevel Needs
 public sealed record AgentResult(bool Ok, string Text)
 {
     public static AgentResult Fail(string why) => new(false, why);
-    public static AgentResult Json(JsonNode node) => new(true, node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+    public static AgentResult Json(JsonNode node) => new(true, node.ToJsonString(Indented));
 }
 
 /// <summary>Refused before anything happened, in words for the agent.</summary>
@@ -142,6 +143,13 @@ public sealed class AgentDesk
             };
         }
         catch (AgentRefusedException ex) { return AgentResult.Fail(ex.Message); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return AgentResult.Fail("stopped"); }
+        /* Never throws for the caller: an error after the yes (a path refused by the engine, a store that couldn't be written)
+           comes back as text, so the pipe, MCP and Ask always get an answer. */
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or NotSupportedException or FormatException or JsonException)
+        {
+            return AgentResult.Fail("VeraXfer couldn't do it: " + ex.Message);
+        }
     }
 
     private async Task<AgentResult> App(Func<JsonNode> read) => AgentResult.Json((JsonNode)(await _onAppThread(() => read()))!);
@@ -269,6 +277,7 @@ public sealed class AgentDesk
         {
             if (sv.ValueKind != JsonValueKind.Array || sv.GetArrayLength() is 0 or > 50) throw new AgentRefusedException("'servers' must be a list of 1 to 50 server names from list_servers.");
             var asked = sv.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString()! : throw new AgentRefusedException("Each server must be a name.")).ToList();
+            if (sha == null) throw new AgentRefusedException("Delivering to servers needs the file's 'sha256': nothing reaches a server unless the download matched it.");
             deliver = (List<string>)(await _onAppThread(() => asked.Select(n => _manager.Destination(n)?.Name
                 ?? throw new AgentRefusedException($"VeraXfer has no server '{n}'. list_servers gives their names.")).Distinct().ToList()))!;
         }
@@ -277,7 +286,7 @@ public sealed class AgentDesk
         var job = (TransferJob)(await _onAppThread(() => _manager.AddDownload(new DownloadRequest
         {
             Url = url, OutputFolder = folder, FileName = name, ExpectedSha256 = sha?.ToLowerInvariant(), RequireSha256 = sha != null,
-            DeliverTo = deliver,
+            DeliverTo = deliver, AsAsked = true,
         })))!;
         return await App(() => Describe(job));
     }

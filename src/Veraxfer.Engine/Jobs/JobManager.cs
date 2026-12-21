@@ -306,7 +306,7 @@ public sealed class JobManager : IDisposable
                 request = request with { SignIn = WebSignIn.Password(origin, new[] { "Basic", "Digest", "NTLM", "Negotiate" }, saved[..nl], saved[(nl + 1)..]) };
         }
         /* A download with no recipe of its own gets its category's default one (Software → its folder, SHA-256 rule...). */
-        if (ApplyCategoryRecipes && request.Recipe == null)
+        if (ApplyCategoryRecipes && request.Recipe == null && !request.AsAsked)
         {
             var name = request.FileName ?? Path.GetFileName(Uri.UnescapeDataString(request.Url.AbsolutePath));
             if (Settings.CategoryRecipes.TryGetValue(FileTypes.FromName(name).ToString(), out var recipeName) && FindRecipe(recipeName) is { } recipe)
