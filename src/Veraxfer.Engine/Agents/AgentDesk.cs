@@ -336,7 +336,11 @@ public sealed class AgentDesk
         }
         var failed = manager.Jobs.Where(j => !j.Removed && j.State is JobState.Failed or JobState.VerificationFailed)
             .OrderByDescending(j => j.Added).Take(3).Select(j => (JsonNode?)new JsonObject { ["id"] = j.Id.ToString(), ["file"] = j.DisplayName, ["error"] = j.Error }).ToArray();
-        return new JsonObject { ["running"] = list, ["failed"] = new JsonArray(failed), ["limit"] = manager.Limiter.CeilingBytesPerSecond };
+        /* the limit that applies: yours, or polite mode's lower one while it holds back */
+        var yours = manager.Limiter.LimitMbps is { } mbps ? mbps * 1_000_000 / 8 : (double?)null;
+        var polite = manager.Limiter.CeilingBytesPerSecond;
+        var limit = yours is { } y && polite is { } p ? Math.Min(y, p) : yours ?? polite;
+        return new JsonObject { ["running"] = list, ["failed"] = new JsonArray(failed), ["limit"] = limit };
     }
 
     private async Task<AgentResult> VerifyAsync(JsonElement a, CancellationToken ct)

@@ -220,6 +220,7 @@ public sealed class AgentTests : IDisposable
         var lim = await desk.CallAsync("speed_limit", Args(new { mbps = 12.5 }), default);
         Assert.True(lim.Ok, lim.Text);
         Assert.Equal(12.5, _manager.Limiter.LimitMbps);
+        Assert.Equal(12.5 * 1_000_000 / 8, JsonNode.Parse((await desk.CallAsync("diagnose", None, default)).Text)!["limit"]!.GetValue<double>());
         Assert.True((await desk.CallAsync("speed_limit", Args(new { mbps = 0 }), default)).Ok);
         Assert.Null(_manager.Limiter.LimitMbps);
         Assert.Empty(_asked);
