@@ -430,7 +430,7 @@ internal sealed class ServerTabStrip : Control
     public ServerTabStrip()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-        Height = 40;
+        Height = LogicalToDeviceUnits(40);
         BackColor = Theme.Background;
         AccessibleRole = AccessibleRole.PageTabList;
         AccessibleName = "Open servers";
@@ -472,15 +472,16 @@ internal sealed class ServerTabStrip : Control
         _areas.Clear();
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
         var x = 0f;
-        /* Every tab and the + always fit: hosts go first, then names shrink (never below 40 px). */
-        var widths = _tabs.Select(t => (Name: Math.Min(160, TextRenderer.MeasureText(t.Name, Theme.BodyStrong).Width),
-            Host: t.Host.Length > 0 && t.Host != t.Name ? Math.Min(130, TextRenderer.MeasureText(t.Host, Theme.Small).Width + 6) : 0)).ToList();
-        var room = Width - 40;
-        int Total() => widths.Sum(w => 14 + 12 + w.Name + w.Host + 30 + 4);
+        /* Every tab and the + always fit: hosts go first, then names shrink (never below 40 px). Sizes are for 100% scale. */
+        var widths = _tabs.Select(t => (Name: Math.Min(P(160), TextRenderer.MeasureText(t.Name, Theme.BodyStrong).Width),
+            Host: t.Host.Length > 0 && t.Host != t.Name ? Math.Min(P(130), TextRenderer.MeasureText(t.Host, Theme.Small).Width + P(6)) : 0)).ToList();
+        var room = Width - P(40);
+        var chrome = P(14 + 12 + 30);
+        int Total() => widths.Sum(w => chrome + w.Name + w.Host + P(4));
         if (Total() > room) widths = widths.Select(w => (w.Name, 0)).ToList();
         if (Total() > room)
         {
-            var each = Math.Max(40, (room - widths.Count * (14 + 12 + 30 + 4)) / Math.Max(1, widths.Count));
+            var each = Math.Max(P(40), (room - widths.Count * (chrome + P(4))) / Math.Max(1, widths.Count));
             widths = widths.Select(w => (Math.Min(w.Name, each), 0)).ToList();
         }
         for (var i = 0; i < _tabs.Count; i++)
@@ -488,25 +489,25 @@ internal sealed class ServerTabStrip : Control
             var (name, host, connected) = _tabs[i];
             var nameW = widths[i].Name;
             var hostW = widths[i].Host;
-            var w = 14 + 12 + nameW + hostW + 30;
-            var tab = new RectangleF(x, 6, w, 32);
+            var w = chrome + nameW + hostW;
+            var tab = new RectangleF(x, P(6), w, P(32));
             var on = i == _selected;
             if (on || _hover == i)
             {
-                using var path = Theme.Rounded(tab, 8);
+                using var path = Theme.Rounded(tab, P(8));
                 using var b = new SolidBrush(on ? Theme.Surface : Color.FromArgb(232, 235, 244));
                 g.FillPath(b, path);
                 if (on) { using var p = new Pen(Theme.Border); g.DrawPath(p, path); }
             }
             using (var dot = new SolidBrush(connected ? Color.FromArgb(34, 197, 94) : Color.FromArgb(148, 163, 184)))
-                g.FillEllipse(dot, x + 12, tab.Y + 13, 7, 7);
-            TextRenderer.DrawText(g, name, Theme.BodyStrong, new Rectangle((int)x + 25, (int)tab.Y, nameW + 2, 32), on ? Theme.Text : Color.FromArgb(51, 65, 85), flags);
+                g.FillEllipse(dot, x + P(12), tab.Y + P(13), P(7), P(7));
+            TextRenderer.DrawText(g, name, Theme.BodyStrong, new Rectangle((int)x + P(25), (int)tab.Y, nameW + 2, P(32)), on ? Theme.Text : Color.FromArgb(51, 65, 85), flags);
             if (hostW > 0)
-                TextRenderer.DrawText(g, host, Theme.Small, new Rectangle((int)x + 27 + nameW, (int)tab.Y, hostW, 32), Theme.Muted, flags);
-            var close = new RectangleF(tab.Right - 26, tab.Y + 6, 20, 20);
+                TextRenderer.DrawText(g, host, Theme.Small, new Rectangle((int)x + P(27) + nameW, (int)tab.Y, hostW, P(32)), Theme.Muted, flags);
+            var close = new RectangleF(tab.Right - P(26), tab.Y + P(6), P(20), P(20));
             if (_hover == i && _hoverClose)
             {
-                using var path = Theme.Rounded(close, 5);
+                using var path = Theme.Rounded(close, P(5));
                 using var b = new SolidBrush(Theme.CellEmpty);
                 g.FillPath(b, path);
             }
@@ -515,26 +516,28 @@ internal sealed class ServerTabStrip : Control
             {
                 /* Where the keyboard is. */
                 using var ring = new Pen(Theme.Accent, 2);
-                using var path = Theme.Rounded(RectangleF.Inflate(tab, -2, -2), 7);
+                using var path = Theme.Rounded(RectangleF.Inflate(tab, -2, -2), P(7));
                 g.DrawPath(ring, path);
             }
             _areas.Add((tab, close));
-            x += w + 4;
+            x += w + P(4);
         }
-        _add = new RectangleF(x + 2, 9, 26, 26);
+        _add = new RectangleF(x + P(2), P(9), P(26), P(26));
         if (_hoverAdd)
         {
-            using var path = Theme.Rounded(_add, 7);
+            using var path = Theme.Rounded(_add, P(7));
             using var b = new SolidBrush(Color.FromArgb(232, 235, 244));
             g.FillPath(b, path);
         }
         TextRenderer.DrawText(g, Glyph.Add, Theme.IconSmall, Rectangle.Round(_add), Theme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         if (_info.Length > 0)
         {
-            var left = (int)_add.Right + 16;
-            TextRenderer.DrawText(g, _info, Theme.Small, new Rectangle(left, 6, Math.Max(0, Width - left - 4), 32), Theme.Muted, flags | TextFormatFlags.Right);
+            var left = (int)_add.Right + P(16);
+            TextRenderer.DrawText(g, _info, Theme.Small, new Rectangle(left, P(6), Math.Max(0, Width - left - P(4)), P(32)), Theme.Muted, flags | TextFormatFlags.Right);
         }
     }
+
+    private int P(int v) => LogicalToDeviceUnits(v);
 
     protected override void OnMouseMove(MouseEventArgs e)
     {

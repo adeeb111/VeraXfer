@@ -27,8 +27,7 @@ internal sealed partial class MainForm
                 "Unlocks your saved passwords until 15 minutes unused, sleep or Lock.", "Unlock");
             return dlg.ShowDialog(this) == DialogResult.OK ? dlg.Secret : null;
         }
-        if (IsDisposed) return null;
-        return InvokeRequired ? (string?)Invoke(new Func<string?>(Ask)) : Ask();
+        return OnWindow(Ask, null);
     }
 
     private string? AskSecret(string key, string prompt)
@@ -38,8 +37,27 @@ internal sealed partial class MainForm
             using var dlg = new SecretPrompt(prompt);
             return dlg.ShowDialog(this) == DialogResult.OK ? dlg.Secret : null;
         }
-        if (IsDisposed) return null;
-        return InvokeRequired ? (string?)Invoke(new Func<string?>(Ask)) : Ask();
+        return OnWindow(Ask, null);
+    }
+
+    /// <summary>Set as the window closes: a transfer waiting for an answer gets "no answer" instead of holding the close up.</summary>
+    private readonly ManualResetEventSlim _windowGone = new();
+
+    /// <summary>
+    /// Asks on the window's thread and waits for the answer, or gives <paramref name="none"/> when the window is gone
+    /// or goes while waiting. Never throws for a closed window and never keeps the app from closing.
+    /// </summary>
+    private T OnWindow<T>(Func<T> ask, T none)
+    {
+        if (IsDisposed || Disposing || !IsHandleCreated || _windowGone.IsSet) return none;
+        if (!InvokeRequired) return ask();
+        try
+        {
+            var pending = BeginInvoke(ask);
+            WaitHandle.WaitAny(new[] { pending.AsyncWaitHandle, _windowGone.WaitHandle });
+            return pending.IsCompleted ? (T)EndInvoke(pending)! : none;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { return none; }
     }
 
     // ---- host keys ---------------------------------------------------------------------
@@ -49,7 +67,7 @@ internal sealed partial class MainForm
         bool Ask() => MessageBox.Show(this,
             $"First connection to {host}.\n\nServer key fingerprint:\n{fingerprint}\n\nTrust this server? If you are not sure, check the fingerprint with the server's administrator.",
             "VeraXfer — new server key", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
-        return InvokeRequired ? (bool)Invoke(new Func<bool>(Ask)) : Ask();
+        return OnWindow(Ask, false);
     }
 
 }

@@ -104,6 +104,8 @@ internal sealed class DeploymentStudio : Form
         UpdateStrip();
         FormClosing += (_, e) =>
         {
+            /* Windows signing out or shutting down (or the main window closing) is never held up: the work is told to stop and the window goes. */
+            if (e.CloseReason != CloseReason.UserClosing) { _cts?.Cancel(); return; }
             /* The window stays until the work has ended: installs already running finish, and their results,
                rollback data and report must still have somewhere to go. */
             if (_rollingBack)
@@ -515,7 +517,7 @@ internal sealed class DeploymentStudio : Form
         finally
         {
             _rollingBack = false;
-            SetRunning(false);
+            if (!IsDisposed) SetRunning(false);
         }
     }
 

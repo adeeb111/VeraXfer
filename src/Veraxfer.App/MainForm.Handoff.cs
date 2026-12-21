@@ -76,6 +76,7 @@ internal sealed partial class MainForm
         HandleHandoff(text);
     }
 
+    /// <summary>Read on the pipe's thread; everything it does happens on the window's thread.</summary>
     private void HandleHandoff(string text)
     {
         var nl = text.IndexOf('\n');
@@ -84,21 +85,34 @@ internal sealed partial class MainForm
         switch (kind)
         {
             case "show":
-                BeginInvoke(new Action(() => { if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); }));
+                Ui.Post(this, () => { if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); });
                 break;
             case "url":
-                QueueUrl(body.Trim(), null, null, null);
+                Ui.Post(this, () => QueueUrl(body.Trim(), null, null, null));
                 break;
             case "links":
-                BeginInvoke(new Action(ShowLinksFromClipboard));
+                Ui.Post(this, ShowLinksFromClipboard);
                 break;
             case "json":
-                using (var doc = JsonDocument.Parse(body))
+                string? url, referrer, cookie, agent, name;
+                try
                 {
+                    using var doc = JsonDocument.Parse(body);
                     var r = doc.RootElement;
+                    if (r.ValueKind != JsonValueKind.Object) throw new JsonException("Not a JSON object.");
                     string? S(string n) => r.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-                    QueueUrl(S("url") ?? "", S("referrer"), S("cookie"), S("userAgent"), S("filename"));
+                    (url, referrer, cookie, agent, name) = (S("url"), S("referrer"), S("cookie"), S("userAgent"), S("filename"));
                 }
+                catch (JsonException ex)
+                {
+                    /* Never acted on; noted (without its contents, which can hold cookies) so a broken browser helper can be found. */
+                    Program.Log(new InvalidDataException("A link from the browser was not readable and was ignored: " + ex.Message));
+                    return;
+                }
+                Ui.Post(this, () => QueueUrl(url ?? "", referrer, cookie, agent, name));
+                break;
+            default:
+                Program.Log(new InvalidDataException("A hand-off of an unknown kind was ignored."));
                 break;
         }
     }

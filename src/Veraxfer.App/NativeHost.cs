@@ -74,9 +74,7 @@ internal static class NativeHost
             for (var i = 0; i < 20; i++)
             {
                 Thread.Sleep(500);
-                /* Never "ok" for a message the app would refuse as too large. */
-            if (Encoding.UTF8.GetByteCount(payload) + 5 > MainForm.MaxHandoffBytes) return new { ok = false, error = "too large" };
-            if (Program.TrySend("json\n" + payload)) return new { ok = true };
+                if (Program.TrySend("json\n" + payload)) return new { ok = true };
             }
             return new { ok = false, error = "app did not start" };
         }

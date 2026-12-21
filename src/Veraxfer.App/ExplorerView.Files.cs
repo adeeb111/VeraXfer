@@ -153,11 +153,12 @@ internal sealed partial class ExplorerView
     private void RenameLocal()
     {
         if (LocalSelection() is not [var item]) return;
-        using var dlg = new NameDialog("Rename", "New name", item.Name);
+        using var dlg = new NameDialog("Rename", "New name", item.Name, local: true);
         if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Value == item.Name) return;
-        var to = Path.Combine(Path.GetDirectoryName(item.FullName)!, dlg.Value);
         try
         {
+            /* Only ever a name in the same folder: never a drive, a folder elsewhere or through a link. */
+            var to = LocalNames.Inside(Path.GetDirectoryName(item.FullName)!, dlg.Value);
             if (LocalFiles.IsLink(item.FullName)) throw new IOException($"{item.Name} is a link; rename it in File Explorer.");
             /* readme.txt to README.txt is the same name to Windows: a change of case only, never "already exists". */
             var caseOnly = string.Equals(to, item.FullName, StringComparison.OrdinalIgnoreCase);
@@ -172,7 +173,7 @@ internal sealed partial class ExplorerView
             else if (item is DirectoryInfo) Directory.Move(item.FullName, to); else File.Move(item.FullName, to);
             LoadLocal(_localPath.Text);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _status.Text = ex.Message; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { _status.Text = ex.Message; }
     }
 
     private void DeleteLocal()
@@ -201,16 +202,16 @@ internal sealed partial class ExplorerView
 
     private void NewLocalFolder()
     {
-        using var dlg = new NameDialog("New folder", "Name", "New folder");
+        using var dlg = new NameDialog("New folder", "Name", "New folder", local: true);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        var path = Path.Combine(_localPath.Text, dlg.Value);
         try
         {
+            var path = LocalNames.Inside(_localPath.Text, dlg.Value);
             if (Directory.Exists(path) || File.Exists(path)) throw new IOException($"{dlg.Value} already exists here.");
             Directory.CreateDirectory(path);
             LoadLocal(_localPath.Text);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _status.Text = ex.Message; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { _status.Text = ex.Message; }
     }
 
     // ---- server ----------------------------------------------------------------------------
@@ -238,21 +239,20 @@ internal sealed partial class ExplorerView
 
     private async Task RemoteKeyAsync(KeyEventArgs e)
     {
-        var handled = true;
-        switch (e.KeyCode)
+        /* Decided before anything is awaited: Windows reads Handled as soon as the key handler returns. */
+        Func<Task>? work = e.KeyCode switch
         {
-            case Keys.F2: e.SuppressKeyPress = true; await RenameRemoteAsync(); break;
-            case Keys.Delete: e.SuppressKeyPress = true; await DeleteRemoteAsync(); break;
-            case Keys.F5: e.SuppressKeyPress = true; await LoadRemoteAsync(_remotePath.Text); break;
-            case Keys.F7: e.SuppressKeyPress = true; await NewRemoteFolderAsync(); break;
-            case Keys.Back: e.SuppressKeyPress = true; await LoadRemoteAsync(RemotePath.Folder(_remotePath.Text)); break;
-            case Keys.Enter:
-                e.SuppressKeyPress = true;
-                if (RemoteSelection() is [{ IsDirectory: true } d]) await LoadRemoteAsync(d.FullPath);
-                break;
-            default: handled = false; break;
-        }
-        e.Handled = handled;
+            Keys.F2 => RenameRemoteAsync,
+            Keys.Delete => DeleteRemoteAsync,
+            Keys.F5 => () => LoadRemoteAsync(_remotePath.Text),
+            Keys.F7 => NewRemoteFolderAsync,
+            Keys.Back => () => LoadRemoteAsync(RemotePath.Folder(_remotePath.Text)),
+            Keys.Enter => () => RemoteSelection() is [{ IsDirectory: true } d] ? LoadRemoteAsync(d.FullPath) : Task.CompletedTask,
+            _ => null,
+        };
+        if (work == null) return;
+        e.Handled = e.SuppressKeyPress = true;
+        await work();
     }
 
     private void BuildRemoteMenu(ContextMenuStrip menu)

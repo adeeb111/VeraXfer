@@ -182,8 +182,6 @@ internal sealed class RemoteView : Panel
         catch (System.ComponentModel.Win32Exception ex) { _deskNote.Text = "The window couldn't be opened: " + ex.Message; }
     }
 
-    public void TurnOff() => _link.Stop();
-
     private void ShowState()
     {
         var viewer = _link.Viewer;
@@ -277,8 +275,8 @@ internal sealed class RemoteAskForm : Form
         var allow = Ui.Button("Allow", width: 110);
         var choose = new RightsPicker(RemoteRights.Usual);
         stack.Controls.Add(choose);
-        no.Click += (_, _) => Answered?.Invoke(this, null);
-        allow.Click += (_, _) => Answered?.Invoke(this, choose.May);
+        no.Click += (_, _) => Answer(null);
+        allow.Click += (_, _) => Answer(choose.May);
         var row = Ui.Row();
         row.Controls.AddRange(new Control[] { no, allow });
         stack.Controls.Add(row);
@@ -286,7 +284,17 @@ internal sealed class RemoteAskForm : Form
         /* A stray Enter or Esc must never let anybody in. */
         CancelButton = no;
         ActiveControl = no;
-        FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) Answered?.Invoke(this, null); };
+        FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) Answer(null); };
+    }
+
+    private bool _answered;
+
+    /// <summary>One answer per question: the close that follows an answer is not a second "no".</summary>
+    private void Answer(RemoteRights? may)
+    {
+        if (_answered) return;
+        _answered = true;
+        Answered?.Invoke(this, may);
     }
 }
 

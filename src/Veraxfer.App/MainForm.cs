@@ -70,7 +70,7 @@ internal sealed partial class MainForm : Form
     private int _tick;
     private string _adapterText = "";
     private string _diskText = "";
-    private bool _readingSystem;
+    private volatile bool _readingSystem;
 
     public MainForm()
     {
@@ -356,10 +356,6 @@ internal sealed partial class MainForm : Form
         else ShowSection("History");
     }
 
-    /// <summary>
-    /// Title on the left; what the section needs next to it. Transfers: the paste box, Add and the speed graph (the graph
-    /// goes first when the window is narrow). Explorer: quick connect. Network: the unit switch.
-    /// </summary>
     /// <summary>Moved to a screen with another scale: header, status bar and rail are sized for it again.</summary>
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
@@ -369,29 +365,35 @@ internal sealed partial class MainForm : Form
         LayoutHeader();
     }
 
+    /// <summary>
+    /// Title on the left; what the section needs next to it. Transfers: the paste box, Add and the speed graph (the graph
+    /// goes first when the window is narrow). Explorer: quick connect. Network: the unit switch.
+    /// </summary>
     private void LayoutHeader()
     {
+        int P(int v) => LogicalToDeviceUnits(v);
         var w = _header.Width;
         var titleW = TextRenderer.MeasureText(_title.Text, _title.Font).Width;
-        _title.Location = new Point(20, (_header.Height - _title.Height) / 2);
-        var x = 20 + titleW + 18;
-        var mid = (_header.Height - 38) / 2;
+        _title.Location = new Point(P(20), (_header.Height - _title.Height) / 2);
+        var x = P(20) + titleW + P(18);
+        var boxH = P(38);
+        var mid = (_header.Height - boxH) / 2;
         var transfers = _section == "Transfers";
         _pasteBox.Visible = _add.Visible = transfers;
         /* The graph only when the paste box and Add still get their minimum beside it (sizes at this screen's scale). */
-        _graph.Visible = transfers && w - x - _graph.Width - 20 - 24 - _add.Width - 8 >= LogicalToDeviceUnits(160);
+        _graph.Visible = transfers && w - x - _graph.Width - P(20) - P(24) - _add.Width - P(8) >= P(160);
         _units.Visible = _section == "Network";
         _explorer.HeaderBar.Visible = _section == "Explorer";
         if (transfers)
         {
-            var right = _graph.Visible ? w - _graph.Width - 20 : w - 20;
-            var room = right - 24 - _add.Width - 8 - x;
-            _pasteBox.SetBounds(x, mid, Math.Clamp(room, 160, 560), 38);
-            _add.Location = new Point(_pasteBox.Right + 8, mid);
-            _graph.Location = new Point(w - _graph.Width - 20, (_header.Height - _graph.Height) / 2);
+            var right = _graph.Visible ? w - _graph.Width - P(20) : w - P(20);
+            var room = right - P(24) - _add.Width - P(8) - x;
+            _pasteBox.SetBounds(x, mid, Math.Clamp(room, P(160), P(560)), boxH);
+            _add.Location = new Point(_pasteBox.Right + P(8), mid);
+            _graph.Location = new Point(w - _graph.Width - P(20), (_header.Height - _graph.Height) / 2);
         }
-        if (_units.Visible) _units.Location = new Point(w - _units.Width - 20, (_header.Height - _units.Height) / 2);
-        if (_explorer.HeaderBar.Visible) _explorer.HeaderBar.SetBounds(x, mid - 2, Math.Max(200, w - x - 16), 42);
+        if (_units.Visible) _units.Location = new Point(w - _units.Width - P(20), (_header.Height - _units.Height) / 2);
+        if (_explorer.HeaderBar.Visible) _explorer.HeaderBar.SetBounds(x, mid - P(2), Math.Max(P(200), w - x - P(16)), P(42));
     }
 
     /// <summary>Switch every speed on screen between MB/s and Mbps at once.</summary>
@@ -445,8 +447,8 @@ internal sealed partial class MainForm : Form
         _transfersHost.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6, BackColor = Theme.Background });
         _transfersHost.Controls.Add(_detailsCard);
         _transfersHost.Controls.Add(_banner);
-        /* Narrow windows give the list the room: the details panel folds away below 1100 px. */
-        _transfersHost.Resize += (_, _) => _detailsCard.Visible = _transfersHost.Width >= 1000;
+        /* Narrow windows give the list the room: the details panel folds away below 1000 px (at 100% scale). */
+        _transfersHost.Resize += (_, _) => _detailsCard.Visible = _transfersHost.Width >= LogicalToDeviceUnits(1000);
 
         _sections["Transfers"] = _transfersHost;
         _sections["Explorer"] = _explorer;
@@ -536,7 +538,6 @@ internal sealed partial class MainForm : Form
         AutoFindHash = _manager.Settings.AutoFindHashes,
     };
 
-    /// <summary>A URL from the browser extension or the command line: start right away.</summary>
     private readonly DropOverlay _drop = new() { Dock = DockStyle.Fill, Visible = false, AllowDrop = true };
 
     /// <summary>"upload" for files, "download" for links, null for anything else.</summary>
@@ -628,6 +629,7 @@ internal sealed partial class MainForm : Form
             "Refresh address", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
+    /// <summary>A URL from the browser extension or the command line: start right away. Called on the window's thread.</summary>
     public void QueueUrl(string url, string? referrer, string? cookie, string? userAgent, string? fileName = null)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
@@ -856,39 +858,43 @@ internal sealed partial class MainForm : Form
         if (_diskText.Length > 0) parts.Add(_diskText);
         /* Free space and the adapter are read away from the window: a sleeping network drive or a slow adapter list
            can take seconds, and the window must not stop while it does. */
-        if (!_readingSystem && (_tick % 100 == 0 || _adapterText.Length == 0 || _tick % 50 == 0))
+        if (!_readingSystem && (_adapterText.Length == 0 || _tick % 50 == 0))
         {
             _readingSystem = true;
             var folder = _manager.Settings.DefaultFolder;
             var withAdapter = _tick % 100 == 0 || _adapterText.Length == 0;
             _ = Task.Run(() =>
             {
-                var disk = "";
                 try
                 {
-                    var root = Path.GetPathRoot(folder);
-                    if (!string.IsNullOrEmpty(root) && new DriveInfo(root) is { IsReady: true } drive)
-                        disk = $"{root.TrimEnd('\\')} {TransferRow.Format(drive.AvailableFreeSpace)} free";
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
-                string? adapter = null;
-                if (withAdapter)
-                {
-                    var link = _manager.Links.Discover().FirstOrDefault();
-                    adapter = link == null ? "No network" : link.SpeedBps switch
+                    var disk = "";
+                    try
                     {
-                        >= 1_000_000_000 => $"{link.Name} · {link.SpeedBps / 1e9:0.#} Gb/s",
-                        > 0 => $"{link.Name} · {link.SpeedBps / 1e6:0} Mb/s",
-                        _ => link.Name,
-                    };
+                        var root = Path.GetPathRoot(folder);
+                        if (!string.IsNullOrEmpty(root) && new DriveInfo(root) is { IsReady: true } drive)
+                            disk = $"{root.TrimEnd('\\')} {TransferRow.Format(drive.AvailableFreeSpace)} free";
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+                    string? adapter = null;
+                    if (withAdapter)
+                    {
+                        var link = _manager.Links.Discover().FirstOrDefault();
+                        adapter = link == null ? "No network" : link.SpeedBps switch
+                        {
+                            >= 1_000_000_000 => $"{link.Name} · {link.SpeedBps / 1e9:0.#} Gb/s",
+                            > 0 => $"{link.Name} · {link.SpeedBps / 1e6:0} Mb/s",
+                            _ => link.Name,
+                        };
+                    }
+                    Ui.Post(this, () =>
+                    {
+                        _diskText = disk;
+                        if (adapter != null) _adapterText = adapter;
+                    });
                 }
-                if (IsDisposed || !IsHandleCreated) return;
-                BeginInvoke(new Action(() =>
-                {
-                    _diskText = disk;
-                    if (adapter != null) _adapterText = adapter;
-                    _readingSystem = false;
-                }));
+                catch (System.Net.NetworkInformation.NetworkInformationException) { }
+                /* Whatever happens, the next tick may read again: a failed read never stops the status bar for good. */
+                finally { _readingSystem = false; }
             });
         }
         if (_adapterText.Length > 0) parts.Add(_adapterText);
@@ -1002,7 +1008,7 @@ internal sealed partial class MainForm : Form
         icon.BalloonTipClosed += (_, _) => icon.Dispose();
         icon.ShowBalloonTip(10_000, due.Count == 1 ? "A certificate expires soon" : $"{due.Count} certificates expire soon",
             string.Join("\n", due.Take(4)) + (due.Count > 4 ? "\n…" : ""), ToolTipIcon.Warning);
-        _ = Task.Delay(TimeSpan.FromSeconds(30)).ContinueWith(_ => { if (!IsDisposed) BeginInvoke(new Action(icon.Dispose)); }, TaskScheduler.Default);
+        _ = Task.Delay(TimeSpan.FromSeconds(30)).ContinueWith(_ => Ui.Post(this, icon.Dispose), TaskScheduler.Default);
     }
 
     private void HideBanner() { _banner.Visible = false; _bannerUrl = null; }
@@ -1066,7 +1072,7 @@ internal sealed partial class MainForm : Form
                 icon.ShowBalloonTip(10_000, $"Config backup: {plan.Name}",
                     (changed > 0 ? $"{changed} changed" : "") + (changed > 0 && failed > 0 ? " · " : "") + (failed > 0 ? $"{failed} couldn't be read" : ""),
                     failed > 0 ? ToolTipIcon.Warning : ToolTipIcon.Info);
-                _ = Task.Delay(TimeSpan.FromSeconds(30)).ContinueWith(_ => { if (!IsDisposed) BeginInvoke(new Action(icon.Dispose)); }, TaskScheduler.Default);
+                _ = Task.Delay(TimeSpan.FromSeconds(30)).ContinueWith(_ => Ui.Post(this, icon.Dispose), TaskScheduler.Default);
             }
         }
         finally { _backupRunning = false; }
@@ -1143,8 +1149,8 @@ internal sealed partial class MainForm : Form
 
         if (_section == "Transfers")
         {
-            /* Moving rows repaint 5 times a second; counts, filters and the details panel twice a second. */
-            if (anyActive && _tick % 2 == 0) _table.Invalidate();
+            /* Rows whose figures changed repaint 5 times a second; counts, filters and the details panel twice a second, only when changed. */
+            if (anyActive && _tick % 2 == 0) _table.RefreshRows();
             if (_tick % 5 == 0) ApplyFilter();
         }
         if (_tick % 600 == 0) ClearFinished();
@@ -1203,8 +1209,10 @@ internal sealed partial class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        /* Anything waiting for an answer from this window stops waiting. */
+        _windowGone.Set();
         /* First: a tick after the window is gone would ask for a window that no longer exists. */
-        foreach (var t in new[] { _timer, _politeTimer, _backupTimer, _certTimer }) t.Stop();
+        foreach (var t in new[] { _timer, _politeTimer, _backupTimer, _certTimer }) { t.Stop(); t.Dispose(); }
         /* The lab server stops with the app, whichever bottom tab was showing. */
         _lab.Dispose();
         /* So does remote control: nobody stays connected to a PC whose VeraXfer is closed. */

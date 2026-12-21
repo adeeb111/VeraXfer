@@ -19,6 +19,8 @@ internal sealed class ChecksumDialog : Form
         BackColor = Theme.Surface;
         StartPosition = FormStartPosition.CenterParent;
         Ui.SizeTo(this, 800, 460);
+        _status.Height = LogicalToDeviceUnits(28);
+        _bar.Height = LogicalToDeviceUnits(34);
         MinimizeBox = false;
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);
@@ -116,9 +118,13 @@ internal sealed class ChecksumDialog : Form
             if (total == 0) return;
             var g = e.Graphics;
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            var bar = new RectangleF(0, 6, Math.Max(40, Width - 300), 8);
-            using (var empty = new SolidBrush(Theme.CellEmpty)) using (var p = Theme.Rounded(bar, 4)) g.FillPath(empty, p);
-            using var clip = Theme.Rounded(bar, 4);
+            int P(int v) => LogicalToDeviceUnits(v);
+            /* The counts beside the bar get the room their text needs at this scale. */
+            var text = $"{_ok} match · {_bad} different · {_missing} missing";
+            var textW = TextRenderer.MeasureText(text, Theme.Small).Width + P(14);
+            var bar = new RectangleF(0, P(6), Math.Max(P(40), Width - textW), P(8));
+            using (var empty = new SolidBrush(Theme.CellEmpty)) using (var p = Theme.Rounded(bar, P(4))) g.FillPath(empty, p);
+            using var clip = Theme.Rounded(bar, P(4));
             g.SetClip(clip);
             var x = bar.X;
             foreach (var (n, colour) in new[] { (_ok, Theme.Success), (_bad, Theme.Failure), (_missing, Theme.Muted) })
@@ -130,8 +136,7 @@ internal sealed class ChecksumDialog : Form
                 x += w;
             }
             g.ResetClip();
-            var text = $"{_ok} match · {_bad} different · {_missing} missing";
-            TextRenderer.DrawText(g, text, Theme.Small, new Point((int)bar.Right + 14, 2), Theme.Muted);
+            TextRenderer.DrawText(g, text, Theme.Small, new Point((int)bar.Right + P(14), P(2)), Theme.Muted);
         }
     }
 }

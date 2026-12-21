@@ -53,7 +53,7 @@ internal class PillButton : Button
     public PillKind Kind { get; set; } = PillKind.Secondary;
     public string? IconGlyph { get; set; }
     /// <summary>Icon only (narrow windows). The text stays as the accessible name and tooltip.</summary>
-    public bool Compact { get => _compact; set { if (_compact == value) return; _compact = value; Width = value ? 42 : PreferredWidthFor(); _tip.SetToolTip(this, value ? Text : null); Invalidate(); } }
+    public bool Compact { get => _compact; set { if (_compact == value) return; _compact = value; Width = value ? LogicalToDeviceUnits(42) : PreferredWidthFor(); _tip.SetToolTip(this, value ? Text : null); Invalidate(); } }
     private bool _compact;
     private static readonly ToolTip _tip = new();
 
@@ -62,9 +62,16 @@ internal class PillButton : Button
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
-        Height = 38;
+        Height = LogicalToDeviceUnits(38);
         Font = Theme.BodyStrong;
         Cursor = Cursors.Hand;
+    }
+
+    /// <summary>The shared tooltip must not keep a closed window's buttons alive.</summary>
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _tip.SetToolTip(this, null);
+        base.Dispose(disposing);
     }
 
     protected override void OnMouseEnter(EventArgs e) { Hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -75,7 +82,7 @@ internal class PillButton : Button
     protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
 
-    public int PreferredWidthFor() => TextRenderer.MeasureText(Text, Font).Width + 40 + (IconGlyph != null ? 22 : 0);
+    public int PreferredWidthFor() => TextRenderer.MeasureText(Text, Font).Width + LogicalToDeviceUnits(40 + (IconGlyph != null ? 22 : 0));
 
     protected Color ParentBack => Parent?.BackColor is { } c && c != Color.Transparent ? c : Theme.Background;
 
@@ -201,13 +208,15 @@ internal sealed class SegmentedToggle : Panel
     public SegmentedToggle(params string[] options)
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-        Size = new Size(72 * options.Length + 6, 38);
+        /* Sizes at 100%, grown with this screen's scale. */
+        int P(int v) => LogicalToDeviceUnits(v);
+        Size = new Size(P(72) * options.Length + P(6), P(38));
         BackColor = Theme.Background;
         _buttons = options.Select((o, i) => new SegButton { Text = o, On = i == 0, AccessibleName = "Show speeds in " + o }).ToArray();
         for (var i = 0; i < _buttons.Length; i++)
         {
             var index = i;
-            _buttons[i].SetBounds(3 + i * 72, 3, 72, Height - 6);
+            _buttons[i].SetBounds(P(3) + i * P(72), P(3), P(72), Height - P(6));
             _buttons[i].Click += (_, _) => SelectedIndex = index;
             Controls.Add(_buttons[i]);
         }

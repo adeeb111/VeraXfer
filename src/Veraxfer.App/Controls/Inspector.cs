@@ -152,11 +152,21 @@ internal sealed class InspectorForm : Form
             var atBottom = _story.TopIndex + visible >= _story.Items.Count - 1;
             _story.BeginUpdate();
             for (var i = from; i < story.Count; i++) _story.Items.Add($"{story[i].At:HH:mm:ss}|{story[i].Text}");
+            /* The last 200 lines, like the engine keeps: a long download never grows the list (or the re-measure on resize) without end. */
+            var over = _story.Items.Count - StoryLines;
+            if (over > 0)
+            {
+                var top = _story.TopIndex;
+                for (var i = 0; i < over; i++) _story.Items.RemoveAt(0);
+                if (!atBottom) _story.TopIndex = Math.Max(0, top - over);
+            }
             _story.EndUpdate();
             _lastShown = story[^1];
             if (atBottom) _story.TopIndex = Math.Max(0, _story.Items.Count - 1);
         }
     }
+
+    private const int StoryLines = 200;
 
     private int IndexOfLink(string? linkId)
     {

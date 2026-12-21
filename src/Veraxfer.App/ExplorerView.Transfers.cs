@@ -59,39 +59,43 @@ internal sealed partial class ExplorerView
         using var use = InUse(target);
         if (items.Count == 0) { _status.Text = "Select files or folders on the left, or drag them onto the server."; return; }
         var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
+        /* Asked before anything happens on the server: Cancel leaves it exactly as it was, with no empty folders. */
+        if (AfterCommands.Ask(this, new[] { p }) is not { } runAfter) return;
         try
         {
-            /* What goes where: each file with the server folder it belongs in. Links are never followed. */
-            var plan = new List<(FileInfo File, string RemoteDir)>();
-            void Walk(DirectoryInfo dir, string remoteDir, int depth)
+            /* What goes where: each file with the server folder it belongs in. Links are never followed.
+               Walked off the window's thread: up to 10,000 files on a slow disk would freeze it. */
+            _status.Text = "Reading the folders…";
+            var plan = await Task.Run(() =>
             {
-                if (depth > MaxDepth || plan.Count >= MaxFiles) return;
-                foreach (var f in dir.EnumerateFiles().Where(f => !LocalFiles.IsLink(f.FullName))) if (plan.Count < MaxFiles) plan.Add((f, remoteDir));
-                foreach (var d in dir.EnumerateDirectories().Where(d => d.LinkTarget == null && !d.Attributes.HasFlag(FileAttributes.ReparsePoint)))
-                    Walk(d, RemotePath.Combine(remoteDir, d.Name), depth + 1);
-            }
-            foreach (var item in items)
-            {
-                if (item is FileInfo f) plan.Add((f, folder));
-                else if (item is DirectoryInfo d && d.LinkTarget == null) Walk(d, RemotePath.Combine(folder, d.Name), 1);
-            }
-            if (plan.Count >= MaxFiles) _status.Text = $"Only the first {MaxFiles:N0} files are sent in one go.";
+                var found = new List<(FileInfo File, string RemoteDir)>();
+                void Walk(DirectoryInfo dir, string remoteDir, int depth)
+                {
+                    if (depth > MaxDepth || found.Count >= MaxFiles) return;
+                    foreach (var f in dir.EnumerateFiles().Where(f => !LocalFiles.IsLink(f.FullName))) if (found.Count < MaxFiles) found.Add((f, remoteDir));
+                    foreach (var d in dir.EnumerateDirectories().Where(d => d.LinkTarget == null && !d.Attributes.HasFlag(FileAttributes.ReparsePoint)))
+                        Walk(d, RemotePath.Combine(remoteDir, d.Name), depth + 1);
+                }
+                foreach (var item in items)
+                {
+                    if (item is FileInfo f) found.Add((f, folder));
+                    else if (item is DirectoryInfo d && d.LinkTarget == null) Walk(d, RemotePath.Combine(folder, d.Name), 1);
+                }
+                return found;
+            });
 
             /* Folders first, parents before children; each name is a single checked segment. */
             _status.Text = "Preparing folders on the server…";
             foreach (var dir in plan.Select(x => x.RemoteDir).Where(d => d != folder).Distinct().OrderBy(d => d.Count(c => c == '/')))
                 await target.CreateFolderAsync(dir, CancellationToken.None);
 
-            /* Names already on the server, per folder, for the conflict question. */
+            /* Names already on the server, per folder, for the conflict question; read before asking, so it can say how many there are. */
             var existing = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-            async Task<HashSet<string>> Names(string dir)
-            {
-                if (existing.TryGetValue(dir, out var known)) return known;
-                var list = await target.ListAsync(dir, CancellationToken.None);
-                return existing[dir] = list.Where(e => !e.IsDirectory).Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
-            }
+            foreach (var dir in plan.Select(x => x.RemoteDir).Distinct())
+                existing[dir] = (await target.ListAsync(dir, CancellationToken.None)).Where(e => !e.IsDirectory).Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+            var conflicts = plan.Select(x => existing[x.RemoteDir].Contains(x.File.Name)).ToArray();
+            if (plan.Count >= MaxFiles) _status.Text = $"Only the first {MaxFiles:N0} files are sent in one go.";
 
-            if (AfterCommands.Ask(this, new[] { p }) is not { } runAfter) return;
             /* Several files sent in one go show as one grid in the live view. */
             Guid? batch = plan.Count > 1 ? Guid.NewGuid() : null;
             var batchName = items.Count == 1 ? items[0].Name : $"{plan.Count} files";
@@ -101,11 +105,11 @@ internal sealed partial class ExplorerView
             for (var i = 0; i < plan.Count; i++)
             {
                 var (file, dir) = plan[i];
-                var names = await Names(dir);
+                var names = existing[dir];
                 string? remoteName = null;
                 if (names.Contains(file.Name))
                 {
-                    var choice = forAll ?? AskConflict(file.Name, upload: true, plan.Count - i - 1, out forAll);
+                    var choice = forAll ?? AskConflict(file.Name, upload: true, Later(conflicts, i), out forAll);
                     if (choice == Conflict.Skip) { skipped++; continue; }
                     if (choice == Conflict.KeepBoth) remoteName = FreeName(file.Name, names);
                 }
@@ -154,16 +158,17 @@ internal sealed partial class ExplorerView
             }
             if (plan.Count >= MaxFiles) _status.Text = $"Only the first {MaxFiles:N0} files are fetched in one go.";
 
+            var conflicts = plan.Select(x => File.Exists(SegmentedDownloader.PathInside(x.LocalDir, x.File.Name))).ToArray();
             Conflict? forAll = null;
             var added = 0;
             var skipped = 0;
             for (var i = 0; i < plan.Count; i++)
             {
                 var (file, dir) = plan[i];
-                if (File.Exists(SegmentedDownloader.PathInside(dir, file.Name)))
+                if (conflicts[i])
                 {
                     /* A file here is never overwritten: skip it, or keep both (the new one gets a (1) name). */
-                    var choice = forAll ?? AskConflict(file.Name, upload: false, plan.Count - i - 1, out forAll);
+                    var choice = forAll ?? AskConflict(file.Name, upload: false, Later(conflicts, i), out forAll);
                     if (choice == Conflict.Skip) { skipped++; continue; }
                 }
                 _manager.AddRemoteFetch(p, file.FullPath, dir);
@@ -187,19 +192,31 @@ internal sealed partial class ExplorerView
         }
     }
 
-    /// <summary>Lists the folder again once these uploads finish, only if the same server is still the open tab.</summary>
+    /// <summary>How many names after this one are taken too: what "Do this for the other …" counts.</summary>
+    private static int Later(bool[] conflicts, int index) => conflicts.Skip(index + 1).Count(c => c);
+
+    /// <summary>
+    /// Lists the folder again once these uploads finish, only if the same server is still the open tab. Woken by the
+    /// transfers themselves (JobChanged), never by a timer.
+    /// </summary>
     private void RefreshWhenDone(string folder, IDeliveryTarget target, IReadOnlyCollection<TransferJob>? only = null)
     {
-        var jobs = (only ?? _manager.Jobs.Where(j => j.Kind == JobKind.Upload && j.State is JobState.Queued or JobState.Running or JobState.Delivering).ToList()).ToList();
-        _ = Task.Run(async () =>
+        static bool Busy(TransferJob j) => j.State is JobState.Queued or JobState.Running or JobState.Delivering;
+        var jobs = (only ?? _manager.Jobs.Where(j => j.Kind == JobKind.Upload && Busy(j)).ToList()).ToHashSet();
+        var fired = 0;
+        EventHandler<TransferJob>? changed = null;
+        void Check()
         {
-            var deadline = DateTime.UtcNow.AddHours(6);
-            while (jobs.Any(j => j.State is JobState.Queued or JobState.Running or JobState.Delivering) && DateTime.UtcNow < deadline) await Task.Delay(1000);
-            if (IsHandleCreated) BeginInvoke(new Action(async () =>
+            if (jobs.Any(j => Busy(j) && !j.Removed) || Interlocked.Exchange(ref fired, 1) == 1) return;
+            _manager.JobChanged -= changed;
+            Ui.Post(this, async () =>
             {
                 if (_target == target && _remotePath.Text == folder) await LoadRemoteAsync(folder);
-            }));
-        });
+            });
+        }
+        changed = (_, j) => { if (jobs.Contains(j)) Check(); };
+        _manager.JobChanged += changed;
+        Check();
     }
 
     /// <summary>The name is taken: replace (uploads only; the old file is backed up if the server is set to), skip, or keep both.</summary>

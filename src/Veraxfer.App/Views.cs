@@ -54,8 +54,29 @@ internal static class Ui
             var room = p.ClientSize.Width - p.Padding.Horizontal - l.Margin.Horizontal;
             if (room > 100) l.MaximumSize = new Size(Math.Min(l.LogicalToDeviceUnits(760), room), 0);
         }
-        l.ParentChanged += (_, _) => { if (l.Parent is { } p) p.ClientSizeChanged += (_, _) => Fit(); Fit(); };
+        /* Follows only its current parent: moved or removed, it lets go of the old one, so a rebuilt list leaves no handlers behind. */
+        Control? following = null;
+        void Resized(object? sender, EventArgs e) => Fit();
+        void Follow(Control? parent)
+        {
+            if (following != null) following.ClientSizeChanged -= Resized;
+            following = parent;
+            if (following != null) following.ClientSizeChanged += Resized;
+        }
+        l.ParentChanged += (_, _) => { Follow(l.Parent); Fit(); };
+        l.Disposed += (_, _) => Follow(null);
         return l;
+    }
+
+    /// <summary>
+    /// Runs this on the control's thread from any thread. Does nothing once the window is gone (closing, or closed
+    /// between the check and the call), so a late answer from the network never throws on a dead window.
+    /// </summary>
+    public static void Post(Control c, Action a)
+    {
+        if (c.IsDisposed || c.Disposing || !c.IsHandleCreated) return;
+        try { c.BeginInvoke(a); }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { }
     }
 
     /// <summary>Sizes a window given for 100% to this screen's scale, never larger than the screen.</summary>
@@ -249,7 +270,7 @@ internal sealed class NetworkView : Panel
             foreach (Control c in _links.Controls) if (c is Panel) c.Width = RowWidth;
             foreach (Control c in stack.Controls) if (c is Label l && l.Font == Theme.Small) l.MaximumSize = new Size(RowWidth, 0);
         };
-        _manager.Links.LinksChanged += (_, _) => { if (IsHandleCreated) BeginInvoke(new Action(RebuildLinks)); };
+        _manager.Links.LinksChanged += (_, _) => Ui.Post(this, RebuildLinks);
         RebuildLinks();
     }
 
@@ -492,7 +513,7 @@ internal sealed partial class ExplorerView : Panel
         var middle = BuildMiddle();
         var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Theme.Background, Padding = new Padding(0, 8, 0, 8) };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, P(76)));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         localPane.Margin = remotePane.Margin = new Padding(0);
@@ -501,6 +522,7 @@ internal sealed partial class ExplorerView : Panel
         grid.Controls.Add(middle, 1, 0);
         grid.Controls.Add(remotePane, 2, 0);
 
+        _localFooter.Height = _remoteFooter.Height = P(30);
         _local.DoubleClick += (_, _) =>
         {
             if (_local.SelectedItems.Count == 1 && _local.SelectedItems[0].Tag is DirectoryInfo dir) LoadLocal(dir.FullName);
@@ -522,6 +544,9 @@ internal sealed partial class ExplorerView : Panel
         VisibleChanged += (_, _) => { if (Visible) RenderTabs(); };
         LoadLocal(_localPath.Text);
     }
+
+    /// <summary>Pixels at 100% scale, grown with this screen's scale.</summary>
+    private int P(int v) => LogicalToDeviceUnits(v);
 
     /// <summary>Name takes what is left; Size, Modified and Rights keep fixed widths, so they are never cut off.</summary>
     private static void FitColumns(ListView list)
@@ -547,49 +572,49 @@ internal sealed partial class ExplorerView : Panel
 
     private Panel BuildLocalHeader()
     {
-        var head = new Panel { Height = 54, BackColor = Theme.Surface };
-        var title = new Label { Text = Glyph.Pc, Font = Theme.Icon, ForeColor = Theme.Muted, AutoSize = false, Size = new Size(22, 38), TextAlign = ContentAlignment.MiddleCenter, BackColor = Theme.Surface };
+        var head = new Panel { Height = P(54), BackColor = Theme.Surface };
+        var title = new Label { Text = Glyph.Pc, Font = Theme.Icon, ForeColor = Theme.Muted, AutoSize = false, Size = new Size(P(22), P(38)), TextAlign = ContentAlignment.MiddleCenter, BackColor = Theme.Surface };
         var name = new Label { Text = "This PC", Font = Theme.BodyStrong, ForeColor = Theme.Text, AutoSize = true, BackColor = Theme.Surface };
         var up = IconButton(Glyph.Up, "Up one folder (Backspace)");
         up.Click += (_, _) => LocalUp();
         _localPath.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; LoadLocal(_localPath.Text); } };
         var path = new RoundedInput(_localPath);
-        var filter = new RoundedInput(_localFilter) { Width = 110 };
+        var filter = new RoundedInput(_localFilter) { Width = P(110) };
         head.Controls.AddRange(new Control[] { title, name, up, path, filter });
         head.Resize += (_, _) =>
         {
-            title.Location = new Point(10, 8);
-            name.Location = new Point(34, 18);
-            up.Location = new Point(name.Right + 10, 8);
-            var fw = head.Width < 470 ? 84 : 110;
-            filter.SetBounds(head.Width - fw - 10, 8, fw, 38);
-            path.SetBounds(up.Right + 6, 8, Math.Max(60, filter.Left - up.Right - 12), 38);
+            title.Location = new Point(P(10), P(8));
+            name.Location = new Point(P(34), P(18));
+            up.Location = new Point(name.Right + P(10), P(8));
+            var fw = head.Width < P(470) ? P(84) : P(110);
+            filter.SetBounds(head.Width - fw - P(10), P(8), fw, P(38));
+            path.SetBounds(up.Right + P(6), P(8), Math.Max(P(60), filter.Left - up.Right - P(12)), P(38));
         };
         return head;
     }
 
     private Panel BuildRemoteHeader()
     {
-        var head = new Panel { Height = 54, BackColor = Theme.Surface };
-        var icon = new Label { Text = Glyph.Server, Font = Theme.Icon, ForeColor = Theme.Accent, AutoSize = false, Size = new Size(22, 38), TextAlign = ContentAlignment.MiddleCenter, BackColor = Theme.Surface };
+        var head = new Panel { Height = P(54), BackColor = Theme.Surface };
+        var icon = new Label { Text = Glyph.Server, Font = Theme.Icon, ForeColor = Theme.Accent, AutoSize = false, Size = new Size(P(22), P(38)), TextAlign = ContentAlignment.MiddleCenter, BackColor = Theme.Surface };
         var up = IconButton(Glyph.Up, "Up one folder (Backspace)");
         up.Click += async (_, _) => await LoadRemoteAsync(RemotePath.Folder(_remotePath.Text));
         _remotePath.KeyDown += async (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await LoadRemoteAsync(_remotePath.Text); } };
         var path = new RoundedInput(_remotePath);
         var star = IconButton(Glyph.Star, "Bookmarks on this server");
         star.Click += (_, _) => ShowBookmarks(star);
-        var filter = new RoundedInput(_remoteFilter) { Width = 110 };
+        var filter = new RoundedInput(_remoteFilter) { Width = P(110) };
         head.Controls.AddRange(new Control[] { icon, _remoteName, up, path, star, filter });
         void Lay()
         {
-            icon.Location = new Point(10, 8);
-            var nameW = Math.Min(140, TextRenderer.MeasureText(_remoteName.Text, _remoteName.Font).Width + 4);
-            _remoteName.SetBounds(34, 8, nameW, 38);
-            up.Location = new Point(_remoteName.Right + 8, 8);
-            var fw = head.Width < 470 ? 84 : 110;
-            filter.SetBounds(head.Width - fw - 10, 8, fw, 38);
-            star.Location = new Point(filter.Left - star.Width - 6, 8);
-            path.SetBounds(up.Right + 6, 8, Math.Max(60, star.Left - up.Right - 12), 38);
+            icon.Location = new Point(P(10), P(8));
+            var nameW = Math.Min(P(140), TextRenderer.MeasureText(_remoteName.Text, _remoteName.Font).Width + 4);
+            _remoteName.SetBounds(P(34), P(8), nameW, P(38));
+            up.Location = new Point(_remoteName.Right + P(8), P(8));
+            var fw = head.Width < P(470) ? P(84) : P(110);
+            filter.SetBounds(head.Width - fw - P(10), P(8), fw, P(38));
+            star.Location = new Point(filter.Left - star.Width - P(6), P(8));
+            path.SetBounds(up.Right + P(6), P(8), Math.Max(P(60), star.Left - up.Right - P(12)), P(38));
         }
         head.Resize += (_, _) => Lay();
         _remoteName.TextChanged += (_, _) => Lay();
@@ -598,8 +623,8 @@ internal sealed partial class ExplorerView : Panel
 
     private static PillButton IconButton(string glyph, string tip)
     {
-        var b = new PillButton { Text = tip, IconGlyph = glyph, Height = 38, Compact = true, BackColor = Theme.Surface };
-        b.Width = 38;
+        var b = new PillButton { Text = tip, IconGlyph = glyph, Compact = true, BackColor = Theme.Surface };
+        b.Width = b.Height = b.LogicalToDeviceUnits(38);
         return b;
     }
 
@@ -638,7 +663,7 @@ internal sealed partial class ExplorerView : Panel
             });
             menu.Show(more, new Point(more.Width, 0));
         };
-        var line = new Panel { Size = new Size(28, 1), BackColor = Theme.Border };
+        var line = new Panel { Size = new Size(P(28), 1), BackColor = Theme.Border };
         var stack = new Control[] { upload, upLabel, download, downLabel, line, compare, sync, term, more };
         foreach (var c in stack) { c.BackColor = c == line ? Theme.Border : Theme.Background; col.Controls.Add(c); }
         col.Resize += (_, _) =>
@@ -657,11 +682,12 @@ internal sealed partial class ExplorerView : Panel
                 new[] { 6, 0, 10, 0, 0, 6, 6, 6, 0 },
                 new[] { 6, 0, 10, 0, 0, 0, 0, 0, 0 },
             };
+            /* Sizes at 100%, grown with this screen's scale. */
             var pick = 0;
-            while (pick < layouts.Length - 1 && layouts[pick].Sum() + spacing[pick].Sum() + 16 > col.Height) pick++;
-            var heights = layouts[pick];
-            var gaps = spacing[pick];
-            var y = Math.Max(8, (col.Height - heights.Sum() - gaps.Sum()) / 2);
+            while (pick < layouts.Length - 1 && P(layouts[pick].Sum() + spacing[pick].Sum() + 16) > col.Height) pick++;
+            var heights = layouts[pick].Select(h => h == 1 ? 1 : P(h)).ToArray();
+            var gaps = spacing[pick].Select(P).ToArray();
+            var y = Math.Max(P(8), (col.Height - heights.Sum() - gaps.Sum()) / 2);
             for (var i = 0; i < stack.Length; i++)
             {
                 var c = stack[i];
@@ -954,7 +980,7 @@ internal sealed class HistoryView : Panel
         Enable();
         Controls.Add(Ui.Card(_list));
         Controls.Add(buttons);
-        _manager.History.Changed += (_, _) => { if (IsHandleCreated) BeginInvoke(new Action(Reload)); };
+        _manager.History.Changed += (_, _) => Ui.Post(this, Reload);
         Reload();
     }
 

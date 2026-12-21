@@ -88,7 +88,7 @@ internal sealed class StoreDialog : FormDialog
                 if (string.IsNullOrWhiteSpace(line) || IsDisposed) return;
                 /* winget draws progress bars with \r; only the last state of a line is kept. */
                 var text = line.Split('\r').Last().Trim();
-                if (text.Length > 0) BeginInvoke(new Action(() => { if (!IsDisposed) _log.AppendText(text + Environment.NewLine); }));
+                if (text.Length > 0) Ui.Post(this, () => { if (!IsDisposed) _log.AppendText(text + Environment.NewLine); });
             }
             _running.OutputDataReceived += (_, e) => Show(e.Data);
             _running.ErrorDataReceived += (_, e) => Show(e.Data);

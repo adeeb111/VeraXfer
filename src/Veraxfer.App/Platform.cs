@@ -92,6 +92,19 @@ internal sealed class DpapiSecretStore : ISecretStore
     /* Removals asked for while the vault was locked and the person didn't unlock: done at the next unlock. */
     private readonly HashSet<string> _removeLater = new();
 
+    /// <summary>
+    /// Whether a password is saved under this name, without asking for the master password: a locked vault answers
+    /// from the names it keeps beside the sealed values. A vault written before it kept names answers "maybe" (true).
+    /// </summary>
+    public bool Contains(string key)
+    {
+        lock (_lock)
+        {
+            if (_envelope != null && _key == null) return _envelope.Keys?.Contains(key) ?? true;
+            return _values.ContainsKey(key);
+        }
+    }
+
     public string? Get(string key)
     {
         if (KnownAbsent(key)) return null;
@@ -323,6 +336,17 @@ internal static class Shell
         var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
         var psi = new System.Diagnostics.ProcessStartInfo(explorer) { UseShellExecute = false };
         psi.ArgumentList.Add("/select,");
+        psi.ArgumentList.Add(full);
+        System.Diagnostics.Process.Start(psi)?.Dispose();
+    }
+
+    /// <summary>Opens a folder in Explorer. Only an existing, fully qualified local folder is passed.</summary>
+    public static void OpenFolder(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (!Directory.Exists(full)) return;
+        var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        var psi = new System.Diagnostics.ProcessStartInfo(explorer) { UseShellExecute = false };
         psi.ArgumentList.Add(full);
         System.Diagnostics.Process.Start(psi)?.Dispose();
     }
