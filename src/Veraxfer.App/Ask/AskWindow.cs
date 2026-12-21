@@ -54,9 +54,17 @@ internal sealed class AskWindow : Form
         BackColor = Theme.Background;
         Font = Theme.Body;
         var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
-        ClientSize = new Size(Math.Min(LogicalToDeviceUnits(600), wa.Width - LogicalToDeviceUnits(48)), Math.Min(LogicalToDeviceUnits(760), wa.Height - LogicalToDeviceUnits(48)));
         MinimumSize = new Size(LogicalToDeviceUnits(380), LogicalToDeviceUnits(460));
-        Location = new Point(wa.Right - Width - LogicalToDeviceUnits(24), wa.Bottom - Height - LogicalToDeviceUnits(24));
+        /* where the person left it, if that is still on a screen; otherwise in the corner */
+        var kept = _manager.Settings.AskWindow;
+        var was = kept is { Length: 4 } ? new Rectangle(kept[0], kept[1], kept[2], kept[3]) : Rectangle.Empty;
+        if (was.Width >= MinimumSize.Width && was.Height >= MinimumSize.Height && Screen.AllScreens.Any(sc => sc.WorkingArea.Contains(was)))
+            Bounds = was;
+        else
+        {
+            ClientSize = new Size(Math.Min(LogicalToDeviceUnits(600), wa.Width - LogicalToDeviceUnits(48)), Math.Min(LogicalToDeviceUnits(760), wa.Height - LogicalToDeviceUnits(48)));
+            Location = new Point(wa.Right - Width - LogicalToDeviceUnits(24), wa.Bottom - Height - LogicalToDeviceUnits(24));
+        }
         Theme.ApplyChrome(this, Theme.Background);
         _trim.Tick += (_, _) => { _trim.Stop(); _view?.Trim(); };
         _idle.Tick += (_, _) => { _idle.Stop(); Rest(); };
@@ -136,6 +144,10 @@ internal sealed class AskWindow : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         AskLog.Write("closed (" + e.CloseReason + ")");
+        var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        _manager.Settings.AskWindow = new[] { b.X, b.Y, b.Width, b.Height };
+        _manager.SaveSettings();
+        _closing.Cancel();
         base.OnFormClosed(e);
         if (_open == this) _open = null;
         _idle.Stop();
@@ -183,7 +195,7 @@ internal sealed class AskWindow : Form
     {
         if (_view == null || _resting || IsDisposed) return;
         /* never while a call is answered or a start waits for Run */
-        if (_working > 0 || _showing != null) { _idle.Start(); return; }
+        if (_working > 0 || _showing != null || _phoneOn) { _idle.Start(); return; }
         _trim.Stop();
         CloseView();
         _resting = true;
@@ -215,7 +227,7 @@ internal sealed class AskWindow : Form
         /* a line to another app (a tool call) is short; its answers come the other way */
         if (raw.StartsWith("{\"t\":\"appLine\"", StringComparison.Ordinal) && raw.Length > 1_048_576) return;
         /* a model call carries what is sent to the model (the question and the parts of files found for it); everything else is short */
-        if (raw.Length > (raw.Contains("\"name\":\"model\"", StringComparison.Ordinal) ? 2_200_000 : raw.StartsWith("{\"t\":\"appLine\"", StringComparison.Ordinal) ? 1_048_576 : 20000)) return;
+        if (raw.Length > (raw.Contains("\"name\":\"model\"", StringComparison.Ordinal) ? 2_200_000 : raw.StartsWith("{\"t\":\"appLine\"", StringComparison.Ordinal) ? 1_048_576 : raw.Contains("\"name\":\"tg\"", StringComparison.Ordinal) ? 70000 : 20000)) return;
         JsonObject? m;
         try { m = JsonNode.Parse(raw) as JsonObject; }
         catch (JsonException) { return; }
@@ -226,7 +238,10 @@ internal sealed class AskWindow : Form
         if (t == "appClose") { if (_links.Remove(S(m, "id"), out var gone)) gone.Dispose(); return; }
         if (t == "voice") { VoiceSwitch(m["on"] is JsonValue on && on.TryGetValue<bool>(out var b) && b); return; }
         if (t == "error") { AskLog.Write("page: " + new string(S(m, "text").Where(c => !char.IsControl(c)).Take(300).ToArray())); return; }
+        if (t == "phone") { _phoneOn = m["on"] is JsonValue pv && pv.TryGetValue<bool>(out var pb) && pb; AskLog.Write(_phoneOn ? "phone: answering" : "phone: off"); return; }
         if (t != "call") return;
+        /* the phone's long wait for messages is not work in progress: it is always there while the phone is on */
+        if (S(m, "name") == "tg") { _ = TelegramAsync(m["id"], m["args"] as JsonObject ?? new JsonObject()); return; }
         _working++;
         var id = m["id"];
         var args = m["args"] as JsonObject ?? new JsonObject();
@@ -240,6 +255,7 @@ internal sealed class AskWindow : Form
             case "addModel": AddModel(id, args); return;
             case "voicePack": _ = VoicePackAsync(id); return;
             case "apps": Apps(id); return;
+            case "phone": Phone(id); return;
             case "appOpen": AppOpen(id, S(args, "id")); return;
             case "appYes": _ = AppYesAsync(id, S(args, "id"), S(args, "label")); return;
             case "read": Reply(id, ReadPart(args, out var part), part); return;
@@ -309,6 +325,7 @@ internal sealed class AskWindow : Form
             ["servers"] = new JsonArray(s.Destinations.Select(d => (JsonNode?)new JsonObject { ["name"] = d.Name, ["kind"] = d.Protocol.ToString(), ["host"] = d.Host }).ToArray()),
             ["files"] = files,
             ["apps"] = AppList(),
+            ["phone"] = PhoneLine.Set,
             ["transfers"] = status["transfers"]!.DeepClone(),
             ["history"] = status["history"]!.DeepClone(),
             ["colors"] = new JsonObject
@@ -503,6 +520,33 @@ internal sealed class AskWindow : Form
         if (yes && _links.TryGetValue(appId, out var still) && still == link) link.Gate.Yes();
         AskLog.Write($"app {link.App.Name}: {(yes ? "a change allowed" : "a change refused")}");
         Reply(id, yes, yes ? "" : "Not now.");
+    }
+
+    // ---- Ask on the phone (mindbot/channels, Telegram): VeraXfer keeps the bot's token and makes the requests --------------
+
+    private bool _phoneOn;
+    private readonly CancellationTokenSource _closing = new();
+    private PhoneWire? _phoneOnce;
+    private PhoneWire PhoneLine => _phoneOnce ??= new PhoneWire(_manager.Secrets);
+
+    private void Phone(JsonNode? id)
+    {
+        using var d = new PhoneDialog(PhoneLine);
+        d.ShowDialog(this);
+        Reply(id, true, new JsonObject { ["on"] = PhoneLine.Set, ["changed"] = d.Changed });
+    }
+
+    private async Task TelegramAsync(JsonNode? id, JsonObject args)
+    {
+        JsonObject answer;
+        try
+        {
+            var (status, body) = await PhoneLine.CallAsync(S(args, "method"), S(args, "body"), _closing.Token);
+            answer = new JsonObject { ["t"] = "reply", ["id"] = id?.DeepClone(), ["ok"] = true, ["data"] = new JsonObject { ["status"] = status, ["body"] = body } };
+        }
+        catch (PhoneWireException ex) { answer = new JsonObject { ["t"] = "reply", ["id"] = id?.DeepClone(), ["ok"] = false, ["data"] = ex.Message }; }
+        catch (OperationCanceledException) { return; }
+        if (!IsDisposed) Post(answer);
     }
 
     private const int MaxRead = 4 * 1048576;

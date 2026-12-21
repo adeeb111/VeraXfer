@@ -54,13 +54,26 @@ public sealed class ModelWire
         return (new Uri($"http://{rest}/v1/{path}"), false);
     }
 
+    /// <summary>Whether a provider's key is saved on this PC (not only for this session).</summary>
+    public bool Saved(string provider) => _secrets is SecretBroker b && b.IsSaved(KeyName(provider));
+
+    /// <summary>Keeps the provider's key it has on this PC, or for this session only.</summary>
+    public void Remember(string provider, bool remember) { if (_secrets.Get(KeyName(provider)) is { Length: > 0 } k) Keep(_secrets, KeyName(provider), k, remember); }
+
+    /// <summary>Keeps a secret for this session, or on this PC too when the person ticked Remember (never otherwise).</summary>
+    internal static void Keep(ISecretStore secrets, string key, string? value, bool remember)
+    {
+        if (secrets is SecretBroker b) b.Keep(key, value, remember);
+        else secrets.Set(key, value);
+    }
+
     /// <summary>Keeps a provider's key, or lets it go when empty. It is never given back to the page.</summary>
-    public string? SetKey(string provider, string key)
+    public string? SetKey(string provider, string key, bool remember = false)
     {
         if (!Cloud.ContainsKey(provider)) return "That provider has no key.";
         key = key.Trim();
         if (key.Length > 0 && (key.Length > 400 || !key.All(c => c is > ' ' and <= '~'))) return "That doesn't look like a key.";
-        _secrets.Set(KeyName(provider), key.Length == 0 ? null : key);
+        Keep(_secrets, KeyName(provider), key.Length == 0 ? null : key, remember);
         return null;
     }
 

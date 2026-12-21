@@ -14,6 +14,7 @@ import { Models } from '../mindbot/models.js';
 import { VoicePack, ENGLISH, offlineRecognizer } from '../mindbot/speech.js';
 import { ConnectedApps } from '../mindbot/apps.js';
 import { Team } from '../mindbot/bots.js';
+import { Channel, telegram } from '../mindbot/channels.js';
 import { askBot, fileIn } from '../../src/Veraxfer.App/assets/ask/veraxferask.js';
 
 type Msg = Record<string, any>;
@@ -111,6 +112,21 @@ async function docsFor(q: string, files: string[]) {
   } catch { return []; }
 }
 
+/* ---------------------------------------------------------------- the phone */
+/* a stand-in in the shape of a bot token: the real one stays in VeraXfer */
+const PHONE_STAND_IN = '1000000000:' + 'x'.repeat(35);
+let phoneListen = () => {};
+/* telling, teaching or taking back is done at the PC; from the phone only questions and looking */
+const KEEPS = /^\s*(?:(?:please|hey|ok|okay)[, ]+)*(?:remember|note|forget|don'?t forget|call (?:me|yourself)|my name is|when i (?:ask|say)|from now on|always|never|that'?s (?:wrong|not right)|undo|correct|learn|teach)\b/i;
+const ASKS = /\?\s*$|^\s*(?:(?:please|hey|hi|ok|so)[, ]+)*(?:what|what's|why|how|where|when|who|which|is|are|was|were|does|do|did|has|have|can|could|will|would|should|show|list|check|tell|give|status|explain)\b/i;
+async function fromPhone(text: string, bot: any): Promise<string> {
+  if (KEEPS.test(text) || !ASKS.test(text)) return 'From the phone I only answer questions. Tell or teach me things at the PC.';
+  const r = await bot.respond(text, {});
+  if (r?.kind === 'plan' || r?.kind === 'shell' || r?.kind === 'written') return 'That would start something, which only happens at the PC after you press Run there.';
+  const t = String(mindbot.replyText(r) ?? '').trim();
+  return t || 'I have nothing to say to that.';
+}
+
 /* ---------------------------------------------------------------- the window */
 (async () => {
   const reg = await call('registry', {}, 30000);
@@ -174,8 +190,8 @@ async function docsFor(q: string, files: string[]) {
       if (r.data.put) { const p = models.put(r.data.put); if ('entry' in p) { models.use.all = p.entry.id; models.save(); } }
       ui.drawModels();
     })(); },
-    onSettingsChange: (st: any) => tell({ t: 'voice', on: !!st.voice }),
-    hostCapabilities: { externalAgents: true },
+    onSettingsChange: (st: any) => { tell({ t: 'voice', on: !!st.voice }); phoneListen(); },
+    hostCapabilities: { externalAgents: true, connectedChannels: true },
     connect: async (text: string) => {
       if (!ui.permissions.isAllowed('externalAgents')) return { kind: 'say', text: 'Turn on External agents in Settings to let Ask use your other apps.' } as any;
       if (!apps.list().length) return { kind: 'say', text: 'No apps yet. Press "Apps Ask can use" below to add one.' } as any;
@@ -199,6 +215,43 @@ async function docsFor(q: string, files: string[]) {
     },
   } as any);
   say = t => ui.note('', t);
+  /* the phone (Telegram, through the person's own bot): VeraXfer keeps the token and makes the requests, so the page holds
+     only a stand-in; from the phone Ask only looks */
+  const tg = telegram(PHONE_STAND_IN, { fetch: (async (url: string, init?: RequestInit) => {
+    const r = await call('tg', { method: String(url).split('/').pop(), body: typeof init?.body === 'string' ? init.body : '{}' }, 70000);
+    if (!r.ok) throw new Error(typeof r.data === 'string' ? r.data : 'Telegram was not reached.');
+    return new Response(r.data.body, { status: r.data.status, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch });
+  let phoneSaid = '';
+  const channel = new Channel({
+    provider: tg, store: localStorage, key: 'veraxferask.phone',
+    answer: (text: string) => fromPhone(text, ab.bot),
+    change: st => {
+      const line = st.state === 'pairing' && st.code && st.account ? `Send ${st.code} to ${st.account ?? 'your bot'} from your phone, within 10 minutes. Ask answers only that phone.`
+        : st.state === 'waiting' && st.with ? `Ask answers ${st.with} on Telegram while this window is open.`
+        : st.state === 'refused' ? `Telegram: ${st.note ?? 'refused'}` : '';
+      if (line && line !== phoneSaid) { phoneSaid = line; ui.note('', line); }
+      if (st.state === 'trouble' && st.note) tell({ t: 'error', text: `phone: ${st.note}` });
+    },
+  });
+  let phoneSet = !!registry.phone;
+  const phoneOn = async () => {
+    const want = phoneSet && ui.permissions.isAllowed('connectedChannels');
+    if (want && !channel.state().on) { channel.start(); tell({ t: 'phone', on: true }); if (!channel.state().with && !paired()) channel.pair(); }
+    else if (!want && channel.state().on) { await channel.stop(); tell({ t: 'phone', on: false }); phoneSaid = ''; }
+  };
+  const paired = () => { try { return !!JSON.parse(localStorage.getItem('veraxferask.phone') ?? '{}').chat; } catch { return false; } };
+  phoneListen = () => void phoneOn();
+  void phoneOn();
+  document.getElementById('phone')?.addEventListener('click', async () => {
+    const r = await call('phone', {}, 600000);
+    if (!r.ok || !r.data.changed) return;
+    await channel.stop(); tell({ t: 'phone', on: false }); phoneSaid = '';
+    channel.unpair();
+    phoneSet = !!r.data.on;
+    if (phoneSet && !ui.permissions.isAllowed('connectedChannels')) ui.note('', 'Turn on Connected channels in Settings, and Ask starts answering your phone.');
+    await phoneOn();
+  });
   document.getElementById('apps')?.addEventListener('click', async () => {
     const r = await call('apps', {}, 600000);
     if (r.ok) await connectApps(r.data);
@@ -206,7 +259,7 @@ async function docsFor(q: string, files: string[]) {
   /* VeraXfer's look, not Windows' dark setting: the shell carries its own colours, so they go on it */
   appColours(ui.root, registry.colors);
   const bg = /^#([0-9a-f]{6})$/i.exec(registry.colors?.bg || '');
-  if (bg) { const n = parseInt(bg[1], 16); ui.root.dataset.theme = ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 > 128 ? 'light' : 'dark'; }
+  if (bg) { const n = parseInt(bg[1], 16); ui.root.dataset.theme = ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 > 128 ? 'light' : 'dark'; document.documentElement.style.colorScheme = ui.root.dataset.theme; }
   tell({ t: 'ready', ms: Math.round(performance.now()) });
   tell({ t: 'voice', on: !!ui.settings().voice });
   const box = target.querySelector('textarea');

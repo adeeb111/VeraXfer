@@ -30,6 +30,7 @@ internal sealed class AddModelDialog : FormDialog
     private readonly ModelWire _wire;
     private readonly ComboBox _provider, _model;
     private readonly TextBox _base, _key, _priceIn, _priceOut, _budget;
+    private readonly CheckBox _remember;
     private readonly Label _keyNote, _listNote;
     private readonly ListBox _have;
     private readonly Dictionary<string, (double In, double Out)> _offeredPrices = new(StringComparer.Ordinal);
@@ -50,6 +51,7 @@ internal sealed class AddModelDialog : FormDialog
         _base = Field("Address", new TextField { Width = 400, PlaceholderText = "http://127.0.0.1:11434" });
         _key = Field("Key", new TextField { Width = 400, UseSystemPasswordChar = true, PlaceholderText = "Paste the provider's API key" });
         _key.AccessibleName = "API key";
+        _remember = Field("", new CheckBox { Text = "Remember on this PC (encrypted for your Windows account)", AutoSize = true, BackColor = Theme.Surface });
         _keyNote = Field("", new Label { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, BackColor = Theme.Surface });
         _model = Field("Model", new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, Width = 400 });
         var list = Ui.Button("List the models", width: 150);
@@ -82,7 +84,9 @@ internal sealed class AddModelDialog : FormDialog
         _base.Text = p.Local ? p.Base! : "";
         _key.Enabled = !p.Local;
         _key.Text = "";
-        _keyNote.Text = p.Local ? "Nothing leaves this PC." : _wire.Keys().Contains(p.Id) ? "A key is kept for " + ModelWire.Names[p.Id] + ". Leave this empty to keep it." : "Kept with your server passwords, encrypted for your Windows account.";
+        _remember.Enabled = !p.Local;
+        _remember.Checked = !p.Local && _wire.Saved(p.Id);
+        _keyNote.Text = p.Local ? "Nothing leaves this PC." : _wire.Keys().Contains(p.Id) ? "A key is kept for " + ModelWire.Names[p.Id] + ". Leave this empty to keep it." : "Kept until VeraXfer closes, or on this PC if you tick Remember.";
         _priceIn.Enabled = _priceOut.Enabled = _budget.Enabled = !p.Local;
         _model.Items.Clear();
         _listNote.Text = "";
@@ -92,7 +96,7 @@ internal sealed class AddModelDialog : FormDialog
     private async Task ListAsync()
     {
         var p = Providers[_provider.SelectedIndex];
-        if (!p.Local && _key.Text.Trim().Length > 0 && _wire.SetKey(p.Id, _key.Text) is { } bad) { _listNote.Text = bad; return; }
+        if (!p.Local && _key.Text.Trim().Length > 0 && _wire.SetKey(p.Id, _key.Text, _remember.Checked) is { } bad) { _listNote.Text = bad; return; }
         _listNote.Text = "Asking…";
         try
         {
@@ -151,8 +155,9 @@ internal sealed class AddModelDialog : FormDialog
             static bool Num(string s, out double v) => double.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v > 0 && v < 100000;
             if (!Num(_priceIn.Text, out var pin) || !Num(_priceOut.Text, out var pout)) return Fail("Fill in what it costs (USD per million tokens), so it can stay inside your budget.", out message);
             if (!Num(_budget.Text, out var budget)) return Fail("Set a monthly budget in USD.", out message);
-            if (_key.Text.Trim().Length > 0 && _wire.SetKey(p.Id, _key.Text) is { } bad) return Fail(bad, out message);
+            if (_key.Text.Trim().Length > 0 && _wire.SetKey(p.Id, _key.Text, _remember.Checked) is { } bad) return Fail(bad, out message);
             if (!_wire.Keys().Contains(p.Id)) return Fail("Paste the key for " + ModelWire.Names[p.Id] + ".", out message);
+            if (_key.Text.Trim().Length == 0 && _remember.Checked != _wire.Saved(p.Id)) _wire.Remember(p.Id, _remember.Checked);
             entry["priceIn"] = pin;
             entry["priceOut"] = pout;
             entry["budget"] = budget;

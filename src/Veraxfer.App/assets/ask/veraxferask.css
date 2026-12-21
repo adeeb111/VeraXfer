@@ -12,3 +12,22 @@ body { display: flex; flex-direction: column; background: var(--mb-bg, #f4f4f6);
 #mb-pane-ask > .mb-thread { overflow-y: auto; min-height: 0; padding-right: 4px; }
 .vx-link { border: 0; padding: 0; background: none; color: var(--mb-focus, #2457c5); font: inherit; cursor: pointer; text-decoration: underline; }
 .vx-fine:has(.vx-link) { padding-bottom: 0; }
+/* the message box gets its own full line; the pickers, Mic and Send sit under it */
+#mindbot .mb-form { display: grid; grid-template-columns: auto auto 1fr auto auto; grid-template-areas: "text text text text text" "model modes . mic send"; align-items: center; row-gap: 6px; padding: 10px 10px 8px 14px; border-radius: 18px; }
+#mindbot .mb-form textarea { grid-area: text; width: 100%; box-sizing: border-box; min-height: 44px; max-height: 160px; align-self: stretch; padding: 2px 4px; overflow-y: auto; scrollbar-width: thin; }
+#mindbot .mb-form .mb-model { grid-area: model; }
+#mindbot .mb-form .mb-modes { grid-area: modes; }
+#mindbot .mb-form [data-role="mic-btn"] { grid-area: mic; }
+#mindbot .mb-form [data-role="send-btn"] { grid-area: send; }
+/* controls and scrollbars follow VeraXfer's theme, not Windows' */
+.mb-shell[data-theme="light"], .mb-shell[data-theme="light"] * { color-scheme: light; }
+.mb-shell[data-theme="dark"], .mb-shell[data-theme="dark"] * { color-scheme: dark; }
+/* the model and mode menus open from the message box's left edge, so a narrow window never cuts them off */
+#mindbot .mb-form { position: relative; }
+#mindbot .mb-form .mode-pick { position: static; }
+#mindbot .mb-form .mode-list { left: 8px; max-width: calc(100% - 16px); }
+#mindbot .mb-form .mode-list { bottom: 48px; max-height: calc(100vh - 290px); overflow-y: auto; }
+@media (max-width: 520px) {
+  #mindbot .mb-form { grid-template-columns: auto auto 1fr auto; grid-template-areas: "text text text text" "model modes modes modes" ". . mic send"; }
+}
+#mindbot .mb-form [data-role="mic-btn"] { justify-self: end; }

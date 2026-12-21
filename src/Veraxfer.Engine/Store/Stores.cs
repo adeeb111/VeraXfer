@@ -279,6 +279,8 @@ public sealed class Settings
     public Agents.AgentAccess Agents { get; set; } = new();
     /// <summary>Other apps on this PC that Ask may use over MCP (none until the person adds one in Ask).</summary>
     public List<Agents.AskApp> AskApps { get; set; } = new();
+    /// <summary>Where Ask's window was left: x, y, width, height (null until it has been closed once).</summary>
+    public int[]? AskWindow { get; set; }
 
     public static Settings Load() => JsonFile.LoadOr(AppPaths.Settings, () => new Settings());
     public void Save() => JsonFile.Save(AppPaths.Settings, this);
