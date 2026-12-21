@@ -176,6 +176,78 @@ public sealed class AgentTests : IDisposable
     }
 
     [Fact]
+    public async Task A_download_can_be_delivered_to_your_servers_only()
+    {
+        var desk = Desk(AgentLevel.Act);
+        var no = await desk.CallAsync("download", Args(new { url = "https://example.com/files/c.zip", servers = new[] { "elsewhere" } }), default);
+        Assert.False(no.Ok);
+        Assert.Contains("no server 'elsewhere'", no.Text);
+        Assert.Empty(_manager.Jobs);
+        Assert.False((await desk.CallAsync("download", Args(new { url = "https://example.com/files/c.zip", servers = "box" }), default)).Ok);
+        var yes = await desk.CallAsync("download", Args(new { url = "https://example.com/files/c.zip", servers = new[] { "BOX" } }), default);
+        Assert.True(yes.Ok, yes.Text);
+        Assert.Contains("then deliver it to box", _asked[^1].What);
+        var job = Assert.Single(_manager.Jobs);
+        _manager.Pause(job);
+        Assert.Equal(new[] { "box" }, job.Request!.DeliverTo);
+    }
+
+    /// <summary>Serves one file over plain http on this PC, for a download that really runs.</summary>
+    private static (System.Net.HttpListener Listener, string Url) Serve(byte[] body)
+    {
+        var (listener, prefix) = TestHttp.Start(44000, 45000);
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                System.Net.HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync(); } catch (Exception) { return; }
+                ctx.Response.ContentLength64 = body.Length;
+                try { await ctx.Response.OutputStream.WriteAsync(body); } catch (Exception) { }
+                ctx.Response.Close();
+            }
+        });
+        return (listener, prefix + "fw/c.bin");
+    }
+
+    private static string Sha(byte[] b) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant();
+
+    [Fact]
+    public async Task Deliver_downloads_checks_delivers_and_keeps_the_old_copy()
+    {
+        var body = Encoding.UTF8.GetBytes("new firmware");
+        var (listener, url) = Serve(body);
+        using var _ = listener;
+        _server.Files["/up/c.bin"] = Encoding.UTF8.GetBytes("old firmware");
+        var desk = Desk(AgentLevel.Act, askFirst: false);
+        var r = await desk.CallAsync("download", Args(new { url, sha256 = Sha(body), servers = new[] { "box" } }), default);
+        Assert.True(r.Ok, r.Text);
+        var id = JsonNode.Parse(r.Text)!["id"]!.GetValue<string>();
+        var done = await desk.CallAsync("wait", Args(new { id, seconds = 60 }), default);
+        Assert.True("Completed" == JsonNode.Parse(done.Text)!["state"]!.GetValue<string>(), done.Text);
+        Assert.Equal("new firmware", Encoding.UTF8.GetString(_server.Files["/up/c.bin"]));
+        var backup = Assert.Single(_server.Files.Keys, k => k.StartsWith("/up/c.bin.bak-", StringComparison.Ordinal));
+        Assert.Equal("old firmware", Encoding.UTF8.GetString(_server.Files[backup]));
+        Assert.Equal(RemoteCheckLevel.Verified, Assert.Single(_manager.Jobs).Deliveries.Single().Check);
+    }
+
+    [Fact]
+    public async Task Deliver_sends_nothing_when_the_download_does_not_match()
+    {
+        var (listener, url) = Serve(Encoding.UTF8.GetBytes("tampered"));
+        using var _ = listener;
+        _server.Files["/up/c.bin"] = Encoding.UTF8.GetBytes("old firmware");
+        var desk = Desk(AgentLevel.Act, askFirst: false);
+        var r = await desk.CallAsync("download", Args(new { url, sha256 = Sha(Encoding.UTF8.GetBytes("genuine")), servers = new[] { "box" } }), default);
+        Assert.True(r.Ok, r.Text);
+        var id = JsonNode.Parse(r.Text)!["id"]!.GetValue<string>();
+        var done = await desk.CallAsync("wait", Args(new { id, seconds = 60 }), default);
+        Assert.NotEqual("Completed", JsonNode.Parse(done.Text)!["state"]!.GetValue<string>());
+        Assert.Equal(new[] { "/up/c.bin" }, _server.Files.Keys.ToArray());
+        Assert.Equal("old firmware", Encoding.UTF8.GetString(_server.Files["/up/c.bin"]));
+    }
+
+    [Fact]
     public async Task Verify_reads_only_the_download_folder_and_compares()
     {
         var desk = Desk(AgentLevel.Look);

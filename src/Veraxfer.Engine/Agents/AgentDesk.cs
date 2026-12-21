@@ -87,7 +87,7 @@ public sealed class AgentDesk
         new("history", "Finished transfers from VeraXfer's history, newest first: file, source, when, size, result, SHA-256 and where it was delivered.",
             AgentLevel.Look, Schema(Array.Empty<string>(), ("limit", "integer", $"At most this many (default 20, at most {MostListed})"))),
         new("download", "ACTS: downloads a file from an http(s) address into VeraXfer's download folder, with resume and several connections. With sha256 the file is kept only if it matches. Gives the transfer's id; follow it with wait. VeraXfer may ask the person first.",
-            AgentLevel.Act, Schema(new[] { "url" }, ("url", "string", "http or https address of the file"), ("sha256", "string", "The file's SHA-256, 64 hex characters (optional)"), ("name", "string", "File name to save as (optional; a name only, no folder)"))),
+            AgentLevel.Act, Schema(new[] { "url" }, ("url", "string", "http or https address of the file"), ("sha256", "string", "The file's SHA-256, 64 hex characters (optional)"), ("name", "string", "File name to save as (optional; a name only, no folder)"), ("servers", "array", "Server names from list_servers: after the download (and its SHA-256 check), the file is delivered there, checked on the server, and the copy it replaces kept as a backup if that server keeps backups (optional)"))),
         new("send", "ACTS: sends a file on this PC to one or more servers from list_servers, checked on the server afterwards. The file must be in VeraXfer's download folder (download puts files there). Gives the transfer's id. VeraXfer may ask the person first.",
             AgentLevel.Act, Schema(new[] { "file", "servers" }, ("file", "string", "Full path of the file"), ("servers", "array", "Server names from list_servers"), ("name", "string", "Name to give it on the servers (optional)"))),
         new("fetch", "ACTS: copies a file from a server in list_servers into VeraXfer's download folder. Gives the transfer's id. VeraXfer may ask the person first.",
@@ -264,10 +264,20 @@ public sealed class AgentDesk
         if (name != null && (name.Length == 0 || SegmentedDownloader.SafeName(name) != name))
             throw new AgentRefusedException("'name' must be a plain file name, with no folder and no characters Windows refuses.");
         var folder = _manager.Settings.DefaultFolder;
-        await AllowAsync(new AgentAction("download", $"Download {url.GetLeftPart(UriPartial.Path)}{(name != null ? $" as {name}" : "")} into {folder}{(sha != null ? ", kept only if its SHA-256 matches" : "")}"), ct);
+        List<string>? deliver = null;
+        if (a.ValueKind == JsonValueKind.Object && a.TryGetProperty("servers", out var sv) && sv.ValueKind != JsonValueKind.Null)
+        {
+            if (sv.ValueKind != JsonValueKind.Array || sv.GetArrayLength() is 0 or > 50) throw new AgentRefusedException("'servers' must be a list of 1 to 50 server names from list_servers.");
+            var asked = sv.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString()! : throw new AgentRefusedException("Each server must be a name.")).ToList();
+            deliver = (List<string>)(await _onAppThread(() => asked.Select(n => _manager.Destination(n)?.Name
+                ?? throw new AgentRefusedException($"VeraXfer has no server '{n}'. list_servers gives their names.")).Distinct().ToList()))!;
+        }
+        var then = deliver != null ? $", then deliver it to {string.Join(", ", deliver)}" : "";
+        await AllowAsync(new AgentAction("download", $"Download {url.GetLeftPart(UriPartial.Path)}{(name != null ? $" as {name}" : "")} into {folder}{(sha != null ? ", kept only if its SHA-256 matches" : "")}{then}"), ct);
         var job = (TransferJob)(await _onAppThread(() => _manager.AddDownload(new DownloadRequest
         {
             Url = url, OutputFolder = folder, FileName = name, ExpectedSha256 = sha?.ToLowerInvariant(), RequireSha256 = sha != null,
+            DeliverTo = deliver,
         })))!;
         return await App(() => Describe(job));
     }

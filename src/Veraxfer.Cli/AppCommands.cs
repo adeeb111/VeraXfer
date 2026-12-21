@@ -12,7 +12,7 @@ using Veraxfer.Engine.Agents;
 /// </summary>
 internal static class AppCommands
 {
-    public const int Ok = 0, Failed = 1, Usage = 2, Mismatch = 3, Paused = 4, NotRunning = 9, NotAllowed = 10;
+    public const int Ok = 0, Failed = 1, Usage = 2, Mismatch = 3, Paused = 4, Partly = 5, NotRunning = 9, NotAllowed = 10;
     private static readonly TimeSpan CallLimit = TimeSpan.FromMinutes(7);
 
     public static readonly Dictionary<string, string> Help = new(StringComparer.OrdinalIgnoreCase)
@@ -20,7 +20,8 @@ internal static class AppCommands
         ["tools"] = "vxcli tools [--json]\n  What VeraXfer lets agents and scripts do now (depends on Settings > AI apps and agents).",
         ["queue"] = "vxcli queue [--limit <n>] [--json]\n  The transfers in VeraXfer's list, newest first.",
         ["status"] = "vxcli status [<id>] [--json]\n  One transfer, or with no id: what is running, how fast and why, what failed, and the speed limit.",
-        ["download"] = "vxcli download <url> [--sha256 <hash>] [--name <file>] [--wait] [--json]\n  Add a download to VeraXfer's list. --wait follows it to the end (exit 0 done, 1 failed, 3 hash mismatch, 4 paused).",
+        ["download"] = "vxcli download <url> [--sha256 <hash>] [--name <file>] [--server <name>]... [--wait] [--json]\n  Add a download to VeraXfer's list. --wait follows it to the end (exit 0 done, 1 failed, 3 hash mismatch, 4 paused, 5 delivered to only some servers).",
+        ["deliver"] = "vxcli deliver <url> --server <name>... [--sha256 <hash>] [--name <file>] [--wait] [--json]\n  Download, check the SHA-256, deliver to your servers, check it there, and keep the copy it replaces as a backup (if that server keeps backups).\n  Nothing reaches a server unless the download matched. download --server does the same.",
         ["upload"] = "vxcli upload <file> --server <name>... [--name <file>] [--wait] [--json]\n  Send a file from VeraXfer's download folder to servers you added in VeraXfer, checked there afterwards. (send is the same.)",
         ["fetch"] = "vxcli fetch <server> <path> [--wait] [--json]\n  Copy a file from one of your servers into VeraXfer's download folder.",
         ["wait"] = "vxcli wait <id> [--seconds <n>] [--json]\n  Wait for a transfer to finish, fail or pause.",
@@ -58,6 +59,8 @@ internal static class AppCommands
         }
         string? One(string n) => opts.TryGetValue(n, out var l) ? l[^1] : null;
         var json = flags.Contains("--json") || command == "call";
+        /* Wrong usage is said before VeraXfer is looked for, so it never comes back as "not running". */
+        if (command == "deliver" && !opts.ContainsKey("--server")) return Wrong("Use: vxcli deliver <url> --server <name>.");
 
         var pipe = AgentPipe.Name(Process.GetCurrentProcess().SessionId);
         if (await AgentPipe.AskAsync(pipe, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(5), CancellationToken.None) == null)
@@ -104,7 +107,7 @@ internal static class AppCommands
                 var state = JsonNode.Parse(r.Text)?["state"]?.GetValue<string>();
                 if (state is "Running" or "Queued" or "Delivering" or "Verifying" or "Waiting") { if (!json && !flags.Contains("--quiet")) Console.Error.WriteLine("vxcli: " + Line(JsonNode.Parse(r.Text)!)); continue; }
                 Done(r, Line);
-                return state switch { "Completed" => Ok, "VerificationFailed" => Mismatch, "Paused" => Paused, _ => Failed };
+                return state switch { "Completed" => Ok, "VerificationFailed" => Mismatch, "Paused" => Paused, "PartlyDelivered" => Partly, _ => Failed };
             }
         }
 
@@ -127,10 +130,11 @@ internal static class AppCommands
                 return Done(await Call("diagnose", new JsonObject()), Diagnosis);
             case "servers":
                 return Done(await Call("list_servers", new JsonObject()), n => string.Join("\n", n.AsArray().Select(x => $"{x!["name"]}\t{x["kind"]}\t{x["address"]}\t{x["folder"]}")));
-            case "download":
+            case "download" or "deliver":
             {
-                if (pos.Count != 1) return Wrong("Use: vxcli download <url>.");
+                if (pos.Count != 1) return Wrong($"Use: vxcli {command} <url>.");
                 var a = new JsonObject { ["url"] = pos[0] };
+                if (opts.TryGetValue("--server", out var to)) a["servers"] = new JsonArray(to.Select(x => (JsonNode?)x).ToArray());
                 if (One("--sha256") is { } sha) a["sha256"] = sha;
                 if (One("--name") is { } name) a["name"] = name;
                 return await Follow(await Call("download", a));

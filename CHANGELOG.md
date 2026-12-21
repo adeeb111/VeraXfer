@@ -28,6 +28,8 @@
 - Each download or transfer they start waits for your yes. The question opens without taking the keyboard, and Allow works only after it has been in front of you for 1.5 seconds, so a key meant for another window never says yes.
 - Downloads go to your default folder. Files are sent only from there, and only to servers you added. On this PC only: no port, nothing over the network.
 - Settings › Copy setup for an AI app gives the lines to paste. The app runs `VeraXfer.exe --mcp`.
+- `vxcli` drives the running VeraXfer from a terminal, with the same tools and the same yes as agents.
+- `vxcli deliver <url> --server <name>`: download, check the SHA-256, deliver to your servers, check it there, and keep the copy it replaces. Nothing reaches a server unless the download matched. Agents can do the same with the download tool's `servers`.
 
 **Remote control** (not yet through an independent security test)
 - Several of your PCs in one window: see, type, paste. Straight between your PCs, encrypted, no account.
