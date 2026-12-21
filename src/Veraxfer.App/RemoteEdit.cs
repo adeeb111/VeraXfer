@@ -23,7 +23,6 @@ internal static class RemoteEdit
         Application.ApplicationExit += (_, _) => { lock (Sessions) { foreach (var s in Sessions) s.Dispose(); Sessions.Clear(); } };
     }
 
-    /// <summary>Files with a save that has not been handed to the transfer list yet (asked about before closing).</summary>
     /// <summary>
     /// Files whose last save hasn't reached the server: not handed over yet, or handed over to an upload that hasn't
     /// finished (still queued, running or failed).
@@ -72,9 +71,19 @@ internal static class RemoteEdit
 
         var dir = Path.Combine(AppPaths.Root, "edit", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
-        var local = SegmentedDownloader.PathInside(dir, entry.Name);
-        await target.DownloadAsync(entry.FullPath, local, null, CancellationToken.None);
-        var sha = (await HashVerifier.VerifyAsync(local, null, CancellationToken.None)).ActualSha256!;
+        string local, sha;
+        try
+        {
+            local = SegmentedDownloader.PathInside(dir, entry.Name);
+            await target.DownloadAsync(entry.FullPath, local, null, CancellationToken.None);
+            sha = (await HashVerifier.VerifyAsync(local, null, CancellationToken.None)).ActualSha256!;
+        }
+        catch
+        {
+            /* Nothing to edit: the empty or half-written copy goes with its folder. */
+            Session.RemoveFolder(dir);
+            throw;
+        }
         var session = new Session(owner, manager, JobManager.WithFolder(server, folder), entry.FullPath, entry.Name, dir, local, sha, entry.Size);
         lock (Sessions) Sessions.Add(session);
         session.LaunchEditor();
@@ -136,16 +145,25 @@ internal static class RemoteEdit
             catch (ObjectDisposedException) { }
         }
 
-        /// <summary>The "edit" verb where the file type has one (it never runs the file); Notepad otherwise.</summary>
+        /// <summary>
+        /// Notepad, unless the name says plain text: then the "edit" action of that kind of file (your own editor). The
+        /// extension comes from the server, so an unknown kind never reaches Windows' file actions.
+        /// </summary>
         public void LaunchEditor()
         {
-            try { Process.Start(new ProcessStartInfo(_local) { Verb = "edit", UseShellExecute = true }); }
-            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+            if (LocalNames.IsTextLike(_local))
             {
-                var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe")) { UseShellExecute = false };
-                psi.ArgumentList.Add(_local);
-                Process.Start(psi);
+                try
+                {
+                    Process.Start(new ProcessStartInfo(_local) { Verb = "edit", UseShellExecute = true })?.Dispose();
+                    return;
+                }
+                /* No editor registered for it: Notepad below. */
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
             }
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe")) { UseShellExecute = false };
+            psi.ArgumentList.Add(_local);
+            Process.Start(psi)?.Dispose();
         }
 
         private async Task SaveAsync()

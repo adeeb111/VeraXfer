@@ -106,6 +106,8 @@ public interface ISecretStore
     void Set(string key, string? value);
     /// <summary>Get the secret, asking the person if it is not known. Null when nobody can answer.</summary>
     string? Obtain(string key, string prompt) => Get(key);
+    /// <summary>Whether a secret is saved under this name. Never asks anybody: a locked store answers from the names it keeps.</summary>
+    bool Contains(string key) => Get(key) != null;
     /// <summary>The server refused this secret: forget the in-memory copy so the next attempt asks again.</summary>
     void Reject(string key) { }
 }
@@ -147,7 +149,8 @@ public sealed class SecretBroker : ISecretStore
         _saved.Set(key, remember ? value : null);
     }
 
-    public bool IsSaved(string key) => _saved.Get(key) != null;
+    /// <summary>Whether it is saved on disk. Never unlocks anything, so a list of servers can ask it freely.</summary>
+    public bool IsSaved(string key) => _saved.Contains(key);
 
     /// <summary>Removes the secret everywhere: memory and the encrypted store.</summary>
     public void Forget(string key)

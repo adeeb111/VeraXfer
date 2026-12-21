@@ -352,7 +352,7 @@ internal sealed class DiffDialog : Form
         MinimizeBox = true;
         var added = diff.Count(d => d.Kind == LineDiff.Kind.Added);
         var removed = diff.Count(d => d.Kind == LineDiff.Kind.Removed);
-        var box = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, Font = new Font("Consolas", 10f), BorderStyle = BorderStyle.None, BackColor = Theme.Surface, WordWrap = false };
+        var box = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, Font = Theme.Mono, BorderStyle = BorderStyle.None, BackColor = Theme.Surface, WordWrap = false };
         var onlyChanges = new CheckBox { Text = "Only changes (with 3 lines around)", Checked = true, AutoSize = true, Margin = new Padding(12, 6, 0, 0) };
         void Fill()
         {
@@ -526,6 +526,8 @@ internal sealed class ScriptRunDialog : Form
         FormClosing += (_, e) =>
         {
             if (_running == null) return;
+            /* Signing out, shutting down or the main window closing is never held up: the run is told to stop and the window goes. */
+            if (e.CloseReason != CloseReason.UserClosing) { _running.Cancel(); return; }
             e.Cancel = true;
             _closeWhenDone = true;
             _running.Cancel();
@@ -673,7 +675,7 @@ internal sealed class ScriptRunDialog : Form
         using var view = new Form();
         DevicePicker.Window(view, $"{r.Device} · {r.Note}", 820, 560);
         view.MinimizeBox = true;
-        var box = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, Font = new Font("Consolas", 10f), BorderStyle = BorderStyle.None, BackColor = Theme.Surface, WordWrap = false };
+        var box = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, Font = Theme.Mono, BorderStyle = BorderStyle.None, BackColor = Theme.Surface, WordWrap = false };
         box.Text = $"$ {r.Command}\n\n{(r.Output.Length > 0 ? r.Output : "(no output)")}";
         view.Controls.Add(Ui.Card(box));
         view.ShowDialog(this);

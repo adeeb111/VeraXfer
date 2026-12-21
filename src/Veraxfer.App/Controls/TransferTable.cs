@@ -57,8 +57,15 @@ internal sealed class TransferTable : Control
     /// <summary>The rows to show (already filtered and ordered); keeps the selection when its transfer is still there.</summary>
     public void SetRows(IReadOnlyList<TransferJob> rows, bool filtered)
     {
+        /* The same rows as before: only the ones whose figures changed are painted again. */
+        if (filtered == _filtered && rows.Count == _rows.Count && rows.SequenceEqual(_rows))
+        {
+            RefreshRows();
+            return;
+        }
         _rows = rows;
         _filtered = filtered;
+        _painted.Clear();
         if (Selected != null && !rows.Contains(Selected))
         {
             Selected = null;
@@ -72,6 +79,57 @@ internal sealed class TransferTable : Control
         UpdateScroll();
         Invalidate();
     }
+
+    /// <summary>What each row showed when it was last repainted for a change, so a row whose figures are the same is left alone.</summary>
+    private readonly Dictionary<TransferJob, RowLook> _painted = new();
+
+    /// <summary>Repaints only the visible rows whose figures changed since they were painted.</summary>
+    public void RefreshRows()
+    {
+        if (_rows.Count == 0) return;
+        var first = Offset / RowH;
+        for (var i = first; i < _rows.Count; i++)
+        {
+            var y = HeadH + i * RowH - Offset;
+            if (y > Height) break;
+            var look = Look(_rows[i]);
+            if (_painted.TryGetValue(_rows[i], out var was) && was == look) continue;
+            /* Noted when asked for, not while painting: a paint clipped to other rows doesn't show this one. */
+            _painted[_rows[i]] = look;
+            InvalidateRow(i);
+        }
+    }
+
+    private void InvalidateRow(int index)
+    {
+        if (index < 0 || index >= _rows.Count) return;
+        var y = HeadH + index * RowH - Offset;
+        if (y + RowH < HeadH || y > Height) return;
+        Invalidate(new Rectangle(0, y, Usable, RowH));
+    }
+
+    /// <summary>Everything a row shows that can change while it is on screen.</summary>
+    private readonly record struct RowLook(JobState State, string Name, string Detail, bool Problem, bool Up, long Done, long Total,
+        string Speed, string Left, int Connections, string Pill, string? Toggle);
+
+    private RowLook Look(TransferJob job)
+    {
+        var d = job.Downloader;
+        var (done, total) = TransferText.Progress(job);
+        var speed = RowSpeed(job);
+        var conn = d != null && job.State == JobState.Running ? d.ActiveWorkers : job.State == JobState.Delivering ? job.Deliveries.Count(r => !r.Succeeded) : 0;
+        var left = job.State == JobState.Completed && job.FinishedAt is { } at ? When(at) : TransferText.Left(done, total, speed);
+        return new RowLook(job.State, job.DisplayName, TransferText.Detail(job, _manager), TransferText.IsProblem(job),
+            job.Kind == JobKind.Upload || job.State == JobState.Delivering, done, total,
+            speed > 0 ? Units.Speed(speed).Trim() : "", left, conn, TransferText.Pill(job).Text, TransferActions.ToggleText(job));
+    }
+
+    private double RowSpeed(TransferJob job) => job.State switch
+    {
+        JobState.Running when job.Downloader?.State == DownloadState.Downloading => job.Downloader!.Speed.Current,
+        JobState.Delivering => UploadSpeed?.Invoke(job) ?? 0,
+        _ => 0,
+    };
 
     /// <summary>Selects this transfer if it is in the list (a new one, say).</summary>
     public void SelectJob(TransferJob job)
@@ -191,21 +249,14 @@ internal sealed class TransferTable : Control
     private void PaintRow(Graphics g, TransferJob job, int index, int y, Dictionary<Col, (float X, float W)> cols, TextFormatFlags flags)
     {
         var selected = job == Selected;
+        var look = Look(job);
         var bg = selected ? Theme.RowSelected : index == _hover ? Theme.SurfaceHover : Theme.Surface;
         using (var b = new SolidBrush(bg)) g.FillRectangle(b, 0, y, Usable, RowH);
         if (selected && Focused && ShowFocusCues)
             using (var focus = new Pen(Theme.Accent)) g.DrawRectangle(focus, 1, y + 1, Usable - 3, RowH - 3);
         using (var line = new Pen(Theme.RowLine)) g.DrawLine(line, 0, y + RowH - 1, Usable, y + RowH - 1);
 
-        var d = job.Downloader;
-        var (done, total) = TransferText.Progress(job);
-        var up = job.Kind == JobKind.Upload || job.State == JobState.Delivering;
-        var speed = job.State switch
-        {
-            JobState.Running when d?.State == DownloadState.Downloading => d!.Speed.Current,
-            JobState.Delivering => UploadSpeed?.Invoke(job) ?? 0,
-            _ => 0,
-        };
+        var (done, total, up) = (look.Done, look.Total, look.Up);
 
         /* Direction tile: indigo down, slate up. */
         var (ix, _) = cols[Col.Icon];
@@ -216,10 +267,9 @@ internal sealed class TransferTable : Control
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
 
         var (nx, nw) = cols[Col.Name];
-        TextRenderer.DrawText(g, job.DisplayName, Theme.BodyStrong, new Rectangle((int)nx, y + Px(5), (int)nw, Px(20)), Theme.Text, flags);
-        var detail = TransferText.Detail(job, _manager);
-        TextRenderer.DrawText(g, detail, Theme.Small, new Rectangle((int)nx, y + Px(23), (int)nw, Px(17)),
-            TransferText.IsProblem(job) ? Theme.Failure : Theme.Muted, flags);
+        TextRenderer.DrawText(g, look.Name, Theme.BodyStrong, new Rectangle((int)nx, y + Px(5), (int)nw, Px(20)), Theme.Text, flags);
+        TextRenderer.DrawText(g, look.Detail, Theme.Small, new Rectangle((int)nx, y + Px(23), (int)nw, Px(17)),
+            look.Problem ? Theme.Failure : Theme.Muted, flags);
 
         void Cell(Col c, string text, Color colour, Font? font = null)
         {
@@ -229,10 +279,9 @@ internal sealed class TransferTable : Control
         }
 
         Cell(Col.Size, total > 0 ? TransferRow.Format(total) : "", Theme.Muted);
-        Cell(Col.Speed, speed > 0 ? Units.Speed(speed).Trim() : "", Theme.Text, Theme.Numbers);
-        Cell(Col.Left, job.State == JobState.Completed && job.FinishedAt is { } at ? When(at) : TransferText.Left(done, total, speed), Theme.Muted);
-        var conn = d != null && job.State == JobState.Running ? d.ActiveWorkers : job.State == JobState.Delivering ? job.Deliveries.Count(r => !r.Succeeded) : 0;
-        Cell(Col.Conn, conn > 0 ? conn.ToString() : "", Theme.Muted);
+        Cell(Col.Speed, look.Speed, Theme.Text, Theme.Numbers);
+        Cell(Col.Left, look.Left, Theme.Muted);
+        Cell(Col.Conn, look.Connections > 0 ? look.Connections.ToString() : "", Theme.Muted);
 
         if (cols.TryGetValue(Col.Progress, out var pr))
         {
@@ -272,7 +321,7 @@ internal sealed class TransferTable : Control
 
         /* Row actions: pause/resume and the menu. Drawn quiet; the hovered one gets a tile. */
         var (toggle, more) = ActionAreas(y);
-        var toggleText = TransferActions.ToggleText(job);
+        var toggleText = look.Toggle;
         if (toggleText != null)
             ActionGlyph(g, toggle, toggleText == "Pause" ? Glyph.Pause : toggleText == "Resume" ? Glyph.Play : Glyph.Refresh, index == _hover && _hoverButton == 1);
         ActionGlyph(g, more, Glyph.More, index == _hover && _hoverButton == 2);
@@ -313,6 +362,7 @@ internal sealed class TransferTable : Control
     {
         if (index < 0 || index >= _rows.Count) return;
         var job = _rows[index];
+        var before = Selected is { } s ? IndexOf(s) : -1;
         if (job != Selected)
         {
             Selected = job;
@@ -332,7 +382,9 @@ internal sealed class TransferTable : Control
             if (top < _scroll.Value) _scroll.Value = top;
             else if (top + RowH > _scroll.Value + Viewport) _scroll.Value = Math.Min(_scroll.Maximum, top + RowH - Viewport);
         }
-        Invalidate();
+        /* A scroll repaints everything by itself; otherwise only the row left and the row chosen. */
+        InvalidateRow(before);
+        InvalidateRow(index);
     }
 
     /// <summary>What a screen reader says for a row: name, state, progress and speed.</summary>
@@ -389,13 +441,21 @@ internal sealed class TransferTable : Control
             button = toggle.Contains(e.Location) && TransferActions.ToggleText(_rows[row]) != null ? 1 : more.Contains(e.Location) ? 2 : 0;
         }
         Cursor = _showAll.Contains(e.Location) || button > 0 ? Cursors.Hand : Cursors.Default;
-        if (row != _hover || button != _hoverButton) { _hover = row; _hoverButton = button; Invalidate(); }
+        if (row != _hover || button != _hoverButton)
+        {
+            /* Only the row left and the row entered are painted again. */
+            var was = _hover;
+            _hover = row;
+            _hoverButton = button;
+            InvalidateRow(was);
+            if (row != was) InvalidateRow(row);
+        }
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hover != -1) { _hover = -1; _hoverButton = 0; Invalidate(); }
+        if (_hover != -1) { var was = _hover; _hover = -1; _hoverButton = 0; InvalidateRow(was); }
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -474,6 +534,6 @@ internal sealed class TransferTable : Control
         return -1;
     }
 
-    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
-    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); if (Selected != null) InvalidateRow(IndexOf(Selected)); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); if (Selected != null) InvalidateRow(IndexOf(Selected)); }
 }

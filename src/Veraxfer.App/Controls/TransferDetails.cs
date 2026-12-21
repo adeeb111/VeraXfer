@@ -47,7 +47,7 @@ internal sealed class TransferDetails : Control
         _folder.Click += (_, _) =>
         {
             if (_job?.LocalPath is { } p && File.Exists(p)) Shell.Reveal(p);
-            else if (_job?.Request?.OutputFolder is { } f && Directory.Exists(f)) Shell.Open(f);
+            else if (_job?.Request?.OutputFolder is { } f && Directory.Exists(f)) Shell.OpenFolder(f);
         };
         _more.Click += (_, _) => { if (_job != null) Handlers?.Inspect(_job); };
         foreach (var b in new[] { _toggle, _folder, _more }) { b.BackColor = Theme.Surface; Controls.Add(b); }
@@ -76,7 +76,55 @@ internal sealed class TransferDetails : Control
             }
             ComputeGrid(job);
         }
+        /* Painted again only when something it shows has changed: a finished transfer costs nothing twice a second. */
+        var look = job == null ? 0 : Fingerprint(job);
+        if (look == _paintedLook && job == _paintedJob) return;
+        (_paintedLook, _paintedJob) = (look, job);
         Invalidate();
+    }
+
+    private int _paintedLook;
+    private TransferJob? _paintedJob;
+
+    /// <summary>Everything the panel draws for this transfer, as one number.</summary>
+    private int Fingerprint(TransferJob job)
+    {
+        var h = new HashCode();
+        h.Add(job.State);
+        h.Add(job.DisplayName);
+        h.Add(Route(job));
+        var (done, total) = TransferText.Progress(job);
+        h.Add(done);
+        h.Add(total);
+        foreach (var f in _fill) h.Add((int)(f * 256));
+        foreach (var l in _link) h.Add(l);
+        foreach (var (_, v) in Stats(job, done, total)) h.Add(v);
+        if (job.State is JobState.Running or JobState.Paused or JobState.Failed) h.Add(job.CurrentVerdict()?.Text);
+        if (job.Downloader is { } d)
+            lock (d.PerLinkSpeed)
+                foreach (var (id, meter) in d.PerLinkSpeed) { h.Add(id); h.Add(Units.Speed(meter.Current)); }
+        foreach (var r in job.Deliveries) { h.Add(r.Step); h.Add(r.Destination.Name); h.Add(TransferText.DeliveryLine(r)); }
+        h.Add(job.LocalSha256);
+        h.Add(job.Request?.ExpectedSha256);
+        return h.ToHashCode();
+    }
+
+    /// <summary>The six figures in the middle of the panel.</summary>
+    private (string K, string V)[] Stats(TransferJob job, long done, long total)
+    {
+        var d = job.Downloader;
+        var speed = job.State == JobState.Delivering ? UploadSpeed?.Invoke(job) ?? 0 : d?.State == DownloadState.Downloading ? d.Speed.Current : 0;
+        var started = d?.Started is { } s && s != default ? s : job.Added;
+        var end = job.FinishedAt ?? DateTime.Now;
+        return new (string K, string V)[]
+        {
+            ("SPEED", speed > 0 ? Units.Speed(speed).Trim() : "—"),
+            ("TIME LEFT", TransferText.Left(done, total, speed) is { Length: > 0 } left ? left : "—"),
+            ("CONNECTIONS", d != null && job.State == JobState.Running ? $"{d.ActiveWorkers}" : job.State == JobState.Delivering ? $"{job.Deliveries.Count(r => !r.Succeeded)}" : "—"),
+            ("RETRIES", job.AutoRetries.ToString()),
+            ("ELAPSED", job.State == JobState.Queued ? "—" : TransferText.Elapsed(end - started)),
+            ("DISK WRITE", d?.DiskBytesPerSecond is { } disk && disk > 0 ? $"{disk / 1e6:0} MB/s" : "—"),
+        };
     }
 
     protected override void OnResize(EventArgs e) { base.OnResize(e); LayoutButtons(); }
@@ -189,18 +237,7 @@ internal sealed class TransferDetails : Control
 
         /* Six numbers */
         var d = job.Downloader;
-        var speed = job.State == JobState.Delivering ? UploadSpeed?.Invoke(job) ?? 0 : d?.State == DownloadState.Downloading ? d.Speed.Current : 0;
-        var started = d?.Started is { } s && s != default ? s : job.Added;
-        var end = job.FinishedAt ?? DateTime.Now;
-        var stats = new (string K, string V)[]
-        {
-            ("SPEED", speed > 0 ? Units.Speed(speed).Trim() : "—"),
-            ("TIME LEFT", TransferText.Left(done, total, speed) is { Length: > 0 } left ? left : "—"),
-            ("CONNECTIONS", d != null && job.State == JobState.Running ? $"{d.ActiveWorkers}" : job.State == JobState.Delivering ? $"{job.Deliveries.Count(r => !r.Succeeded)}" : "—"),
-            ("RETRIES", job.AutoRetries.ToString()),
-            ("ELAPSED", job.State == JobState.Queued ? "—" : TransferText.Elapsed(end - started)),
-            ("DISK WRITE", d?.DiskBytesPerSecond is { } disk && disk > 0 ? $"{disk / 1e6:0} MB/s" : "—"),
-        };
+        var stats = Stats(job, done, total);
         var boxW = w / 2f;
         var boxH = P(44);
         var grid = new RectangleF(Pad, y, w, boxH * 3);

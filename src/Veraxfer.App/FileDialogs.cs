@@ -2,19 +2,25 @@ using System.Drawing;
 using Microsoft.Win32;
 using Veraxfer.App.Controls;
 using Veraxfer.Engine.Delivery;
+using Veraxfer.Engine.Download;
 using Veraxfer.Engine.Jobs;
 
 namespace Veraxfer.App;
 
-/// <summary>Asks for one file or folder name (rename, new folder). Slashes and control characters are refused here.</summary>
+/// <summary>
+/// Asks for one file or folder name (rename, new folder). Slashes and control characters are refused here; for a name
+/// on this PC also everything Windows can't take in a name (':', '*', device names…), so it can't point anywhere else.
+/// </summary>
 internal sealed class NameDialog : FormDialog
 {
     private readonly TextBox _name;
+    private readonly bool _local;
 
     public string Value => _name.Text.Trim();
 
-    public NameDialog(string title, string label, string initial) : base(title, 460, 120)
+    public NameDialog(string title, string label, string initial, bool local = false) : base(title, 460, 120)
     {
+        _local = local;
         Ok.Text = "OK";
         _name = Field(label, new TextField { Text = initial, Width = 260 });
         Shown += (_, _) =>
@@ -30,6 +36,7 @@ internal sealed class NameDialog : FormDialog
     {
         message = "";
         var v = Value;
+        if (_local && LocalNames.Problem(v) is { } problem) { message = problem; return false; }
         if (v.Length == 0) { message = "Type a name."; return false; }
         if (v is "." or ".." || v.IndexOfAny(new[] { '/', '\\' }) >= 0 || v.Any(char.IsControl)) { message = "Use a name without / \\ or control characters."; return false; }
         if (v.Length > 255) { message = "That name is too long."; return false; }

@@ -38,12 +38,7 @@ internal sealed partial class MainForm
     }
 
     /// <summary>Runs on the window's thread; dropped quietly once the window is closing (a timer may still fire).</summary>
-    private void PostToWindow(Action action)
-    {
-        if (IsDisposed || Disposing || !IsHandleCreated) return;
-        try { BeginInvoke(action); }
-        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { }
-    }
+    private void PostToWindow(Action action) => Ui.Post(this, action);
 
     private void Deliver(WatchFolder wf, string path)
     {
@@ -101,7 +96,7 @@ internal sealed partial class MainForm
             icon.ShowBalloonTip(10_000, news.Count == 1 ? "A newer version is out" : $"{news.Count} newer versions are out",
                 string.Join("\n", news.Take(4).Select(n => $"{n.Record.FileName}: {n.Result.NewTag ?? "changed"}")) + (news.Count > 4 ? "\n…" : "") +
                 "\nCheck it in History before downloading.", ToolTipIcon.Info);
-            _ = Task.Delay(TimeSpan.FromSeconds(30)).ContinueWith(_ => { if (!IsDisposed) BeginInvoke(new Action(icon.Dispose)); }, TaskScheduler.Default);
+            _ = Task.Delay(TimeSpan.FromSeconds(30)).ContinueWith(_ => Ui.Post(this, icon.Dispose), TaskScheduler.Default);
         }
         /* Offline or a site error: try again next time. */
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException) { }

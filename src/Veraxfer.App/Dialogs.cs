@@ -110,7 +110,8 @@ internal sealed class DestinationDialog : FormDialog
     private readonly NumericUpDown _proxyPort;
 
     public DestinationProfile Profile { get; private set; } = new();
-    private readonly IReadOnlyList<Veraxfer.Engine.Links.LinkInfo> _links;
+    /// <summary>The network links, once read (null until then: a server saved before that keeps its link).</summary>
+    private IReadOnlyList<Veraxfer.Engine.Links.LinkInfo>? _links;
 
     public DestinationDialog(JobManager manager, DestinationProfile? existing) : base(existing == null ? "Add server" : "Edit server", 560, 600)
     {
@@ -124,7 +125,7 @@ internal sealed class DestinationDialog : FormDialog
         _protocol.Items.AddRange(new object[] { "SFTP", "SCP", "FTP", "FTPS", "Network share or folder", "WebDAV (https)", "S3-compatible storage", "One of my PCs" });
         _protocol.SelectedIndex = (int)p.Protocol;
         _host = Field("Server", new TextField { Text = p.Host });
-        _port = Field("Port", new NumericUpDown { Minimum = 1, Maximum = 65535, Value = p.Port, Width = 100 });
+        _port = Field("Port", new NumericUpDown { Minimum = 1, Maximum = 65535, Value = Math.Clamp(p.Port, 1, 65535), Width = 100 });
         _protocol.SelectedIndexChanged += (_, _) =>
         {
             /* Only a default port follows the protocol; a custom port (2222, say) is kept. */
@@ -156,7 +157,7 @@ internal sealed class DestinationDialog : FormDialog
         _key = Field("Private key file", new TextField { Text = p.KeyPath ?? "", PlaceholderText = "Only for key sign-in" });
         _folder = Field("Remote folder", new TextField { Text = p.RemoteFolder });
         _jumpHost = Field("Jump host (optional)", new TextField { Text = p.JumpHost ?? "", PlaceholderText = "bastion.example.com" });
-        _jumpPort = Field("Jump port", new NumericUpDown { Minimum = 1, Maximum = 65535, Value = p.JumpPort, Width = 100 });
+        _jumpPort = Field("Jump port", new NumericUpDown { Minimum = 1, Maximum = 65535, Value = Math.Clamp(p.JumpPort, 1, 65535), Width = 100 });
         _jumpUser = Field("Jump user", new TextField { Text = p.JumpUser ?? "", PlaceholderText = "Same as user name" });
         _jumpPassword = Field("Jump password", new TextField { UseSystemPasswordChar = true, PlaceholderText = "Same as above if empty" });
         _check = Field("Minimum check", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
@@ -164,9 +165,9 @@ internal sealed class DestinationDialog : FormDialog
         _check.SelectedIndex = (int)p.MinimumCheck;
         _link = Field("Network link", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList });
         _link.Items.Add("Auto");
-        _links = manager.Links.Discover();
-        foreach (var l in _links) _link.Items.Add(l.Name);
-        _link.SelectedItem = _links.FirstOrDefault(l => l.Id == p.LinkId)?.Name ?? "Auto";
+        _link.SelectedIndex = 0;
+        /* Read off the window's thread once it is open: adapters can take seconds to answer. */
+        Load += async (_, _) => await LoadLinksAsync(p.LinkId);
         /* Short labels (they fit the column); the details are in the tooltips. */
         _backup = Field("", new CheckBox { Text = "Keep a backup of the replaced file", Checked = p.KeepBackup, AutoSize = true });
         _remoteHash = Field("", new CheckBox { Text = "Verify with sha256sum on the server", Checked = p.AllowRemoteHashCommand, AutoSize = true });
@@ -229,6 +230,17 @@ internal sealed class DestinationDialog : FormDialog
         };
         _user.PlaceholderText = proto == DeliveryProtocol.S3 ? "Access key ID" : "";
         _password.PlaceholderText = proto == DeliveryProtocol.S3 ? "Secret access key" : _password.PlaceholderText;
+    }
+
+    private async Task LoadLinksAsync(string? chosen)
+    {
+        IReadOnlyList<Veraxfer.Engine.Links.LinkInfo> links;
+        try { links = await Task.Run(() => _manager.Links.Discover()); }
+        catch (System.Net.NetworkInformation.NetworkInformationException) { links = Array.Empty<Veraxfer.Engine.Links.LinkInfo>(); }
+        if (IsDisposed) return;
+        foreach (var l in links) _link.Items.Add(l.Name);
+        _links = links;
+        _link.SelectedItem = links.FirstOrDefault(l => l.Id == chosen)?.Name ?? "Auto";
     }
 
     protected override bool Validate(out string message)
@@ -310,7 +322,7 @@ internal sealed class DestinationDialog : FormDialog
         p.JumpPort = (int)_jumpPort.Value;
         p.JumpUser = string.IsNullOrWhiteSpace(_jumpUser.Text) ? null : _jumpUser.Text.Trim();
         p.MinimumCheck = (RemoteCheckLevel)_check.SelectedIndex;
-        p.LinkId = _links.FirstOrDefault(l => l.Name == (string)_link.SelectedItem!)?.Id;
+        if (_links != null) p.LinkId = _links.FirstOrDefault(l => l.Name == (string)_link.SelectedItem!)?.Id;
         p.KeepBackup = _backup.Checked;
         var sshProto = proto is DeliveryProtocol.Sftp or DeliveryProtocol.Scp;
         p.DeviceCheckCommand = sshProto && !string.IsNullOrWhiteSpace(_deviceCheck.Text) ? _deviceCheck.Text.Trim() : null;

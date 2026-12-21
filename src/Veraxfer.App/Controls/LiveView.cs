@@ -10,7 +10,7 @@ namespace Veraxfer.App.Controls;
 /// One transfer, live: speed, the file as 96 pieces filling as bytes reach the disk (coloured by the
 /// link that carried them), the disk, speed against what the link can carry, the path from server to
 /// disk with the limiting stage in amber, and what VeraXfer and the PC are using. Indigo for normal,
-/// amber only for the limit. The only motion is the flow along the pipe while data moves.
+/// amber only for the limit. Nothing moves on its own: a dotted line along the pipe says data is moving.
 /// </summary>
 internal sealed class LiveView : Control
 {
@@ -24,7 +24,6 @@ internal sealed class LiveView : Control
     private readonly TransferJob _job;
     private readonly ResourceSampler _sampler = new();
     private readonly Queue<double> _history = new();
-    private readonly System.Windows.Forms.Timer _flow = new() { Interval = 66 };
     private readonly float[] _fill = new float[Pieces];
     private readonly int[] _owner = new int[Pieces];
     private readonly bool[] _active = new bool[Pieces];
@@ -39,7 +38,6 @@ internal sealed class LiveView : Control
     private DriveInfo? _drive;
     private volatile bool _readingDrive;
     private long _diskSize, _diskFree;
-    private float _phase;
     private bool _flowing, _upload;
     private int _connections;
 
@@ -54,8 +52,7 @@ internal sealed class LiveView : Control
         BackColor = Theme.Surface;
         Font = Theme.Body;
         Height = PreferredHeight;
-        _flow.Tick += (_, _) => { _phase = (_phase + 1.2f) % 12f; Invalidate(PipeRect()); };
-        Disposed += (_, _) => { _flow.Dispose(); _sampler.Dispose(); };
+        Disposed += (_, _) => _sampler.Dispose();
     }
 
     /// <summary>At least what the last painting needed: text is taller at 125% and 150%. It never shrinks, so nothing below jumps.</summary>
@@ -146,9 +143,7 @@ internal sealed class LiveView : Control
                 if (t.IsCompletedSuccessfully) (_diskSize, _diskFree) = t.Result;
             }, TaskScheduler.Default);
         }
-        _flowing = _bps > 0 && SystemInformation.UIEffectsEnabled && _job.State is JobState.Running or JobState.Delivering;
-        if (_flowing && !_flow.Enabled) _flow.Start();
-        if (!_flowing && _flow.Enabled) _flow.Stop();
+        _flowing = _bps > 0 && _job.State is JobState.Running or JobState.Delivering;
         Invalidate();
     }
 
@@ -191,13 +186,6 @@ internal sealed class LiveView : Control
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-        /* The flow timer repaints only the pipe, 15 times a second: draw just that, not the whole view. */
-        if (_pipe.Height > 0 && _pipe.Contains(e.ClipRectangle))
-        {
-            using (var bg = new SolidBrush(BackColor)) g.FillRectangle(bg, _pipe);
-            Pipe(g, _pipe.Y);
-            return;
-        }
         var y = 16;
         y = Header(g, y);
         y = LimitLine(g, y);
@@ -207,7 +195,7 @@ internal sealed class LiveView : Control
         y = Disk(g, y + 14);
         y = Graph(g, y + 16);
         Pipe(g, y + 14);
-        Resources(g, PipeRect().Bottom + 12);
+        Resources(g, _pipe.Bottom + 12);
     }
 
     private int Header(Graphics g, int y)
@@ -431,7 +419,6 @@ internal sealed class LiveView : Control
     }
 
     private Rectangle _pipe;
-    private Rectangle PipeRect() => _pipe;
 
     private void Pipe(Graphics g, int y)
     {
@@ -450,7 +437,7 @@ internal sealed class LiveView : Control
             using (var band = new Pen(hot ? AmberTint : AccentSoft, thick) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 g.DrawLine(band, xs[i] + r, cy, xs[i + 1] - r, cy);
             if (_flowing)
-                using (var dots = new Pen(hot ? Amber : Theme.Accent, 2f) { DashPattern = new[] { 1.5f, 4.5f }, DashOffset = -_phase / 2f, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                using (var dots = new Pen(hot ? Amber : Theme.Accent, 2f) { DashPattern = new[] { 1.5f, 4.5f }, StartCap = LineCap.Round, EndCap = LineCap.Round })
                     g.DrawLine(dots, xs[i] + r + 4, cy, xs[i + 1] - r - 4, cy);
         }
         for (var i = 0; i < 4; i++)

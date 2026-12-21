@@ -17,7 +17,6 @@ internal static class Theme
     public static readonly Color SidebarHover = Color.FromArgb(22, 32, 52);
     public static readonly Color SidebarSelected = Color.FromArgb(32, 40, 78);
     public static readonly Color SidebarText = Color.FromArgb(203, 213, 225);
-    public static readonly Color SidebarMuted = Color.FromArgb(100, 116, 139);
     public static readonly Color Background = Color.FromArgb(243, 245, 250);
     public static readonly Color Surface = Color.White;
     public static readonly Color SurfaceHover = Color.FromArgb(249, 250, 253);
@@ -46,9 +45,6 @@ internal static class Theme
     public static readonly Color RowLine = Color.FromArgb(241, 243, 248);
     /// <summary>Selected row: a softer step than AccentTint so text stays crisp.</summary>
     public static readonly Color RowSelected = Color.FromArgb(240, 240, 255);
-
-    // Compatibility names used across views.
-    public static Color NavSelected => AccentTint;
 
     /// <summary>One colour per link, stable everywhere: indigo, teal, amber.</summary>
     public static Color LinkShade(int linkIndex) => (linkIndex % 3) switch
@@ -118,21 +114,16 @@ internal static class Theme
 
     private static readonly bool _loaded = LoadBrand();
     public static readonly string IconFamily = Family("Segoe Fluent Icons", "Segoe MDL2 Assets");
-    /// <summary>True when Barlow came from the exe (the smoke test reports it).</summary>
-    public static bool BrandFontsLoaded => _loaded && _uiFam.StartsWith("Barlow", StringComparison.Ordinal);
 
     // Barlow is narrower than Segoe UI, so sizes sit half a point up to keep the same reading size.
     public static readonly Font Body = Ui(_uiFam, 10.25f, _uiFamStyle);
     public static readonly Font BodyStrong = Ui(_uiSemi, 10f, _uiSemiStyle);
     public static readonly Font Small = Ui(_uiFam, 9.5f, _uiFamStyle);
-    public static readonly Font Nav = Ui(_uiSemi, 10.25f, _uiSemiStyle);
     public static readonly Font Title = Ui(_uiDisp, 12f, _uiDispStyle);
     public static readonly Font PageTitle = Ui(_uiDisp, 19f, _uiDispStyle);
     public static readonly Font Big = Ui(_uiDisp, 23f, _uiDispStyle);
-    public static readonly Font Brand = Ui(_uiDisp, 15f, _uiDispStyle);
     /// <summary>Live numbers: Barlow's fixed-width digits, not monospace.</summary>
     public static readonly Font Numbers = Ui(_uiSemi, 10f, _uiSemiStyle);
-    public static readonly Font NumbersBig = Ui(_uiDisp, 19f, _uiDispStyle);
     /// <summary>Monospace only for code, hashes and paths.</summary>
     public static readonly Font Mono = new(Family("Cascadia Mono", "Consolas"), 9f);
     /// <summary>Rail labels, column headers and small caps labels.</summary>
@@ -174,7 +165,6 @@ internal static class Theme
         g.FillPath(cb, contact);
     }
 
-    /// <summary>Windows 11 window chrome: rounded corners and a caption that matches the page, so the window reads as one surface.</summary>
     /// <summary>The VeraXfer icon (every size from 16 to 256), for windows, the tray and notifications.</summary>
     public static readonly Icon AppIcon = LoadIcon();
 
@@ -184,6 +174,7 @@ internal static class Theme
         return s != null ? new Icon(s) : SystemIcons.Application;
     }
 
+    /// <summary>Windows 11 window chrome: rounded corners and a caption that matches the page, so the window reads as one surface.</summary>
     public static void ApplyChrome(Form form, Color caption)
     {
         form.Icon = AppIcon;
@@ -228,28 +219,20 @@ internal static class Glyph
     public const string List = "\uE8FD";
     public const string Sync = "\uE895";
     public const string Terminal = "\uE756";
-    public const string Edit = "\uE70F";
     public const string Eye = "\uE890";
     public const string Delete = "\uE74D";
     public const string Star = "\uE734";
-    public const string NewFolder = "\uE8F4";
-    public const string Rename = "\uE8AC";
     public const string Copy = "\uE8C8";
     public const string Refresh = "\uE72C";
     public const string Add = "\uE710";
     public const string ChevronDown = "\uE70D";
     public const string ChevronUp = "\uE70E";
     public const string Up = "\uE74A";
-    public const string Link = "\uE71B";
     public const string Server = "\uE968";
     public const string Pc = "\uE7F8";
     public const string Stop = "\uE71A";
-    public const string Filter = "\uE71C";
-    public const string Search = "\uE721";
-    public const string Gauge = "\uEC4A";
     public const string Compare = "\uE8F9";
     public const string Chat = "\uE8BD";
     public const string Certificate = "\uEB95";
-    public const string Network = "\uE968";
     public const string Remote = "\uE8AF";
 }
