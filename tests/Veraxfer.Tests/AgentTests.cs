@@ -176,6 +176,69 @@ public sealed class AgentTests : IDisposable
     }
 
     [Fact]
+    public async Task Verify_reads_only_the_download_folder_and_compares()
+    {
+        var desk = Desk(AgentLevel.Look);
+        var file = Path.Combine(_downloads, "a.bin");
+        File.WriteAllBytes(file, Encoding.UTF8.GetBytes("hello"));
+        const string Hello = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        var r = await desk.CallAsync("verify", Args(new { file, sha256 = Hello.ToUpperInvariant() }), default);
+        Assert.True(r.Ok, r.Text);
+        var o = JsonNode.Parse(r.Text)!;
+        Assert.Equal(Hello, o["sha256"]!.GetValue<string>());
+        Assert.True(o["matches"]!.GetValue<bool>());
+        Assert.False(JsonNode.Parse((await desk.CallAsync("verify", Args(new { file, sha256 = new string('0', 64) }), default)).Text)!["matches"]!.GetValue<bool>());
+        var outside = Path.Combine(_dir, "secret.txt");
+        File.WriteAllText(outside, "x");
+        var no = await desk.CallAsync("verify", Args(new { file = outside }), default);
+        Assert.False(no.Ok);
+        Assert.Contains("download folder", no.Text);
+    }
+
+    [Fact]
+    public async Task Cancel_and_retry_ask_first_and_limit_does_not()
+    {
+        var desk = Desk(AgentLevel.Act);
+        Assert.True((await desk.CallAsync("download", Args(new { url = "https://example.com/files/b.zip" }), default)).Ok);
+        var job = Assert.Single(_manager.Jobs);
+        _manager.Pause(job);
+        _asked.Clear();
+        _say = false;
+        var no = await desk.CallAsync("cancel", Args(new { id = job.Id.ToString() }), default);
+        Assert.False(no.Ok);
+        Assert.Single(_manager.Jobs);
+        _say = true;
+        var yes = await desk.CallAsync("cancel", Args(new { id = job.Id.ToString() }), default);
+        Assert.True(yes.Ok, yes.Text);
+        Assert.Empty(_manager.Jobs);
+        Assert.Equal(2, _asked.Count);
+        Assert.Contains("b.zip", _asked[1].What);
+        _asked.Clear();
+        var none = await desk.CallAsync("retry_failed", None, default);
+        Assert.True(none.Ok);
+        Assert.Empty(_asked);
+        var lim = await desk.CallAsync("speed_limit", Args(new { mbps = 12.5 }), default);
+        Assert.True(lim.Ok, lim.Text);
+        Assert.Equal(12.5, _manager.Limiter.LimitMbps);
+        Assert.True((await desk.CallAsync("speed_limit", Args(new { mbps = 0 }), default)).Ok);
+        Assert.Null(_manager.Limiter.LimitMbps);
+        Assert.Empty(_asked);
+        Assert.False((await desk.CallAsync("speed_limit", Args(new { mbps = -1 }), default)).Ok);
+        Assert.False((await desk.CallAsync("speed_limit", Args(new { mbps = "fast" }), default)).Ok);
+    }
+
+    [Fact]
+    public async Task Look_can_diagnose_but_not_cancel_retry_or_limit()
+    {
+        var desk = Desk(AgentLevel.Look);
+        var d = await desk.CallAsync("diagnose", None, default);
+        Assert.True(d.Ok, d.Text);
+        Assert.NotNull(JsonNode.Parse(d.Text)!["running"]);
+        foreach (var t in new[] { "cancel", "retry_failed", "speed_limit" })
+            Assert.False((await desk.CallAsync(t, Args(new { id = "x", mbps = 1 }), default)).Ok);
+    }
+
+    [Fact]
     public async Task Bad_arguments_are_answered_not_thrown()
     {
         var desk = Desk(AgentLevel.Act);

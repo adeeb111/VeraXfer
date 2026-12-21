@@ -96,6 +96,16 @@ public sealed class AgentDesk
             AgentLevel.Act, Schema(new[] { "id" }, ("id", "string", "The transfer's id"))),
         new("resume", "ACTS: continues a paused or failed transfer from where it stopped.",
             AgentLevel.Act, Schema(new[] { "id" }, ("id", "string", "The transfer's id"))),
+        new("diagnose", "Why transfers are slow or failed: for each running transfer its speed now and on average, connections, what the line can carry, how much the disk holds it back, resume, retries and VeraXfer's verdict (with how sure it is); the last failed ones with their error; the speed limit.",
+            AgentLevel.Look, Schema(Array.Empty<string>())),
+        new("verify", "The SHA-256 and size of a file in VeraXfer's download folder; with sha256, whether it matches.",
+            AgentLevel.Look, Schema(new[] { "file" }, ("file", "string", "Full path of the file"), ("sha256", "string", "The SHA-256 it should have, 64 hex characters (optional)"))),
+        new("cancel", "ACTS: stops a transfer and takes it off the list. An unfinished download's partial file goes too; a finished file is never touched. VeraXfer may ask the person first.",
+            AgentLevel.Act, Schema(new[] { "id" }, ("id", "string", "The transfer's id"))),
+        new("retry_failed", "ACTS: continues every failed transfer from where it stopped. Gives them. VeraXfer may ask the person first.",
+            AgentLevel.Act, Schema(Array.Empty<string>())),
+        new("speed_limit", "ACTS: sets how fast VeraXfer downloads, in megabits per second, so the rest of the line stays free; 0 for no limit. Gives the limit now.",
+            AgentLevel.Act, Schema(new[] { "mbps" }, ("mbps", "number", "Megabits per second, 0 for no limit"))),
     };
 
     /// <summary>The tools this level allows: an agent isn't shown what it may not use.</summary>
@@ -123,6 +133,11 @@ public sealed class AgentDesk
                 "fetch" => await FetchAsync(args, ct),
                 "pause" => await ChangeAsync(args, pause: true, ct),
                 "resume" => await ChangeAsync(args, pause: false, ct),
+                "diagnose" => await App(() => Measure(_manager)),
+                "verify" => await VerifyAsync(args, ct),
+                "cancel" => await CancelAsync(args, ct),
+                "retry_failed" => await RetryFailedAsync(ct),
+                "speed_limit" => await LimitAsync(args),
                 _ => AgentResult.Fail($"VeraXfer has no tool '{tool}'."),
             };
         }
@@ -300,6 +315,83 @@ public sealed class AgentDesk
         {
             if (pause) _manager.Pause(job); else _manager.Resume(job);
             return Describe(job);
+        });
+    }
+
+    /// <summary>What is running and how fast, what failed and why, and the speed limit (Ask measures with it too).</summary>
+    public static JsonObject Measure(JobManager manager)
+    {
+        var list = new JsonArray();
+        foreach (var j in manager.Jobs.Where(j => !j.Removed && !j.DryRun && j.State is JobState.Running or JobState.Delivering).Take(10))
+        {
+            var d = j.Downloader;
+            var v = j.CurrentVerdict();
+            list.Add(new JsonObject
+            {
+                ["id"] = j.Id.ToString(), ["file"] = j.DisplayName, ["state"] = j.State.ToString(), ["done"] = j.ProgressBytes, ["total"] = j.TotalBytes,
+                ["bps"] = d?.Speed.Current, ["avg"] = d?.AverageBytesPerSecond, ["connections"] = d?.ActiveWorkers,
+                ["linkBps"] = d?.LinkCapacityBytesPerSecond, ["disk"] = d?.DiskShare, ["resume"] = d?.CanResume,
+                ["retries"] = j.AutoRetries, ["verdict"] = v?.Text, ["sure"] = v?.Confidence.ToString(),
+            });
+        }
+        var failed = manager.Jobs.Where(j => !j.Removed && j.State is JobState.Failed or JobState.VerificationFailed)
+            .OrderByDescending(j => j.Added).Take(3).Select(j => (JsonNode?)new JsonObject { ["id"] = j.Id.ToString(), ["file"] = j.DisplayName, ["error"] = j.Error }).ToArray();
+        return new JsonObject { ["running"] = list, ["failed"] = new JsonArray(failed), ["limit"] = manager.Limiter.CeilingBytesPerSecond };
+    }
+
+    private async Task<AgentResult> VerifyAsync(JsonElement a, CancellationToken ct)
+    {
+        var file = CheckSendable(Need(a, "file"));
+        var want = Str(a, "sha256")?.Trim().ToLowerInvariant();
+        if (want != null && (want.Length != 64 || !want.All(Uri.IsHexDigit))) throw new AgentRefusedException("'sha256' must be 64 hex characters.");
+        string sha;
+        long size;
+        try
+        {
+            await using var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            size = f.Length;
+            sha = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(f, ct).ConfigureAwait(false)).ToLowerInvariant();
+        }
+        catch (IOException ex) { throw new AgentRefusedException("VeraXfer couldn't read it: " + ex.Message); }
+        catch (UnauthorizedAccessException) { throw new AgentRefusedException("VeraXfer may not read that file."); }
+        var o = new JsonObject { ["file"] = file, ["size"] = size, ["sha256"] = sha };
+        if (want != null) o["matches"] = sha == want;
+        return AgentResult.Json(o);
+    }
+
+    private async Task<AgentResult> CancelAsync(JsonElement a, CancellationToken ct)
+    {
+        var job = (TransferJob)(await _onAppThread(() => Find(a)))!;
+        await AllowAsync(new AgentAction("cancel", $"Stop {Kind(job)} of {job.DisplayName} and take it off the list"), ct);
+        return await App(() =>
+        {
+            _manager.Remove(job);
+            return new JsonObject { ["id"] = job.Id.ToString(), ["file"] = job.DisplayName, ["removed"] = true };
+        });
+    }
+
+    private async Task<AgentResult> RetryFailedAsync(CancellationToken ct)
+    {
+        var failed = (List<TransferJob>)(await _onAppThread(() => _manager.Jobs.Where(j => !j.Removed && j.State is JobState.Failed).ToList()))!;
+        if (failed.Count == 0) return AgentResult.Json(new JsonArray());
+        await AllowAsync(new AgentAction("retry_failed", $"Continue {failed.Count} failed transfer{(failed.Count == 1 ? "" : "s")}: {string.Join(", ", failed.Take(5).Select(j => j.DisplayName))}{(failed.Count > 5 ? ", …" : "")}"), ct);
+        return await App(() =>
+        {
+            foreach (var j in failed) if (!j.Removed) _manager.Resume(j);
+            return new JsonArray(failed.Select(j => (JsonNode?)Describe(j)).ToArray());
+        });
+    }
+
+    /* slowing down takes nothing anywhere, so, like pause, it needs no yes */
+    private async Task<AgentResult> LimitAsync(JsonElement a)
+    {
+        if (a.ValueKind != JsonValueKind.Object || !a.TryGetProperty("mbps", out var m) || m.ValueKind != JsonValueKind.Number || !m.TryGetDouble(out var mbps) || mbps < 0 || mbps > 100_000 || double.IsNaN(mbps))
+            throw new AgentRefusedException("'mbps' must be a number from 0 (no limit) to 100000.");
+        return await App(() =>
+        {
+            _manager.Limiter.LimitMbps = mbps > 0 ? mbps : null;
+            _manager.SaveSettings();
+            return new JsonObject { ["mbps"] = _manager.Limiter.LimitMbps };
         });
     }
 }

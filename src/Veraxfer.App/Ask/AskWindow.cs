@@ -340,25 +340,7 @@ internal sealed class AskWindow : Form
     /// For "why is it slow?": each running transfer's own figures and Transfer Doctor's verdict, as VeraXfer shows them.
     /// Nothing is started or changed.
     /// </summary>
-    private JsonObject Measure()
-    {
-        var list = new JsonArray();
-        foreach (var j in _manager.Jobs.Where(j => !j.Removed && !j.DryRun && j.State is JobState.Running or JobState.Delivering).Take(10))
-        {
-            var d = j.Downloader;
-            var v = j.CurrentVerdict();
-            list.Add(new JsonObject
-            {
-                ["file"] = j.DisplayName, ["state"] = j.State.ToString(), ["done"] = j.ProgressBytes, ["total"] = j.TotalBytes,
-                ["bps"] = d?.Speed.Current, ["avg"] = d?.AverageBytesPerSecond, ["connections"] = d?.ActiveWorkers,
-                ["linkBps"] = d?.LinkCapacityBytesPerSecond, ["disk"] = d?.DiskShare, ["resume"] = d?.CanResume,
-                ["retries"] = j.AutoRetries, ["verdict"] = v?.Text, ["sure"] = v?.Confidence.ToString(),
-            });
-        }
-        var failed = _manager.Jobs.Where(j => !j.Removed && j.State is JobState.Failed or JobState.VerificationFailed)
-            .OrderByDescending(j => j.Added).Take(3).Select(j => (JsonNode?)new JsonObject { ["file"] = j.DisplayName, ["error"] = j.Error }).ToArray();
-        return new JsonObject { ["running"] = list, ["failed"] = new JsonArray(failed), ["limit"] = _manager.Limiter.CeilingBytesPerSecond };
-    }
+    private JsonObject Measure() => AgentDesk.Measure(_manager);
 
     private ModelWire? _wireOnce;
     private ModelWire Wire => _wireOnce ??= new ModelWire(_manager.Secrets);
