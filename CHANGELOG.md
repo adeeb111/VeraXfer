@@ -31,6 +31,10 @@
 - `vxcli` drives the running VeraXfer from a terminal, with the same tools and the same yes as agents.
 - `vxcli deliver <url> --server <name>`: download, check the SHA-256, deliver to your servers, check it there, and keep the copy it replaces. Nothing reaches a server unless the download matched. Agents can do the same with the download tool's `servers`.
 
+**Terminal**
+- A Terminal on the left rail, as in AdeeboMeter: your transfers as commands (queue, download, deliver, wait and the rest of vxcli), with pipes, scripts, grep, sed, awk and jq.
+- It works in /downloads and /data only, and reads your list, servers and history as /transfers, /servers and /history. It never starts another program.
+
 **Remote control** (not yet through an independent security test)
 - Several of your PCs in one window: see, type, paste. Straight between your PCs, encrypted, no account.
 - Off by default, for a limited time, on one network. You choose what each PC may use, and change it any time.
