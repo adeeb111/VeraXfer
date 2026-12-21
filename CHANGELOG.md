@@ -17,9 +17,6 @@
 - Ask from your phone (Telegram, off until you set it up under "Ask from your phone" and turn on Connected channels in Ask's Settings). You make your own bot with @BotFather and pair one phone with a code. From the phone Ask only answers questions: it never starts, stops or changes anything, and doesn't take in things to remember. VeraXfer keeps the bot's token and makes the requests to Telegram; nothing listens on this PC. It answers while Ask's window is open.
 - Model keys and the phone's bot token are kept until VeraXfer closes, or on this PC (encrypted for your Windows account) when you tick Remember.
 - Ask's message box has its own full-width line, with the model and mode pickers, Mic and Send under it. Menus and controls fit narrow windows and follow VeraXfer's light or dark theme. Ask's window opens where you last left it.
-- Ask from your phone (Telegram, off until you set it up under "Ask from your phone" and turn on Connected channels in Ask's Settings). You make your own bot with @BotFather and pair one phone with a code. From the phone Ask only answers questions: it never starts, stops or changes anything, and doesn't take in things to remember. VeraXfer keeps the bot's token and makes the requests to Telegram; nothing listens on this PC. It answers while Ask's window is open.
-- Model keys and the phone's bot token are kept until VeraXfer closes, or on this PC (encrypted for your Windows account) when you tick Remember.
-- Ask's message box has its own full-width line, with the model and mode pickers, Mic and Send under it. Menus and controls fit narrow windows and follow VeraXfer's light or dark theme. Ask's window opens where you last left it.
 - The page is built into VeraXfer. MindBot's files are unpacked into the data folder once per MindBot version, in the background after start-up; VeraXfer's own page files once per build. Old copies are removed file by file, never with a folder-wide delete.
 
 **Security**
