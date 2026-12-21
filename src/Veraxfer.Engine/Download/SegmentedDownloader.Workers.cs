@@ -163,7 +163,6 @@ public sealed partial class SegmentedDownloader
     private async Task RunSingleAsync(LinkInfo? link, CancellationToken ct)
     {
         // No strong validator or no ranges: one connection, start over on every attempt.
-        Interlocked.Increment(ref _workersStarted);
         Interlocked.Increment(ref _liveWorkers);
         try { await RunSingleCoreAsync(link, ct).ConfigureAwait(false); }
         finally { Interlocked.Decrement(ref _liveWorkers); }

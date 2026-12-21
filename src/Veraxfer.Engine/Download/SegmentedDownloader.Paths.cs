@@ -60,18 +60,20 @@ public sealed partial class SegmentedDownloader
         return full;
     }
 
-    /// <summary>Never overwrite a finished file: append (1), (2) ... instead.</summary>
     /// <summary>Final paths held by downloads running in this app, so two never share one .part.</summary>
     private static readonly HashSet<string> PathsInUse = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The path, or "name (1).ext", "name (2).ext"… when it is taken: by a file, a folder, a link
-    /// (even a dangling one) or another running download. A leftover .part of the same name is
-    /// not "taken": it is resumed or replaced, never a finished file.
+    /// Never overwrite a finished file: the path, or "name (1).ext", "name (2).ext"… when it is taken: by a file, a
+    /// folder, a link (even a dangling one), another running download or a server fetch's resumable part (.part.vxfetch).
+    /// A leftover download .part of the same name is not "taken": it is resumed or replaced, never a finished file.
+    /// With <paramref name="partsTaken"/> (a new fetch from a server) any .part of the name is taken, so two fetches
+    /// never write into one.
     /// </summary>
-    public static string UniquePath(string path, bool reserve = false, string? ownerUrl = null)
+    public static string UniquePath(string path, bool reserve = false, string? ownerUrl = null, bool partsTaken = false)
     {
         bool Taken(string p) => File.Exists(p) || Directory.Exists(p) || LocalFiles.IsLink(p) || PathsInUse.Contains(p)
+                                || File.Exists(p + ".part.vxfetch") || (partsTaken && File.Exists(p + ".part"))
                                 || PartOfAnother(p, ownerUrl);
         lock (PathsInUse)
         {
@@ -98,6 +100,17 @@ public sealed partial class SegmentedDownloader
     /// </summary>
     private static bool PartOfAnother(string finalPath, string? ownerUrl) =>
         ownerUrl != null && Checkpoint.TryLoad(finalPath + ".part") is { } cp && !string.Equals(cp.Url, ownerUrl, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Holds this exact path for a job brought back after a restart, so its .part is resumed; if a job of this run
+    /// already holds it, another free name is held instead.
+    /// </summary>
+    internal static string ReserveForResume(string path)
+    {
+        lock (PathsInUse)
+            if (PathsInUse.Add(path)) return path;
+        return UniquePath(path, reserve: true, partsTaken: true);
+    }
 
     internal static void ReleasePath(string? path)
     {

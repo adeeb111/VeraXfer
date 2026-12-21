@@ -440,13 +440,27 @@ public sealed class DeliveryCoordinator
     private async Task DeliverCoreAsync(DeliveryRun run, string localPath, string localSha256, Action? changed, CancellationToken ct,
         bool dryRun)
     {
-        var size = new FileInfo(localPath).Length;
-        var name = run.RemoteName ?? Path.GetFileName(localPath);
-        /* VeraXfer's own unfinished downloads (a .part with its resume checkpoint beside it) are
-           never delivered; a genuine file that happens to end in .part is. */
-        if (name.EndsWith(".part", StringComparison.OrdinalIgnoreCase) && File.Exists(localPath + ".vxstate"))
-            throw new InvalidOperationException("Unfinished downloads (.part) are never delivered.");
-        var final = RemotePath.Combine(run.Destination.RemoteFolder, name);
+        long size;
+        string final;
+        /* A file gone, a .part or a name no server may take: this delivery fails with the reason, the others go on. */
+        try
+        {
+            size = new FileInfo(localPath).Length;
+            var name = run.RemoteName ?? Path.GetFileName(localPath);
+            /* VeraXfer's own unfinished downloads (a .part with its resume checkpoint beside it) are
+               never delivered; a genuine file that happens to end in .part is. */
+            if (name.EndsWith(".part", StringComparison.OrdinalIgnoreCase) && File.Exists(localPath + ".vxstate"))
+                throw new InvalidOperationException("Unfinished downloads (.part) are never delivered.");
+            final = RemotePath.Combine(run.Destination.RemoteFolder, name);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            run.Attempts++;
+            run.Step = DeliveryStep.Failed;
+            run.Message = Describe(ex);
+            changed?.Invoke();
+            return;
+        }
         run.RemotePath = final;
         /* PublishTried and its BackupPath are kept from an earlier call on this same delivery (a pause during the
            publish, then Resume): the reply may have been lost, so the file there may already be the new one. */
@@ -517,7 +531,42 @@ public sealed class DeliveryCoordinator
         "FluentFTP.Exceptions.FtpSecurityNotAvailableException",
     };
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> StagedGates = new(StringComparer.Ordinal);
+    private static PermanentDeliveryException ChangedHere() => new("The file on this PC changed while it was being sent. Send it again.");
+
+    /// <summary>
+    /// One gate per staged name, kept only while a delivery holds or waits for it: the count says how many do, and the
+    /// last one out removes it.
+    /// </summary>
+    private sealed class StagedGate
+    {
+        public readonly SemaphoreSlim Lock = new(1, 1);
+        public int Users;
+    }
+
+    private static readonly Dictionary<string, StagedGate> StagedGates = new(StringComparer.Ordinal);
+
+    private static StagedGate EnterGate(string key)
+    {
+        lock (StagedGates)
+        {
+            if (!StagedGates.TryGetValue(key, out var gate)) StagedGates[key] = gate = new StagedGate();
+            gate.Users++;
+            return gate;
+        }
+    }
+
+    private static void LeaveGate(string key, StagedGate gate, bool held)
+    {
+        if (held) gate.Lock.Release();
+        lock (StagedGates)
+            if (--gate.Users == 0) StagedGates.Remove(key);
+    }
+
+    /// <summary>A gate is kept for this staged name now (tests).</summary>
+    internal static bool HasStagedGate(string key)
+    {
+        lock (StagedGates) return StagedGates.ContainsKey(key);
+    }
 
     private async Task DeliverOnceAsync(DeliveryRun run, string localPath, string localSha256, long size, string final,
         Action? changed, CancellationToken ct, bool dryRun)
@@ -565,18 +614,28 @@ public sealed class DeliveryCoordinator
         var parallel = target as IParallelUpload;
         UploadRecord? record = null;
         string staged;
-        SemaphoreSlim? gate = null;
+        StagedGate? gate = null;
+        var key = "";
         if (parallel != null && parallel.WantsParallel(size))
         {
-            var key = UploadRecord.KeyFor(localSha256, run.Destination.Name, final);
+            key = UploadRecord.KeyFor(localSha256, run.Destination.Name, final);
             /* Two jobs sending the same file to the same place share the staged name: one at a time, so neither can
                rewrite the other's verified copy before it is published. */
-            gate = StagedGates.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
-            if (!await gate.WaitAsync(0, ct).ConfigureAwait(false))
+            var entered = EnterGate(key);
+            try
             {
-                Step(DeliveryStep.Stage, "Waiting for another transfer of the same file to the same place");
-                await gate.WaitAsync(ct).ConfigureAwait(false);
+                if (!await entered.Lock.WaitAsync(0, ct).ConfigureAwait(false))
+                {
+                    Step(DeliveryStep.Stage, "Waiting for another transfer of the same file to the same place");
+                    await entered.Lock.WaitAsync(ct).ConfigureAwait(false);
+                }
             }
+            catch
+            {
+                LeaveGate(key, entered, held: false);
+                throw;
+            }
+            gate = entered;
             staged = RemotePath.Combine(RemotePath.Folder(final), $".vx-{key}.part");
             /* Changed blocks only: fixed 4 MB blocks so the server's hashes line up with the pieces. */
             var reuse = run.Destination.SendChangedBlocks ? target as IBlockReuse : null;
@@ -599,7 +658,7 @@ public sealed class DeliveryCoordinator
             }
             catch
             {
-                gate.Release();
+                LeaveGate(key, gate, held: true);
                 throw;
             }
         }
@@ -648,8 +707,7 @@ public sealed class DeliveryCoordinator
                 await using (var again = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true))
                 {
                     var now = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(again, ct).ConfigureAwait(false));
-                    if (!now.Equals(localSha256, StringComparison.OrdinalIgnoreCase))
-                        throw new PermanentDeliveryException("The file on this PC changed while it was being sent. Send it again.");
+                    if (!now.Equals(localSha256, StringComparison.OrdinalIgnoreCase)) throw ChangedHere();
                 }
             }
             else await target.UploadAsync(localPath, staged, progress, ct).ConfigureAwait(false);
@@ -664,7 +722,15 @@ public sealed class DeliveryCoordinator
                 /* The device's own command, over SSH: the answer is untrusted text, only a hex run of the right length counts. */
                 Step(DeliveryStep.VerifyRemote, "Checking on the device with its own command");
                 var kind = run.Destination.DeviceCheckHash;
-                var local = kind == DeviceHash.Sha256 ? localSha256.ToLowerInvariant() : await DeviceCheck.LocalAsync(localPath, kind, ct).ConfigureAwait(false);
+                var local = localSha256.ToLowerInvariant();
+                if (kind != DeviceHash.Sha256)
+                {
+                    /* The device's hash is of another kind: it is compared with the file as it is now, so the file now
+                       must still be the one checked (its SHA-256), or a file changed since would be called Verified. */
+                    var (shaNow, deviceNow) = await DeviceCheck.LocalAsync(localPath, kind, ct).ConfigureAwait(false);
+                    if (!shaNow.Equals(localSha256, StringComparison.OrdinalIgnoreCase)) throw ChangedHere();
+                    local = deviceNow;
+                }
                 var answer = await deviceCheck.RunCheckAsync(DeviceCheck.Command(run.Destination.DeviceCheckCommand!, staged), ct).ConfigureAwait(false);
                 var remote = DeviceCheck.Extract(answer, kind, staged)
                     ?? throw new PermanentDeliveryException($"{run.Destination.Name}'s check command gave no {kind.ToString().ToUpperInvariant()} hash.");
@@ -685,6 +751,14 @@ public sealed class DeliveryCoordinator
             }
             if (run.Check < run.Destination.MinimumCheck)
                 throw new InvalidOperationException("Below the minimum check level for this destination.");
+            /* Only a size check, and sent in one stream (the pieces path read it again already): the file here must still
+               be the one checked, or the records would name a SHA-256 the server never got. */
+            if (record == null && run.Check < RemoteCheckLevel.Verified)
+            {
+                Step(DeliveryStep.VerifyRemote, "Checking the file here didn't change while it was sent");
+                if (!(await DeviceCheck.LocalAsync(localPath, DeviceHash.Sha256, ct).ConfigureAwait(false)).Sha256.Equals(localSha256, StringComparison.OrdinalIgnoreCase))
+                    throw ChangedHere();
+            }
 
             if (!run.PublishTried && (run.KeepBackup ?? run.Destination.KeepBackup) && await target.ExistsAsync(final, ct).ConfigureAwait(false))
             {
@@ -738,7 +812,7 @@ public sealed class DeliveryCoordinator
                     catch (Exception) { }
                 }
             }
-            gate?.Release();
+            if (gate != null) LeaveGate(key, gate, held: true);
         }
     }
 }

@@ -68,14 +68,24 @@ public static partial class DeviceCheck
 
     public static int Length(DeviceHash kind) => kind == DeviceHash.Sha512 ? 128 : 64;
 
-    /// <summary>The local file's hash of the same kind.</summary>
-    public static async Task<string> LocalAsync(string path, DeviceHash kind, CancellationToken ct)
+    /// <summary>
+    /// The local file as it is now, read once: its SHA-256 and its hash of the device's kind (lower-case hex), so the
+    /// device's answer can be tied back to the SHA-256 the file was checked against.
+    /// </summary>
+    public static async Task<(string Sha256, string Device)> LocalAsync(string path, DeviceHash kind, CancellationToken ct)
     {
         await using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        var bytes = kind == DeviceHash.Sha512
-            ? await SHA512.HashDataAsync(f, ct).ConfigureAwait(false)
-            : await SHA256.HashDataAsync(f, ct).ConfigureAwait(false);
-        return Convert.ToHexString(bytes).ToLowerInvariant();
+        using var sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var other = kind == DeviceHash.Sha512 ? IncrementalHash.CreateHash(HashAlgorithmName.SHA512) : null;
+        var buffer = new byte[1 << 20];
+        int n;
+        while ((n = await f.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            sha256.AppendData(buffer, 0, n);
+            other?.AppendData(buffer, 0, n);
+        }
+        var sha = Convert.ToHexString(sha256.GetHashAndReset()).ToLowerInvariant();
+        return (sha, other != null ? Convert.ToHexString(other.GetHashAndReset()).ToLowerInvariant() : sha);
     }
 
     /// <summary>
