@@ -37,6 +37,11 @@ The other rows are real limits only for a PC without it.
 Always: the bar with Stop. Stop also ends transfers, and they don't start again until that PC connects again. Never reached
 from outside: the PC's own loopback and own addresses, link-local and multicast.
 
+The bar also says when a router or terminal session runs through this PC. Turning Mouse and keyboard off ends those sessions.
+ssh.exe started for a session uses none of this PC's own SSH keys, agent or config: only a password typed for that session.
+FTP through this PC opens a data port only when the server announces it (PASV/EPSV), once, for 15 seconds. Over FTPS
+those replies are encrypted, so there any port from 1024 on that server stays open while you are signed in.
+
 ## Files
 
 Written only to `.vx-….part`; put in place only after the controlled PC has hashed what is on its disk and it equals the
@@ -46,7 +51,7 @@ SHA-256 the sender gave. Never written through a link; with "downloads folder", 
 
 | Finding | Answer |
 |---|---|
-| Listens on all interfaces | One network by default; addresses from the internet get no answer |
+| Listens on all interfaces | One network by default; addresses from the internet get no answer. Over IPv6 that means ULA, link-local, or one of this PC's own prefixes; "Who is here?" follows the same rule |
 | Broad file access | None / downloads folder / all; starts as downloads folder |
 | Tunnel to any destination | Off / private addresses with SSH, Telnet, FTP / any. Names are resolved once, then that address is used |
 | Transfers without a screen session | Its own right. The bar says "is transferring files" |

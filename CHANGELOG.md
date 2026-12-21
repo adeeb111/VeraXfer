@@ -46,6 +46,19 @@
 - `vxcli web get` saves a website you may copy into one `.brickweb` file that PDFBrick opens offline.
 
 **Fixed**
+- After a restart, a download that no SHA-256 vouched for could run a server's after-delivery command without asking. It can't now, and a file changed since it was checked is never sent after a restart.
+- A delivery that failed to start on one server failed all of them. Now only that server fails and the rest go on.
+- Polite network mode counted VeraXfer's own traffic as other apps' and slowed itself down.
+- Pause pressed just after Resume could be ignored, including the pause on battery.
+- Opening Servers asked for the master password once per server after the vault locked.
+- A name with a drive in it (`D:x`) could put a renamed file or new folder outside the folder shown.
+- A running deployment or script no longer stops Windows from signing out or shutting down.
+- The Folder button in a transfer's details did nothing for most transfers.
+- The transfer list, map and live view redraw only what changed, and no longer animate while a download runs.
+- Over IPv6, a PC with a public address could answer devices on the internet. An SSH session through a PC could sign in with that PC's own keys.
+- SCP uploads and SFTP sign-ins now stop when you press Pause or Stop.
+- An AI app's yes is now for exactly the call it showed. An agent's request that's cancelled closes its question, and is never sent twice.
+- In the Terminal, some sums could close VeraXfer, a name ending in a space or dot could reach the top folders, and `cmd &` didn't run.
 - Test builds since the new layout closed at start, and could log an error on closing.
 - Buttons and text cut off at 125% in many windows. "Use my Windows sign-in" was hidden at 100%.
 - Web Capture could lose a file that many addresses on a page share.
