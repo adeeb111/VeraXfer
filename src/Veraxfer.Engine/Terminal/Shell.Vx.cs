@@ -130,7 +130,7 @@ public sealed partial class Shell
                 var state = (string)now?["state"];
                 if (VxCommands.StillGoing(state)) { if (!json && !flags.Contains("--quiet")) ErrRaw(c, VxCommands.Line(now) + "\n", ShDim); continue; }
                 Done(r, VxCommands.Line);
-                return VxCommands.ExitOf(state);
+                return VxCommands.ExitOf(now!);
             }
         }
 
@@ -159,7 +159,7 @@ public sealed partial class Shell
                 return VxCommands.Ok;
             }
             case "queue":
-                return Done(Call("list_transfers", VxCommands.Limit(One("--limit"))), VxCommands.QueueLines);
+                return VxCommands.TryLimit(One("--limit")) is { } q ? Done(Call("list_transfers", q), VxCommands.QueueLines) : Wrong("--limit is a number.");
             case "status":
                 return pos.Count == 0 ? Done(Call("diagnose", new JsonObject()), VxCommands.Diagnosis) : Done(Call("transfer", new JsonObject { ["id"] = pos[0] }), VxCommands.Line);
             case "diagnose":
@@ -206,12 +206,14 @@ public sealed partial class Shell
             }
             case "history":
             {
-                var r = Call("history", VxCommands.Limit(One("--limit") ?? "200"));
-                if (!r.Ok || One("--last") is not { } last) return Done(r, VxCommands.HistoryLines);
-                if (VxCommands.ParseAge(last) is not { } age) return Wrong("--last is like 24h, 7d or 30m.");
-                var since = DateTimeOffset.UtcNow - age;
-                var kept = new JsonArray(JsonNode.Parse(r.Text)!.AsArray().Where(x => DateTimeOffset.TryParse((string)x?["finished"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var f) && f >= since).Select(x => x!.DeepClone()).ToArray());
-                return Done(new AgentResult(true, kept.ToJsonString()), VxCommands.HistoryLines);
+                if (VxCommands.TryLimit(One("--limit")) is not { } a) return Wrong("--limit is a number.");
+                if (One("--limit") == null) a["limit"] = AgentDesk.MostListed;
+                if (One("--last") is { } last)
+                {
+                    if (VxCommands.ParseAge(last) is not { } age) return Wrong("--last is like 24h, 7d or 30m.");
+                    a["since"] = (DateTimeOffset.UtcNow - age).ToString("o", CultureInfo.InvariantCulture);
+                }
+                return Done(Call("history", a), VxCommands.HistoryLines);
             }
             case "verify":
             {

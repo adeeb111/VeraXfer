@@ -128,9 +128,6 @@ public static class VxCommands
     public static int Refusal(string text) =>
         text.Contains("turned off", StringComparison.Ordinal) || text.Contains("look only", StringComparison.Ordinal) || text.Contains("Look and act", StringComparison.Ordinal) ? NotAllowed : Failed;
 
-    /// <summary>{"limit": n} when n is a whole number, else {}.</summary>
-    public static JsonObject Limit(string? n) => TryLimit(n) ?? new JsonObject();
-
     /// <summary>{"limit": n} for a whole number above 0, {} for none; null when it isn't one (a usage error).</summary>
     public static JsonObject? TryLimit(string? n) =>
         n == null ? new JsonObject()
