@@ -9,7 +9,8 @@ namespace Veraxfer.Cli;
 
 /* veraxfer: the VeraXfer engine from a command line or a script.
    Exit codes: 0 done, 1 failed, 2 wrong usage, 3 hash mismatch, 4 paused (Ctrl+C), 5 partly delivered, 6 signer not confirmed,
-   7 only a weaker check, 8 paused by a rule, 9 VeraXfer not running, 10 not allowed, 11 VeraXfer busy (every place for a call taken).
+   7 only a weaker check, 8 paused by a rule, 9 VeraXfer not running, 10 not allowed, 11 VeraXfer busy (every place for a call taken),
+   12 the person said no (or did not answer) in VeraXfer.
    Progress goes to stderr; the result goes to stdout, so a script can capture just the result. */
 public static class CommandLine
 {
@@ -65,7 +66,7 @@ public static class CommandLine
             foreach (var h in AppCommands.Help.Values) Console.WriteLine(h);
             Console.WriteLine("On their own, without VeraXfer running:");
             foreach (var c in commands.Values) Console.WriteLine(c.Help);
-            Console.WriteLine("Options can go before or after the URL. Exit codes: 0 done, 1 failed, 2 wrong usage, 3 hash mismatch, 4 stopped (Ctrl+C), 5 partly delivered, 6 signer not confirmed, 7 only a weaker MD5/SHA-1 check, 8 paused by a rule (battery, schedule), 9 VeraXfer isn't running, 10 not allowed in VeraXfer's Settings, 11 VeraXfer is busy with other calls (try again).");
+            Console.WriteLine("Options can go before or after the URL. Exit codes: 0 done, 1 failed, 2 wrong usage, 3 hash mismatch, 4 stopped (Ctrl+C), 5 partly delivered, 6 signer not confirmed, 7 only a weaker MD5/SHA-1 check, 8 paused by a rule (battery, schedule), 9 VeraXfer isn't running, 10 not allowed in VeraXfer's Settings, 11 VeraXfer is busy with other calls (try again), 12 the person said no in VeraXfer.");
         }
 
         int Fail(string message)

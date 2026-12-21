@@ -199,7 +199,7 @@ public sealed class DownloadTests : IDisposable
                             return;
                         }
                         await res.OutputStream.WriteAsync(_file.AsMemory((int)p, (int)Math.Min(65536, to - p + 1)));
-                        if (_slow) await Task.Delay(20);
+                        if (_slow || _crawl) await Task.Delay(20);
                     }
                     res.Close();
                 }
@@ -209,7 +209,28 @@ public sealed class DownloadTests : IDisposable
     }
 
     private bool _slow;
+    private bool _crawl;
     private int _changed;
+
+    [Fact]
+    public async Task Elapsed_keeps_the_time_of_runs_before_a_pause()
+    {
+        _crawl = true;
+        using var manager = new JobManager(new Settings());
+        var job = manager.AddDownload(new DownloadRequest { Url = new Uri(_prefix + "file.bin"), OutputFolder = _out });
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (job.Downloader is not { BytesDone: > 0 } && DateTime.UtcNow < deadline) await Task.Delay(20);
+        await Task.Delay(700);
+        manager.Pause(job);
+        while ((job.Active || job.State == JobState.Running) && DateTime.UtcNow < deadline) await Task.Delay(20);
+        Assert.Equal(JobState.Paused, job.State);
+        Assert.Equal(TimeSpan.Zero, job.EarlierRuns);
+        manager.Resume(job);
+        while (job.Downloader is not { Started.Ticks: > 0, State: DownloadState.Downloading } && DateTime.UtcNow < deadline) await Task.Delay(20);
+        Assert.True(job.EarlierRuns >= TimeSpan.FromMilliseconds(600), $"the first run's time was kept ({job.EarlierRuns})");
+        manager.Pause(job);
+        while (job.Active && DateTime.UtcNow < deadline) await Task.Delay(20);
+    }
 
     private async Task<TransferJob> Run(string? sha = null, bool autoFind = false)
     {

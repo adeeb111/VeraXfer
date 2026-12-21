@@ -30,8 +30,6 @@ internal sealed class TransferTable : Control
     public TransferJob? Selected { get; private set; }
     public string EmptyTitle { get; set; } = "No transfers yet";
     public string EmptyHint { get; set; } = "Paste a link above, drop a file here to send it, or copy a link in your browser.";
-    /// <summary>Speed of an upload, worked out by the window from bytes sent (deliveries have no meter of their own).</summary>
-    public Func<TransferJob, double>? UploadSpeed { get; set; }
     public event EventHandler? SelectionChanged;
     public event EventHandler<TransferJob>? OpenRequested;
     public event EventHandler<(TransferJob Job, Point At)>? MenuRequested;
@@ -116,20 +114,13 @@ internal sealed class TransferTable : Control
     {
         var d = job.Downloader;
         var (done, total) = TransferText.Progress(job);
-        var speed = RowSpeed(job);
+        var speed = ShownSpeed.Of(job);
         var conn = d != null && job.State == JobState.Running ? d.ActiveWorkers : job.State == JobState.Delivering ? job.Deliveries.Count(r => !r.Succeeded) : 0;
-        var left = job.State == JobState.Completed && job.FinishedAt is { } at ? When(at) : TransferText.Left(done, total, speed);
+        var left = job.State == JobState.Completed ? "" : TransferText.Left(done, total, speed);
         return new RowLook(job.State, job.DisplayName, TransferText.Detail(job, _manager), TransferText.IsProblem(job),
             job.Kind == JobKind.Upload || job.State == JobState.Delivering, done, total,
             speed > 0 ? Units.Speed(speed).Trim() : "", left, conn, TransferText.Pill(job).Text, TransferActions.ToggleText(job));
     }
-
-    private double RowSpeed(TransferJob job) => job.State switch
-    {
-        JobState.Running when job.Downloader?.State == DownloadState.Downloading => job.Downloader!.Speed.Current,
-        JobState.Delivering => UploadSpeed?.Invoke(job) ?? 0,
-        _ => 0,
-    };
 
     /// <summary>Selects this transfer if it is in the list (a new one, say).</summary>
     public void SelectJob(TransferJob job)
@@ -327,9 +318,6 @@ internal sealed class TransferTable : Control
         ActionGlyph(g, more, Glyph.More, index == _hover && _hoverButton == 2);
     }
 
-    private static string When(DateTime at) =>
-        at.Date == DateTime.Today ? at.ToString("HH:mm") : at.Year == DateTime.Today.Year ? at.ToString("MMM d") : at.ToString("yyyy-MM-dd");
-
     private static void ActionGlyph(Graphics g, RectangleF area, string glyph, bool hot)
     {
         if (hot)
@@ -394,7 +382,7 @@ internal sealed class TransferTable : Control
         var j = _rows[index];
         var parts = new List<string> { j.DisplayName, TransferText.Pill(j).Text };
         if (TransferText.Progress(j) is { Total: > 0 } p) parts.Add($"{p.Done * 100.0 / p.Total:0} percent");
-        if (j.Downloader is { } d && j.State == JobState.Running) parts.Add(Units.Speed(d.Speed.Current).Trim());
+        if (ShownSpeed.Of(j) is > 0 and var bps) parts.Add(Units.Speed(bps).Trim());
         return string.Join(", ", parts.Where(x => !string.IsNullOrWhiteSpace(x)));
     }
 

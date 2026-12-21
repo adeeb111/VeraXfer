@@ -27,7 +27,6 @@ internal sealed class TransferDetails : Control
     private TransferJob? _job;
 
     public TransferHandlers? Handlers { get; set; }
-    public Func<TransferJob, double>? UploadSpeed { get; set; }
 
     public TransferDetails(JobManager manager)
     {
@@ -101,8 +100,7 @@ internal sealed class TransferDetails : Control
         foreach (var (_, v) in Stats(job, done, total)) h.Add(v);
         if (job.State is JobState.Running or JobState.Paused or JobState.Failed) h.Add(job.CurrentVerdict()?.Text);
         if (job.Downloader is { } d)
-            lock (d.PerLinkSpeed)
-                foreach (var (id, meter) in d.PerLinkSpeed) { h.Add(id); h.Add(Units.Speed(meter.Current)); }
+            foreach (var (id, bps) in ShownSpeed.LinksOf(job)) { h.Add(id); h.Add(Units.Speed(bps)); }
         foreach (var r in job.Deliveries) { h.Add(r.Step); h.Add(r.Destination.Name); h.Add(TransferText.DeliveryLine(r)); }
         h.Add(job.LocalSha256);
         h.Add(job.Request?.ExpectedSha256);
@@ -113,7 +111,7 @@ internal sealed class TransferDetails : Control
     private (string K, string V)[] Stats(TransferJob job, long done, long total)
     {
         var d = job.Downloader;
-        var speed = job.State == JobState.Delivering ? UploadSpeed?.Invoke(job) ?? 0 : d?.State == DownloadState.Downloading ? d.Speed.Current : 0;
+        var speed = ShownSpeed.Of(job);
         var started = d?.Started is { } s && s != default ? s : job.Added;
         var end = job.FinishedAt ?? DateTime.Now;
         return new (string K, string V)[]
@@ -122,7 +120,7 @@ internal sealed class TransferDetails : Control
             ("TIME LEFT", TransferText.Left(done, total, speed) is { Length: > 0 } left ? left : "—"),
             ("CONNECTIONS", d != null && job.State == JobState.Running ? $"{d.ActiveWorkers}" : job.State == JobState.Delivering ? $"{job.Deliveries.Count(r => !r.Succeeded)}" : "—"),
             ("RETRIES", job.AutoRetries.ToString()),
-            ("ELAPSED", job.State == JobState.Queued ? "—" : TransferText.Elapsed(end - started)),
+            ("ELAPSED", job.State == JobState.Queued && job.EarlierRuns == TimeSpan.Zero ? "—" : TransferText.Elapsed(job.EarlierRuns + (job.State == JobState.Queued ? TimeSpan.Zero : end - started))),
             ("DISK WRITE", d?.DiskBytesPerSecond is { } disk && disk > 0 ? $"{disk / 1e6:0} MB/s" : "—"),
         };
     }
@@ -283,8 +281,7 @@ internal sealed class TransferDetails : Control
         /* Network links, each in its colour */
         if (d != null)
         {
-            (string Id, double Speed)[] links;
-            lock (d.PerLinkSpeed) links = d.PerLinkSpeed.Select(kv => (kv.Key, kv.Value.Current)).ToArray();
+            var links = ShownSpeed.LinksOf(job);
             if (links.Length > 0)
             {
                 Label(g, "LINKS", Pad, y);
@@ -330,7 +327,7 @@ internal sealed class TransferDetails : Control
         {
             Label(g, "SHA-256", Pad, y);
             var hash = job.LocalSha256 is { Length: > 16 } h ? $"{h[..8]}…{h[^8..]}"
-                : job.Request?.ExpectedSha256 != null ? "expected hash given · checked when done"
+                : job.Request?.ExpectedSha256 is { Length: > 16 } want ? $"{want[..6]}…{want[^6..]} expected"
                 : job.State == JobState.Completed ? "not checked" : "worked out when done";
             TextRenderer.DrawText(g, hash, Theme.Small, new Rectangle(Pad + P(70), y - 2, w - P(70), P(18)), Theme.Muted, flags | TextFormatFlags.Right);
         }

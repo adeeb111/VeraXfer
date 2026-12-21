@@ -85,6 +85,9 @@ public sealed class TransferJob
     /// <summary>When the last run ended (finished, failed or paused); null while it runs or waits.</summary>
     public DateTime? FinishedAt { get; internal set; }
 
+    /// <summary>Time spent transferring in earlier runs: a resume adds to it, so Elapsed does not start again at 0.</summary>
+    public TimeSpan EarlierRuns { get; internal set; }
+
     private FileCategory? _category;
 
     /// <summary>The tab it belongs in: by name while it transfers, by content once it is a finished file here.</summary>
@@ -875,6 +878,8 @@ public sealed class JobManager : IDisposable
     {
         var request = job.Request!;
         var downloader = new SegmentedDownloader(request, Links, Limiter) { LinkLimiter = LinkLimiter };
+        if (job.Downloader is { Started: var was } old && was != default)
+            job.EarlierRuns += ((old.Finished ?? job.FinishedAt ?? DateTime.Now) - was) is { Ticks: > 0 } ran ? ran : TimeSpan.Zero;
         job.Downloader = downloader;
         downloader.Changed += (_, _) => Changed(job);
         if (request.DeliverTo is { Count: > 0 } && job.Deliveries.Count == 0)

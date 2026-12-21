@@ -51,7 +51,7 @@ public sealed class VxCommandsTests
     {
         Assert.Equal(VxCommands.NotAllowed, VxCommands.Refusal("AI apps are turned off in VeraXfer. The person can turn them on in Settings."));
         Assert.Equal(VxCommands.NotAllowed, VxCommands.Refusal("VeraXfer lets AI apps look only. To let them download, ..."));
-        Assert.Equal(VxCommands.Failed, VxCommands.Refusal("The person didn't allow it (said no, or didn't answer within a minute)."));
+        Assert.Equal(VxCommands.Declined, VxCommands.Refusal("The person didn't allow it (said no, or didn't answer within a minute)."));
         Assert.Equal(VxCommands.Failed, VxCommands.Refusal("VeraXfer has no server 'x'."));
     }
 

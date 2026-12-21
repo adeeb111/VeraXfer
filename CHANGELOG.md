@@ -63,6 +63,10 @@
 - Test builds since the new layout closed at start, and could log an error on closing.
 - Buttons and text cut off at 125% in many windows. "Use my Windows sign-in" was hidden at 100%.
 - Web Capture could lose a file that many addresses on a page share.
+- Transfers showed up to four different speeds at once. The header, the row, the details and the links now show the same figure.
+- Elapsed started again at 0 after Resume. A finished row showed its finish time under Left. The details cut off the SHA-256 line.
+- When the person says no to an agent's download, the command now exits 12, not 1.
+- Settings took seconds to open. Servers says so when there are none yet.
 
 ## [0.2.1] - 2026-12-02
 

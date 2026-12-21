@@ -102,8 +102,8 @@ internal sealed partial class MainForm : Form
         _manager.KeepQueue = true;
 
         _pasteBox = new RoundedInput(_paste) { Width = 460 };
-        _table = new TransferTable(_manager) { Dock = DockStyle.Fill, UploadSpeed = UploadSpeedOf };
-        _details = new TransferDetails(_manager) { Dock = DockStyle.Fill, UploadSpeed = UploadSpeedOf };
+        _table = new TransferTable(_manager) { Dock = DockStyle.Fill };
+        _details = new TransferDetails(_manager) { Dock = DockStyle.Fill };
         _network = new NetworkView(_manager);
         _explorer = new ExplorerView(_manager, _lab);
         _destinations = new DestinationsView(_manager);
@@ -1158,9 +1158,9 @@ internal sealed partial class MainForm : Form
 
         if (_tick % 10 == 0)
         {
-            var down = jobs.Where(j => j.Downloader?.State == DownloadState.Downloading).Sum(j => j.Downloader!.Speed.Current);
             var up = TrackUploads(jobs);
-            _graph.Push(down, up);
+            ShownSpeed.Take(jobs, UploadSpeedOf);
+            _graph.Push(ShownSpeed.Down, up);
             UpdateStatusBar();
             UpdateTaskbar();
         }

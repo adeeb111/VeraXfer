@@ -28,6 +28,8 @@ internal abstract class FormDialog : Form
         /* Sized for this screen's scale: labels and fields grow with the text at 125% and 150%. */
         ClientSize = new Size(LogicalToDeviceUnits(width), Math.Min(LogicalToDeviceUnits(height + 40), screen - 80));
         Theme.ApplyChrome(this, Theme.Surface);
+        /* Rows are added in the constructor: lay the grid out once, when it opens, not again after each row. */
+        Grid.SuspendLayout();
         Grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, LabelWidth));
         Grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
@@ -40,6 +42,12 @@ internal abstract class FormDialog : Form
         CancelButton = cancel;
         Controls.Add(Grid);
         Controls.Add(bottom);
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        Grid.ResumeLayout(true);
+        base.OnLoad(e);
     }
 
     protected T Field<T>(string label, T control) where T : Control

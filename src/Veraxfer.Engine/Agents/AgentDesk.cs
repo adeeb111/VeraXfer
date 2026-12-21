@@ -4,6 +4,7 @@ using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Download;
 using Veraxfer.Engine.Jobs;
 using Veraxfer.Engine.Store;
+using Veraxfer.Engine.Terminal;
 
 namespace Veraxfer.Engine.Agents;
 
@@ -265,7 +266,7 @@ public sealed class AgentDesk
     {
         if (!Access.AskFirst) return;
         if (!await _approve(action, ct).ConfigureAwait(false))
-            throw new AgentRefusedException("The person didn't allow it (said no, or didn't answer within a minute).");
+            throw new AgentRefusedException(VxCommands.DeclinedText + " (said no, or didn't answer within a minute).");
     }
 
     /// <summary>The folders files may be sent from (the download folder), each as a full path.</summary>

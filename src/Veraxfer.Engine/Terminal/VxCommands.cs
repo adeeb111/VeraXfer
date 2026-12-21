@@ -11,7 +11,7 @@ namespace Veraxfer.Engine.Terminal;
 /// </summary>
 public static class VxCommands
 {
-    public const int Ok = 0, Failed = 1, Usage = 2, Mismatch = 3, Paused = 4, Partly = 5, RulePaused = 8, NotRunning = 9, NotAllowed = 10, Busy = 11;
+    public const int Ok = 0, Failed = 1, Usage = 2, Mismatch = 3, Paused = 4, Partly = 5, RulePaused = 8, NotRunning = 9, NotAllowed = 10, Busy = 11, Declined = 12;
 
     public static readonly IReadOnlyDictionary<string, string> Help = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -126,7 +126,11 @@ public static class VxCommands
 
     /// <summary>The desk's refusals, as exit codes a script can tell apart.</summary>
     public static int Refusal(string text) =>
-        text.Contains("turned off", StringComparison.Ordinal) || text.Contains("look only", StringComparison.Ordinal) || text.Contains("Look and act", StringComparison.Ordinal) ? NotAllowed : Failed;
+        text.Contains("turned off", StringComparison.Ordinal) || text.Contains("look only", StringComparison.Ordinal) || text.Contains("Look and act", StringComparison.Ordinal) ? NotAllowed
+        : text.StartsWith(DeclinedText, StringComparison.Ordinal) ? Declined : Failed;
+
+    /// <summary>How the desk says the person answered no (or did not answer); <see cref="Refusal"/> keys on it.</summary>
+    public const string DeclinedText = "The person didn't allow it";
 
     /// <summary>{"limit": n} for a whole number above 0, {} for none; null when it isn't one (a usage error).</summary>
     public static JsonObject? TryLimit(string? n) =>

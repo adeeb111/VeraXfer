@@ -359,10 +359,14 @@ internal sealed class DestinationsView : Panel
     public event EventHandler? DeploymentRequested;
     private readonly ListView _list = Ui.List(("Name", 160), ("Protocol", 80), ("Server", 220), ("Folder", 180), ("Sign-in", 150), ("Jump host", 120), ("Minimum check", 110));
     private readonly Label _status = Ui.Note("");
+    /* Shown in the empty list, so it never looks like a list that failed to load. */
+    private readonly Label _empty = new() { Text = "No servers yet. Press Add server to set one up.", AutoSize = true, ForeColor = Theme.Muted, BackColor = Theme.Surface, Font = Theme.Body };
 
     public DestinationsView(JobManager manager)
     {
         _manager = manager;
+        _list.Controls.Add(_empty);
+        _list.Resize += (_, _) => PlaceEmpty();
         BackColor = Theme.Background;
         var buttons = Ui.WrapRow(this);
         var add = Ui.Button("Add server", primary: true);
@@ -461,7 +465,12 @@ internal sealed class DestinationsView : Panel
             }) { Tag = p, Selected = ReferenceEquals(p, selected) };
             _list.Items.Add(item);
         }
+        _empty.Visible = _list.Items.Count == 0;
+        PlaceEmpty();
     }
+
+    private void PlaceEmpty() =>
+        _empty.Location = new Point(Math.Max(0, (_list.ClientSize.Width - _empty.Width) / 2), _list.LogicalToDeviceUnits(90));
 
     private bool Saved(DestinationProfile p) => _manager.Secrets is SecretBroker b && b.IsSaved(p.SecretKey);
 
