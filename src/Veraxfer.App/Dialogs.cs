@@ -372,10 +372,12 @@ internal sealed class AddDownloadDialog : FormDialog
             _url.Text = clip.ToString();
         _folder = FolderField("Save to", manager.Settings.DefaultFolder);
         _sha = Field("SHA-256 (optional)", new TextField { PlaceholderText = "Paste the publisher's SHA-256", Width = 400 });
-        _deliver = Field("Then deliver to", new CheckedListBox { Height = 90, CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle });
+        _deliver = new CheckedListBox { Height = 90, CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle };
         foreach (var d in manager.Settings.Destinations) _deliver.Items.Add(d.Name);
-        if (manager.Settings.Destinations.Count == 0) _deliver.Items.Add("(add servers under Servers)", false);
         _deliver.Enabled = manager.Settings.Destinations.Count > 0;
+        /* No servers yet: a plain line, not a list with a box that looks like it could be ticked. */
+        if (_deliver.Enabled) Field("Then deliver to", _deliver);
+        else Field("Then deliver to", new Label { Text = "Add a server under Servers first.", AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(0, 11, 0, 0), BackColor = Theme.Surface });
         _scheduled = Field("", new CheckBox
         {
             AutoSize = true, Enabled = manager.Settings.ScheduleFrom != null,

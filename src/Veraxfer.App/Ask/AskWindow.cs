@@ -103,6 +103,14 @@ internal sealed class AskWindow : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        /* Its size settles once it has a handle (scaling, frame): keep the whole window, title bar included, on the screen. */
+        var area = Screen.FromControl(this).WorkingArea;
+        if (WindowState == FormWindowState.Normal && !area.Contains(Bounds))
+        {
+            var w = Math.Min(Width, area.Width);
+            var h = Math.Min(Height, area.Height);
+            Bounds = new Rectangle(Math.Clamp(Left, area.Left, area.Right - w), Math.Clamp(Top, area.Top, area.Bottom - h), w, h);
+        }
         _ = Task.Run(() =>
         {
             PageSite? f = null;
