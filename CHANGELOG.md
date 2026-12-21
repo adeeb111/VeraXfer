@@ -13,6 +13,7 @@
 - A model's key is typed in VeraXfer's own window, never in the chat page, and kept with your server passwords. Calls go only to that provider's own address, or to a server on this PC, and redirects are not followed.
 - Voice for Ask, off until you turn it on in Ask's Settings. The first time you press Mic, VeraXfer downloads MindBot's English voice pack (40 MB) through Transfers, kept only if its SHA-256 matches. Speech is recognised on this PC; nothing is sent and the sound isn't kept. Only Ask's own page may use the microphone; any other permission is refused.
 - With voice on, Ask's browser runs with WebAssembly (the speech engine needs it). Without voice it stays in its leaner mode.
+- Ask can use your other apps in Connect mode (none until you add one under "Apps Ask can use", and External agents must be on in Ask's Settings). You choose each app's program; VeraXfer starts it and talks to it over its input and output, with no network port. A tool the app marks as only reading runs when asked. Anything else runs only if you allowed "Look and act" for that app, and then only after a yes on VeraXfer's Run bar, once per yes. The app ends when Ask closes.
 - The page is built into VeraXfer. MindBot's files are unpacked into the data folder once per MindBot version, in the background after start-up; VeraXfer's own page files once per build. Old copies are removed file by file, never with a folder-wide delete.
 
 **Security**

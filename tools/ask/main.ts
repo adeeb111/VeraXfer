@@ -12,6 +12,8 @@ import { mountMindBotUI } from '../mindbot/ui.js';
 import { readDocument, kindOf } from '../mindbot/documents.js';
 import { Models } from '../mindbot/models.js';
 import { VoicePack, ENGLISH, offlineRecognizer } from '../mindbot/speech.js';
+import { ConnectedApps } from '../mindbot/apps.js';
+import { Team } from '../mindbot/bots.js';
 import { askBot, fileIn } from '../../src/Veraxfer.App/assets/ask/veraxferask.js';
 
 type Msg = Record<string, any>;
@@ -29,10 +31,26 @@ function call(name: string, args: Msg, ms = 60000): Promise<Msg> {
   });
 }
 const tell = (m: Msg) => { if (wv) wv.postMessage(JSON.stringify(m)); };
+/* other apps' lines, carried by VeraXfer (which starts them, and checks every line to them) */
+const links = new Map<string, { lines: ((l: string) => void)[]; closes: ((why?: string) => void)[] }>();
 if (wv) wv.addEventListener('message', (e: MessageEvent) => {
   let m: Msg; try { m = JSON.parse(e.data); } catch { return; }
   if (m.t === 'reply') { const f = waiting.get(m.id); if (f) { waiting.delete(m.id); f(m); } }
+  else if (m.t === 'appLine') for (const f of links.get(m.id)?.lines ?? []) f(String(m.line));
+  else if (m.t === 'appClose') { const h = links.get(m.id); links.delete(m.id); for (const f of h?.closes ?? []) f(m.why); }
 });
+async function openApp(id: string) {
+  const r = await call('appOpen', { id }, 30000);
+  if (!r.ok) throw new Error(typeof r.data === 'string' ? r.data : 'It did not start.');
+  const h = { lines: [] as ((l: string) => void)[], closes: [] as ((why?: string) => void)[] };
+  links.set(id, h);
+  return {
+    send: (line: string) => tell({ t: 'appLine', id, line }),
+    onLine: (f: (l: string) => void) => { h.lines.push(f); },
+    onClose: (f: (why?: string) => void) => { h.closes.push(f); },
+    close: () => { if (links.get(id) === h) { links.delete(id); tell({ t: 'appClose', id }); } },
+  };
+}
 const bridge = { call: (name: string, args: Msg) => call(name, args) };
 /* what goes wrong in the page goes to VeraXfer's ask.log (no developer tools here): its message only, short */
 const oops = (x: unknown) => tell({ t: 'error', text: String(x instanceof Error ? x.message : x).slice(0, 300) });
@@ -125,6 +143,22 @@ async function docsFor(q: string, files: string[]) {
       } catch (x) { oops('voice: ' + (x instanceof Error ? x.message : String(x))); throw x; }
     },
   };
+  /* other apps (Connect mode): the ones the person added in VeraXfer; a change runs only after VeraXfer's Run bar said yes */
+  const apps = new ConnectedApps();
+  const run = apps.run.bind(apps);
+  (apps as any).run = async (a: any, args: Record<string, unknown>, o: { approved?: boolean } = {}) => {
+    if (o.approved) {
+      const r = await call('appYes', { id: a.app, label: a.title }, 120000);
+      if (!r.ok) return { app: a.app, tool: a.tool, ok: false, lead: typeof r.data === 'string' && r.data ? r.data : 'Not now.', rows: [], worst: null };
+    }
+    return run(a, args, o);
+  };
+  const connectApps = async (list: Msg[]) => {
+    for (const x of apps.list()) await apps.disconnect(x.id);
+    for (const x of list || []) await apps.connect({ id: String(x.id), name: String(x.name), access: x.access === 'act' ? 'act' : 'look', open: () => openApp(String(x.id)) as any });
+  };
+  await connectApps(registry.apps);
+  const team = new Team({ apps, store: localStorage, key: 'veraxferask.bots', showsWho: true } as any);
   const target = document.getElementById('mindbot')!;
   appColours(target, registry.colors);
   const ui = mountMindBotUI({
@@ -141,6 +175,13 @@ async function docsFor(q: string, files: string[]) {
       ui.drawModels();
     })(); },
     onSettingsChange: (st: any) => tell({ t: 'voice', on: !!st.voice }),
+    hostCapabilities: { externalAgents: true },
+    connect: async (text: string) => {
+      if (!ui.permissions.isAllowed('externalAgents')) return { kind: 'say', text: 'Turn on External agents in Settings to let Ask use your other apps.' } as any;
+      if (!apps.list().length) return { kind: 'say', text: 'No apps yet. Press "Apps Ask can use" below to add one.' } as any;
+      const r = await team.turn(text);
+      return r ? { kind: 'say', text: r.text, offers: r.offers } as any : null;
+    },
     onApprovePlan: async (plan: any, _turn, { signal }) => {
       const done: string[] = []; let ok = true;
       for (const s of plan.steps || []) {
@@ -152,11 +193,16 @@ async function docsFor(q: string, files: string[]) {
     },
     onOffer: async (offer, _turn, { signal }) => {
       if (signal.aborted) return { ok: false, summary: 'Cancelled.' };
+      if (offer.call.startsWith('team:')) { const r = await team.yes(offer.call); return { ok: r.ok, summary: r.summary }; }
       const r = await call('offer', { call: offer.call }, 120000);
       return { ok: !!r.ok, summary: typeof r.data === 'string' ? r.data : r.ok ? 'Done.' : 'That didn\'t work.' };
     },
   } as any);
   say = t => ui.note('', t);
+  document.getElementById('apps')?.addEventListener('click', async () => {
+    const r = await call('apps', {}, 600000);
+    if (r.ok) await connectApps(r.data);
+  });
   /* VeraXfer's look, not Windows' dark setting: the shell carries its own colours, so they go on it */
   appColours(ui.root, registry.colors);
   const bg = /^#([0-9a-f]{6})$/i.exec(registry.colors?.bg || '');

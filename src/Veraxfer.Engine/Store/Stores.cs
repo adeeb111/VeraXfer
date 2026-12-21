@@ -277,6 +277,8 @@ public sealed class Settings
     public List<string> ReleasesShown { get; set; } = new();
     /// <summary>What AI apps, agents and Ask may do (off until you choose).</summary>
     public Agents.AgentAccess Agents { get; set; } = new();
+    /// <summary>Other apps on this PC that Ask may use over MCP (none until the person adds one in Ask).</summary>
+    public List<Agents.AskApp> AskApps { get; set; } = new();
 
     public static Settings Load() => JsonFile.LoadOr(AppPaths.Settings, () => new Settings());
     public void Save() => JsonFile.Save(AppPaths.Settings, this);

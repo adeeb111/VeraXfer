@@ -152,6 +152,9 @@ internal sealed class AskWindow : Form
 
     private void CloseView()
     {
+        /* other apps Ask started end with its page */
+        foreach (var l in _links.Values) l.Dispose();
+        _links.Clear();
         var v = _view;
         _view = null;
         if (v == null) return;
@@ -209,14 +212,18 @@ internal sealed class AskWindow : Form
 
     private void OnMessage(string raw)
     {
+        /* a line to another app (a tool call) is short; its answers come the other way */
+        if (raw.StartsWith("{\"t\":\"appLine\"", StringComparison.Ordinal) && raw.Length > 1_048_576) return;
         /* a model call carries what is sent to the model (the question and the parts of files found for it); everything else is short */
-        if (raw.Length > (raw.Contains("\"name\":\"model\"", StringComparison.Ordinal) ? 2_200_000 : 20000)) return;
+        if (raw.Length > (raw.Contains("\"name\":\"model\"", StringComparison.Ordinal) ? 2_200_000 : raw.StartsWith("{\"t\":\"appLine\"", StringComparison.Ordinal) ? 1_048_576 : 20000)) return;
         JsonObject? m;
         try { m = JsonNode.Parse(raw) as JsonObject; }
         catch (JsonException) { return; }
         if (m == null) return;
         var t = S(m, "t");
         if (t == "turn") { _trim.Stop(); _trim.Start(); }
+        if (t == "appLine") { if (_links.TryGetValue(S(m, "id"), out var link)) link.Send(S(m, "line")); return; }
+        if (t == "appClose") { if (_links.Remove(S(m, "id"), out var gone)) gone.Dispose(); return; }
         if (t == "voice") { VoiceSwitch(m["on"] is JsonValue on && on.TryGetValue<bool>(out var b) && b); return; }
         if (t == "error") { AskLog.Write("page: " + new string(S(m, "text").Where(c => !char.IsControl(c)).Take(300).ToArray())); return; }
         if (t != "call") return;
@@ -232,6 +239,9 @@ internal sealed class AskWindow : Form
             case "model": _ = ModelAsync(id, args); return;
             case "addModel": AddModel(id, args); return;
             case "voicePack": _ = VoicePackAsync(id); return;
+            case "apps": Apps(id); return;
+            case "appOpen": AppOpen(id, S(args, "id")); return;
+            case "appYes": _ = AppYesAsync(id, S(args, "id"), S(args, "label")); return;
             case "read": Reply(id, ReadPart(args, out var part), part); return;
             case "hang": AskLog.Write($"MindBot held the page {S(args, "ms")} ms"); Reply(id, true, ""); return;
         }
@@ -298,6 +308,7 @@ internal sealed class AskWindow : Form
             ["folder"] = s.DefaultFolder,
             ["servers"] = new JsonArray(s.Destinations.Select(d => (JsonNode?)new JsonObject { ["name"] = d.Name, ["kind"] = d.Protocol.ToString(), ["host"] = d.Host }).ToArray()),
             ["files"] = files,
+            ["apps"] = AppList(),
             ["transfers"] = status["transfers"]!.DeepClone(),
             ["history"] = status["history"]!.DeepClone(),
             ["colors"] = new JsonObject
@@ -440,6 +451,58 @@ internal sealed class AskWindow : Form
         if (!fi.Exists || fi.Length != VoiceBytes || LocalFiles.IsLink(path)) return false;
         using var f = File.OpenRead(path);
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(f)).Equals(VoiceSha, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // ---- other apps Ask uses (mindbot/apps): started here, from what the person chose in VeraXfer; each line passes AppGate
+
+    private readonly Dictionary<string, AppLink> _links = new(StringComparer.Ordinal);
+
+    private void Apps(JsonNode? id)
+    {
+        using var d = new AppsDialog(_manager.Settings.AskApps);
+        if (d.ShowDialog(this) != DialogResult.OK) { Reply(id, true, AppList()); return; }
+        _manager.Settings.AskApps = d.Apps;
+        _manager.SaveSettings();
+        foreach (var l in _links.Values) l.Dispose();
+        _links.Clear();
+        Reply(id, true, AppList());
+    }
+
+    private JsonArray AppList() => new(_manager.Settings.AskApps.Select(a => (JsonNode?)new JsonObject { ["id"] = a.Id, ["name"] = a.Name, ["access"] = a.Access }).ToArray());
+
+    private void AppOpen(JsonNode? id, string appId)
+    {
+        var app = _manager.Settings.AskApps.FirstOrDefault(a => a.Id == appId);
+        if (app == null) { Reply(id, false, "That app isn't in Ask's list."); return; }
+        if (_links.Remove(appId, out var old)) old.Dispose();
+        try
+        {
+            AppLink? link = null;
+            link = AppLink.Start(app,
+                line => BeginInvoke(() => { if (!IsDisposed && link != null && _links.TryGetValue(appId, out var now) && now == link) Post(new JsonObject { ["t"] = "appLine", ["id"] = appId, ["line"] = line }); }),
+                why => BeginInvoke(() => { if (IsDisposed) return; if (link != null && _links.TryGetValue(appId, out var now) && now == link) _links.Remove(appId); Post(new JsonObject { ["t"] = "appClose", ["id"] = appId, ["why"] = why }); }));
+            _links[appId] = link;
+            AskLog.Write($"app {app.Name}: started for Ask ({app.Access})");
+            Reply(id, true, "");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
+        {
+            Reply(id, false, ex.Message);
+        }
+    }
+
+    /// <summary>A change another app would make: asked on VeraXfer's Run bar; a yes lets one change through that app's gate.</summary>
+    private async Task AppYesAsync(JsonNode? id, string appId, string label)
+    {
+        if (!_links.TryGetValue(appId, out var link)) { Reply(id, false, "That app isn't running."); return; }
+        var what = new string(label.Where(c => !char.IsControl(c)).Take(150).ToArray());
+        bool yes;
+        try { yes = await ApproveAsync(new AgentAction(link.App.Name, $"Let {link.App.Name} do this: {what}"), CancellationToken.None); }
+        catch (AgentRefusedException) { yes = false; }
+        if (IsDisposed) return;
+        if (yes && _links.TryGetValue(appId, out var still) && still == link) link.Gate.Yes();
+        AskLog.Write($"app {link.App.Name}: {(yes ? "a change allowed" : "a change refused")}");
+        Reply(id, yes, yes ? "" : "Not now.");
     }
 
     private const int MaxRead = 4 * 1048576;

@@ -10,3 +10,5 @@ body { display: flex; flex-direction: column; background: var(--mb-bg, #f4f4f6);
 #mindbot > .mb-shell { border-radius: 0; min-height: 0; }
 #mb-pane-ask { overflow: hidden; }
 #mb-pane-ask > .mb-thread { overflow-y: auto; min-height: 0; padding-right: 4px; }
+.vx-link { border: 0; padding: 0; background: none; color: var(--mb-focus, #2457c5); font: inherit; cursor: pointer; text-decoration: underline; }
+.vx-fine:has(.vx-link) { padding-bottom: 0; }
