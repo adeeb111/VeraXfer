@@ -24,15 +24,18 @@ internal sealed class SshSession : IDisposable
 
     /// <param name="extra">An extra connection for a parallel upload: a refused login there means "no more connections",
     /// not "wrong password", so the remembered password is never forgotten because of it.</param>
-    public SshSession(DestinationProfile p, ISecretStore secrets, HostKeyStore hostKeys, TimeSpan timeout, bool extra = false, ProxyRoute? route = null)
+    /// <param name="ct">Cancelling closes whatever is connecting already, so a login that hangs ends at once.</param>
+    public SshSession(DestinationProfile p, ISecretStore secrets, HostKeyStore hostKeys, TimeSpan timeout, bool extra = false, ProxyRoute? route = null, CancellationToken ct = default)
     {
         _extra = extra;
         _hostKeys = hostKeys;
         _profile = p;
         var host = p.Host;
         var port = p.Port;
+        using var stop = ct.Register(() => { try { Dispose(); } catch (Exception) { } });
         try
         {
+        ct.ThrowIfCancellationRequested();
 
         if (!string.IsNullOrWhiteSpace(p.JumpHost))
         {
@@ -41,7 +44,7 @@ internal sealed class SshSession : IDisposable
                 $"Password for {jumpUser}@{p.JumpHost} (jump host for {p.Name})", timeout, viaProxy: true, route);
             _jump = new SshClient(jumpInfo);
             AttachHostKeyCheck(_jump, p.ViaPc == null ? p.JumpHost! : $"{p.JumpHost} behind {p.ViaPcName}", p.JumpPort, hostKeys, _ => { }, Refused);
-            Authenticate(_jump, secrets, p.JumpSecretKey);
+            Authenticate(_jump, secrets, p.JumpSecretKey, ct);
             // Loopback only, random port, closed with the session: never reachable from the network.
             _tunnel = new ForwardedPortLocal("127.0.0.1", 0, p.Host, (uint)p.Port);
             _jump.AddForwardedPort(_tunnel);
@@ -58,7 +61,9 @@ internal sealed class SshSession : IDisposable
         // destination name, even through a tunnel.
         Sftp = new SftpClient(Info) { OperationTimeout = TimeSpan.FromMinutes(2) };
         AttachHostKeyCheck(Sftp, p.KeyHost, p.Port, hostKeys, fp => Fingerprint = fp, Refused);
-        Authenticate(Sftp, secrets, p.SecretKey);
+        Authenticate(Sftp, secrets, p.SecretKey, ct);
+        /* Cancelled just as it got in: closed all the same. */
+        ct.ThrowIfCancellationRequested();
         }
         catch
         {
@@ -96,19 +101,20 @@ internal sealed class SshSession : IDisposable
     public ConnectionInfo Info { get; }
 
     /// <summary>A further client on the same server (SCP) gets the same strict host-key check.</summary>
-    public T Open<T>(T client) where T : BaseClient
+    public T Open<T>(T client, CancellationToken ct = default) where T : BaseClient
     {
         AttachHostKeyCheck(client, _profile.KeyHost, _profile.Port, _hostKeys, _ => { }, Refused);
-        try { client.Connect(); }
+        try { client.ConnectAsync(ct).GetAwaiter().GetResult(); }
         catch (SshConnectionException) when (_refusedHost != null) { throw new HostKeyRejectedException(_refusedHost); }
         return client;
     }
 
     private readonly bool _extra;
 
-    private void Authenticate(BaseClient client, ISecretStore secrets, string key)
+    /// <summary>Connects on this thread; cancelling ends even a server that never answers.</summary>
+    private void Authenticate(BaseClient client, ISecretStore secrets, string key, CancellationToken ct)
     {
-        try { client.Connect(); }
+        try { client.ConnectAsync(ct).GetAwaiter().GetResult(); }
         catch (SshAuthenticationException)
         {
             if (!_extra) secrets.Reject(key);
@@ -218,7 +224,6 @@ internal sealed class SshSession : IDisposable
         };
     }
 
-    /// <summary>Runs a command and returns stdout, or null when it exits non-zero.</summary>
     /// <summary>Runs a command and returns stdout, or null when it fails or the server allows no commands (SFTP only).</summary>
     public string? Run(string command)
     {
@@ -320,7 +325,7 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
     {
         try
         {
-            _session ??= new SshSession(Profile, _secrets, _hostKeys, TimeSpan.FromSeconds(20), route: Route());
+            _session ??= new SshSession(Profile, _secrets, _hostKeys, TimeSpan.FromSeconds(20), route: Route(), ct: ct);
         }
         catch (SshConnectionException ex) when (ex.DisconnectReason == DisconnectReason.HostKeyNotVerifiable)
         {
@@ -466,8 +471,8 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
     /// <summary>Its own SSH login, checked against the same approved host key; the password is the one already given.</summary>
     public Task<IPieceWriter> OpenWriterAsync(CancellationToken ct) => Task.Run<IPieceWriter>(() =>
     {
-        var session = new SshSession(Profile, _secrets, _hostKeys, TimeSpan.FromSeconds(20), extra: true, Route());
-        return new SftpPieceWriter(session);
+        try { return new SftpPieceWriter(new SshSession(Profile, _secrets, _hostKeys, TimeSpan.FromSeconds(20), extra: true, Route(), ct)); }
+        catch (Exception) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
     }, ct);
 
     public Task FinishAsync(string remotePath, UploadRecord record, CancellationToken ct) => Task.CompletedTask;
@@ -659,10 +664,17 @@ public sealed class ScpTarget : SftpTarget
         // Its own connection, so it gets the same strict host-key check, and remote paths are POSIX shell-quoted
         // (SSH.NET's SCP path handling before 2026.0.0 was exploitable: CVE-2026-85756).
         using var scp = new ScpClient(Session.Info) { RemotePathTransformation = RemotePathTransformation.ShellQuote };
-        scp.Uploading += (_, e) => progress?.Report(e.Uploaded);
-        Session.Open(scp);
-        using var fs = ThrottledStream.Wrap(File.OpenRead(localPath), UploadLimiter, ct);
-        scp.Upload(fs, remotePath);
+        /* SCP blocks until the file is through: pause and cancel close its connection, which ends it at once. */
+        using var stop = ct.Register(() => { try { scp.Dispose(); } catch (Exception) { } });
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            scp.Uploading += (_, e) => progress?.Report(e.Uploaded);
+            Session.Open(scp, ct);
+            using var fs = ThrottledStream.Wrap(File.OpenRead(localPath), UploadLimiter, ct);
+            scp.Upload(fs, remotePath);
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException) { throw new OperationCanceledException(ct); }
     }, ct);
 }
 

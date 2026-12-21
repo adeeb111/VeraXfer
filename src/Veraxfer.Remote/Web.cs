@@ -148,7 +148,8 @@ internal static class Web
             {
                 try { using (c) { c.NoDelay = true; await serve(c.GetStream(), ct).ConfigureAwait(false); await Wire.LeaveAsync(c.Client).ConfigureAwait(false); } }
                 catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or System.Net.WebSockets.WebSocketException or ObjectDisposedException
-                                               or System.Text.Json.JsonException or UnauthorizedAccessException or HttpRequestException or System.Security.Authentication.AuthenticationException) { }
+                                               or System.Text.Json.JsonException or UnauthorizedAccessException or HttpRequestException or System.Security.Authentication.AuthenticationException
+                                               or System.ComponentModel.Win32Exception or FormatException or ArgumentException) { }
                 finally { try { room.Release(); } catch (ObjectDisposedException) { } }
             }, CancellationToken.None);
         }

@@ -102,7 +102,6 @@ internal sealed class Files(string home)
             if (!all) Directory.CreateDirectory(home);
             switch (r.Method, r.Path)
             {
-                case ("GET", "/fs/home"): await Say(200, new { home = Wire(home) }).ConfigureAwait(false); return;
                 case ("GET", "/fs/stat"): await Say(200, Stat(path, only)).ConfigureAwait(false); return;
                 case ("GET", "/fs/list"): await Say(200, new { items = List(path, only) }).ConfigureAwait(false); return;
                 case ("GET", "/fs/hash"):
@@ -121,6 +120,7 @@ internal sealed class Files(string home)
                     /* Windows then treats it as it does any file from another computer. */
                     if (OperatingSystem.IsWindows()) try { await File.WriteAllTextAsync(from + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n", ct).ConfigureAwait(false); } catch (IOException) { }
                     File.Move(from, to, true);
+                    Declared(from, null);
                     arrived(Path.GetFileName(to));
                     break;
                 /* Renaming what is there already. Nothing is replaced this way, except by its own earlier copy when a rollout is undone. */
@@ -129,7 +129,11 @@ internal sealed class Files(string home)
                     if (IsStaged(old)) throw new FileException(400, "An unfinished file gets its name only with its SHA-256.");
                     if (Directory.Exists(old)) Directory.Move(old, name); else File.Move(old, name, Path.GetFileName(old).StartsWith(".vx-rollback-", StringComparison.Ordinal));
                     break;
-                case ("POST", "/fs/delete"): File.Delete(Writable(path, only)); break;
+                case ("POST", "/fs/delete"):
+                    var gone = Writable(path, only);
+                    File.Delete(gone);
+                    Declared(gone, null);
+                    break;
                 case ("POST", "/fs/mkdir"): Directory.CreateDirectory(Writable(path, only)); break;
                 /* Windows refuses a folder that still has anything in it. */
                 case ("POST", "/fs/rmdir"): new DirectoryInfo(Writable(path, only)).Delete(); break;
@@ -200,17 +204,41 @@ internal sealed class Files(string home)
         }
     }
 
+    /// <summary>The size each unfinished file was started with: nothing is written beyond it.</summary>
+    private readonly Dictionary<string, (long Size, DateTime Since)> _declared = new(StringComparer.OrdinalIgnoreCase);
+    private const int MostUnfinished = 1000;
+
+    private void Declared(string p, long? size)
+    {
+        lock (_declared)
+        {
+            if (size is not { } n) { _declared.Remove(p); return; }
+            /* Files that were never finished are forgotten, oldest first. */
+            if (_declared.Count >= MostUnfinished && !_declared.ContainsKey(p)) _declared.Remove(_declared.MinBy(x => x.Value.Since).Key);
+            _declared[p] = (n, DateTime.UtcNow);
+        }
+    }
+
     private void New(string p, long size, bool keep)
     {
         Forget(p);
-        if (keep && File.Exists(p)) return;
-        if (new DriveInfo(Path.GetPathRoot(p)!).AvailableFreeSpace < size + (64 << 20)) throw new FileException(400, "Not enough free space there.");
+        long needed;
+        try { needed = checked(size + (64 << 20)); } catch (OverflowException) { throw new FileException(400, "Not enough free space there."); }
+        if (keep && File.Exists(p)) { Declared(p, size); return; }
+        if (new DriveInfo(Path.GetPathRoot(p)!).AvailableFreeSpace < needed) throw new FileException(400, "Not enough free space there.");
         File.Delete(p);
-        using var f = new FileStream(p, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        using (new FileStream(p, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+        Declared(p, size);
     }
 
     private async Task WriteAsync(Request r, string p, long at, CancellationToken ct)
     {
+        long size;
+        lock (_declared) size = _declared.TryGetValue(p, out var d) ? d.Size : -1;
+        if (size < 0) throw new FileException(400, "Start that file first.");
+        long end;
+        try { end = checked(at + r.Length); } catch (OverflowException) { throw new FileException(400, "That is beyond the end of the file."); }
+        if (end > size) throw new FileException(400, "That is beyond the end of the file.");
         Forget(p);
         await using var f = new FileStream(p, FileMode.Open, FileAccess.Write, FileShare.ReadWrite, 1 << 17, true);
         f.Position = at;

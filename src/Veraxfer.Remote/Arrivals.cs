@@ -23,9 +23,11 @@ internal static class Arrivals
     /// <summary>Takes one in, under a folder of its own so that its name stays as it is. Gives that path, inside <paramref name="folder"/>.</summary>
     public static async Task<string> TakeAsync(string folder, Request r, CancellationToken ct)
     {
+        /* Asked before anything is made: a file too large leaves no empty folder behind. */
+        var free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(folder))!).AvailableFreeSpace;
+        if (r.Length > free - (64 << 20)) throw new IOException("Not enough free space on this PC. Use Send files instead of dropping: that needs none.");
         var place = Path.Combine(folder, Convert.ToHexString(RandomNumberGenerator.GetBytes(8)));
         Directory.CreateDirectory(place);
-        if (new DriveInfo(Path.GetPathRoot(Path.GetFullPath(folder))!).AvailableFreeSpace < r.Length + (64 << 20)) throw new IOException("Not enough free space on this PC. Use Send files instead of dropping: that needs none.");
         var to = Path.Combine(place, CleanName(r.Asked("name")));
         var whole = false;
         try

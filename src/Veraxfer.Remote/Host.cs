@@ -28,12 +28,23 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
     private readonly HashSet<string> _stopped = new(StringComparer.Ordinal);
     private (string? Id, bool Screen) _told;
     private volatile bool _control = true;
+    /// <summary>Terminals open now, to end them all when control is taken away.</summary>
+    private readonly HashSet<CancellationTokenSource> _terminalsOpen = new();
 
     /// <summary>Off: whoever is connected can look but not touch, whatever their device is allowed.</summary>
     public bool ControlAllowed
     {
         get => _control;
-        set { _control = value; if (!value) EndLines(_ => true); }
+        set
+        {
+            _control = value;
+            if (value) return;
+            EndLines(_ => true);
+            /* A router's screen is shown only to whoever may type in it. */
+            List<CancellationTokenSource> open;
+            lock (_lock) open = _terminalsOpen.ToList();
+            foreach (var t in open) try { t.Cancel(); } catch (ObjectDisposedException) { }
+        }
     }
 
     public event Action<Ask>? Asked;
@@ -107,8 +118,15 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, SessionToken());
         try { if (t.Kind != "console") t = t with { Address = (await reach.FindAsync(device, t.Host, t.Port, stop.Token).ConfigureAwait(false)).ToString() }; }
         catch (Exception ex) when (ex is NotAllowedException or TerminalException) { await Wire.CloseAsync(ws, ex.Message).ConfigureAwait(false); return; }
-        TerminalOpened?.Invoke(t.Host, device.Name);
-        await terminals.RunAsync(ws, t, () => MayReach(device), stop.Token).ConfigureAwait(false);
+        lock (_lock) _terminalsOpen.Add(stop);
+        try
+        {
+            /* Taken away in the moment in between: never opened. */
+            if (!MayReach(device)) { await Wire.CloseAsync(ws, "Not allowed there. Connect to its screen first, and see Remote on that PC.").ConfigureAwait(false); return; }
+            TerminalOpened?.Invoke(t.Host, device.Name);
+            await terminals.RunAsync(ws, t, () => MayReach(device), stop.Token).ConfigureAwait(false);
+        }
+        finally { lock (_lock) _terminalsOpen.Remove(stop); }
     }
 
     // ---- transfers -------------------------------------------------------------------------------
@@ -175,11 +193,12 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
             await c.ConnectAsync(at, port, limit.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is SocketException || (ex is OperationCanceledException && !ct.IsCancellationRequested)) { await Say(502, $"{host} doesn't answer on port {port}.").ConfigureAwait(false); return; }
-        using var signedIn = reach.Ftp(device, at, port);
+        /* FTP: only the data port the server itself announces on this line opens, once. */
+        using var ftp = reach.Ftp(device, at, port);
         await s.WriteAsync("HTTP/1.1 200 OK\r\n\r\n"u8.ToArray(), ct).ConfigureAwait(false);
         var far = c.GetStream();
         await far.WriteAsync(r.Early, ct).ConfigureAwait(false);
-        await Wire.JoinAsync(s, far, ct).ConfigureAwait(false);
+        await Wire.JoinAsync(s, far, ct, ftp != null ? ftp.Heard : null).ConfigureAwait(false);
     }
 
     // ---- being let in ----------------------------------------------------------------------------
@@ -299,7 +318,8 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         {
             /* Asked again here: Forget takes the device off the list first and then ends its session, so a device forgotten
                while it was connecting is caught by one or the other. */
-            mine = _session == null && devices.Get(device.Id)?.May == device.May;
+            /* Not while a question is on screen either: whoever is in control could press Allow there. */
+            mine = _session == null && _asking == null && devices.Get(device.Id)?.May == device.May;
             if (mine) { (_session, _viewer) = (session, device); _stopped.Remove(device.Id); }
         }
         if (!mine) { await Wire.CloseAsync(ws, "busy").ConfigureAwait(false); return; }

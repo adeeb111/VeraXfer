@@ -50,10 +50,11 @@ internal static class Wire
     }
 
     /// <summary>Carries bytes both ways until both sides are done; one that only listens on gets half a minute.</summary>
-    public static async Task JoinAsync(Stream a, Stream b, CancellationToken ct)
+    /// <param name="heard">Shown everything that comes from <paramref name="b"/>, before it is passed on.</param>
+    public static async Task JoinAsync(Stream a, Stream b, CancellationToken ct, Action<ReadOnlySpan<byte>>? heard = null)
     {
         using var over = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var ways = new[] { a.CopyToAsync(b, 1 << 17, over.Token), b.CopyToAsync(a, 1 << 17, over.Token) };
+        var ways = new[] { a.CopyToAsync(b, 1 << 17, over.Token), heard == null ? b.CopyToAsync(a, 1 << 17, over.Token) : CopyAsync(b, a, heard, over.Token) };
         var first = await Task.WhenAny(ways).ConfigureAwait(false);
         if (first.IsCompletedSuccessfully)
         {
@@ -64,9 +65,20 @@ internal static class Wire
         try { await Task.WhenAll(ways).ConfigureAwait(false); } catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
     }
 
-    /// <param name="why">Words to show, 120 bytes at most.</param>
+    private static async Task CopyAsync(Stream from, Stream to, Action<ReadOnlySpan<byte>> heard, CancellationToken ct)
+    {
+        var b = new byte[1 << 17];
+        while (await from.ReadAsync(b, ct).ConfigureAwait(false) is var n and > 0)
+        {
+            heard(b.AsSpan(0, n));
+            await to.WriteAsync(b.AsMemory(0, n), ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <param name="why">Words to show; cut to the 123 bytes a close may carry.</param>
     public static async Task CloseAsync(WebSocket ws, string why)
     {
+        while (System.Text.Encoding.UTF8.GetByteCount(why) > 120) why = why[..^1];
         using var soon = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         try { if (ws.State is WebSocketState.Open or WebSocketState.CloseReceived) await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, why, soon.Token).ConfigureAwait(false); }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or IOException or ObjectDisposedException or InvalidOperationException) { }

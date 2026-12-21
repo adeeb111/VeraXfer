@@ -18,7 +18,7 @@ public sealed class WebDavTarget : IDeliveryTarget
 {
     private readonly ISecretStore _secrets;
     private HttpClient? _http;
-    private const long MaxListingBytes = 20_000_000;
+    private const long MaxListingBytes = Capped.Listing;
 
     public WebDavTarget(DestinationProfile profile, ISecretStore secrets)
     {
@@ -204,8 +204,7 @@ public sealed class WebDavTarget : IDeliveryTarget
             r.Content = new StringContent("""<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getcontentlength/><d:getlastmodified/><d:resourcetype/></d:prop></d:propfind>""",
                 Encoding.UTF8, "application/xml");
         }).ConfigureAwait(false);
-        if (resp.Content.Headers.ContentLength > MaxListingBytes) throw new InvalidDataException("The folder listing is too large.");
-        var xml = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        var xml = await Capped.TextAsync(resp.Content, Capped.Listing, ct).ConfigureAwait(false);
         return ParseListing(xml, uri.AbsolutePath);
     }
 

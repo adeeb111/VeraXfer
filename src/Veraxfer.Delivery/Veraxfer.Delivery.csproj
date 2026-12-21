@@ -12,6 +12,9 @@
     <PackageReference Include="FluentFTP" Version="50.0.1" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Veraxfer.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Veraxfer.Engine\Veraxfer.Engine.csproj" />
   </ItemGroup>
 </Project>

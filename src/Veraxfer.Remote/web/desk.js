@@ -73,7 +73,11 @@ class Tile {
         if (reason === 'again') { this.drop(); openAdding(this.short, `${this.short} no longer allows this PC. Add it again.`); return; }
         this.off(this.left ? 'Disconnected.' : reason === 'busy' ? 'Somebody else is connected to it.' : reason || 'The connection ended.');
       },
-      copied: text => navigator.clipboard.writeText(text).then(() => toast(`Copied from ${this.short}`), () => this.offer('Text copied there', 'Copy here', () => navigator.clipboard.writeText(text))),
+      /* Straight into this PC's clipboard only just after you acted in this view; otherwise only when you say so. */
+      copied: (text, yours) => {
+        const ask = () => this.offer('Text copied there', 'Copy here', () => navigator.clipboard.writeText(text));
+        if (yours) navigator.clipboard.writeText(text).then(() => toast(`Copied from ${this.short}`), ask); else ask();
+      },
       files: list => this.offer(list.length === 1 ? list[0].folder ? list[0].name : `${list[0].name} · ${sizeOf(list[0].size)}` : `${list.length} items`, 'Save to this PC', () => want({ what: 'fetch', pcs: [this.id], paths: list.map(f => f.path) })),
       dropped: files => { choose(this); if (this.on && this.screen.may.files) drop(files, { pcs: [this.id] }); },
       pasted: () => this.screen.may.files ? want({ what: 'paste', pcs: [this.id] }) : toast(`${this.short} doesn't share files with this PC.`),

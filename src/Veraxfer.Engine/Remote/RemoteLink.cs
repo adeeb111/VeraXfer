@@ -26,7 +26,11 @@ public sealed record RemoteRouter(string? ViaId, string? ViaName, string Host, i
 /// <summary>What you asked for in the window: which files, and where to.</summary>
 public sealed record RemoteWant(string What, string Id, IReadOnlyList<string> PcIds, IReadOnlyList<RemoteRouter> Routers, IReadOnlyList<string> Paths);
 /// <summary>Screen: it sees the screen; otherwise it only transfers files.</summary>
-public sealed record RemoteViewer(string Name, bool Control, bool Screen);
+public sealed record RemoteViewer(string Name, bool Control, bool Screen)
+{
+    /// <summary>The router or server it last opened a terminal to through this PC; empty when none.</summary>
+    public string Router { get; init; } = "";
+}
 /// <summary>A network this PC is on, to let others in from. Address "all": every one of them.</summary>
 public sealed record RemoteNetwork(string Name, string Address)
 {
@@ -134,6 +138,7 @@ public sealed class RemoteLink : IDisposable
                 case "on": (Address, Until, On, Starting) = (S(o, "address"), D(o, "until"), true, false); break;
                 case "desk": (Address, On, Starting) = (S(o, "address"), true, false); break;
                 case "file": LastFile = $"{S(o, "name")} from {S(o, "from")}"; break;
+                case "terminal": if (Viewer is { } v) Viewer = v with { Router = S(o, "host") }; break;
                 case "off": Why = S(o, "why"); break;
                 case "viewer": Viewer = S(o, "id").Length > 0 ? new RemoteViewer(S(o, "name"), B(o, "control"), B(o, "screen")) : null; break;
                 case "devices":

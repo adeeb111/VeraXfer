@@ -77,6 +77,7 @@ async Task HostAsync(string list, string folder, IPAddress? on)
     host.ViewerChanged += (v, sees) => Tell(new { t = "viewer", id = v?.Id, name = v?.Name, control = v?.May.Control ?? false, screen = sees });
     host.DevicesChanged += TellDevices;
     host.FileArrived += (name, from) => Tell(new { t = "file", name, from });
+    host.TerminalOpened += (router, from) => Tell(new { t = "terminal", host = router, from });
     using var listener = Web.ListenToOthers(on, Secure.Port);
     using var calls = new UdpClient(new IPEndPoint(on ?? IPAddress.Any, Secure.Port));
     var run = host.RunAsync(listener, off.Token);

@@ -27,8 +27,11 @@ internal sealed class NotAllowedException(string message) : Exception(message);
 internal sealed class Reach(bool ownToo = false)
 {
     private readonly object _lock = new();
-    /// <summary>FTP servers a PC is signed in to now: their data comes over other ports, which are open only for that long.</summary>
-    private readonly List<(string Device, IPAddress Server)> _ftp = new();
+    /// <summary>Data ports an FTP server announced to a PC: each opens once, for a few seconds.</summary>
+    private readonly List<(FtpWatch Owner, string Device, IPAddress Server, int Port, DateTime Until)> _announced = new();
+    /// <summary>FTP servers a PC is signed in to over an encrypted line, whose announcements can't be read here.</summary>
+    private readonly List<(string Device, IPAddress Server)> _unseen = new();
+    internal static readonly TimeSpan DataFor = TimeSpan.FromSeconds(15);
 
     private static IPAddress Plain(IPAddress a) => a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a;
 
@@ -45,10 +48,37 @@ internal sealed class Reach(bool ownToo = false)
     private static bool IsLinkLocal(IPAddress a) { a = Plain(a); var b = a.GetAddressBytes(); return a.IsIPv6LinkLocal || (b.Length == 4 && b[0] == 169 && b[1] == 254); }
 
     /// <summary>
-    /// Nobody from the internet, even if a router is ever set up to let them through. A PC whose own address is a public one
-    /// is on a company network that uses such addresses inside; there the difference can't be told, and the firewall decides.
+    /// Nobody from the internet, even if a router is ever set up to let them through. A PC whose own IPv4 address is a public
+    /// one is on a company network that uses such addresses inside; there the difference can't be told, and the firewall
+    /// decides. IPv6 has no such excuse: a global address comes in only from the same network as one of this PC's own.
     /// </summary>
-    internal static bool MayKnock(IPAddress from, IPAddress to) => IPAddress.IsLoopback(Plain(from)) || IsPrivate(from) || IsLinkLocal(from) || !(IsPrivate(to) || IsLinkLocal(to) || IPAddress.IsLoopback(Plain(to)));
+    internal static bool MayKnock(IPAddress from, IPAddress to) => MayKnock(from, to, OnLink());
+
+    /// <param name="onLink">The networks this PC is on, as prefixes of its own IPv6 addresses.</param>
+    internal static bool MayKnock(IPAddress from, IPAddress to, IEnumerable<(IPAddress Prefix, int Length)> onLink)
+    {
+        from = Plain(from);
+        if (IPAddress.IsLoopback(from) || IsPrivate(from) || IsLinkLocal(from)) return true;
+        if (from.AddressFamily == AddressFamily.InterNetworkV6) return onLink.Any(n => Within(from, n.Prefix, n.Length));
+        return !(IsPrivate(to) || IsLinkLocal(to) || IPAddress.IsLoopback(Plain(to)));
+    }
+
+    /// <summary>This PC's own global IPv6 networks. Anything wider than /48 is no single network, so it counts for nothing.</summary>
+    private static List<(IPAddress Prefix, int Length)> OnLink() =>
+        NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+            .Where(u => u.Address.AddressFamily == AddressFamily.InterNetworkV6 && !u.Address.IsIPv6LinkLocal && u.PrefixLength is >= 48 and <= 128)
+            .Select(u => (u.Address, u.PrefixLength)).ToList();
+
+    internal static bool Within(IPAddress a, IPAddress prefix, int length)
+    {
+        if (a.AddressFamily != prefix.AddressFamily) return false;
+        var (x, y) = (a.GetAddressBytes(), prefix.GetAddressBytes());
+        if (length < 0 || length > x.Length * 8) return false;
+        for (var i = 0; i < length / 8; i++) if (x[i] != y[i]) return false;
+        var rest = length % 8;
+        return rest == 0 || ((x[length / 8] ^ y[length / 8]) & (0xff << (8 - rest))) == 0;
+    }
 
     private static bool IsOwn(IPAddress a) => IPAddress.IsLoopback(a) || NetworkInterface.GetAllNetworkInterfaces().SelectMany(n => n.GetIPProperties().UnicastAddresses).Any(u => u.Address.Equals(a));
 
@@ -65,23 +95,106 @@ internal sealed class Reach(bool ownToo = false)
         if (a.Equals(IPAddress.Any) || a.Equals(IPAddress.IPv6Any) || a.Equals(IPAddress.Broadcast) || a.IsIPv6Multicast || (a.GetAddressBytes() is { Length: 4 } m && m[0] >= 224) || IsLinkLocal(a)) throw new NotAllowedException("That address can't be reached from there.");
         if (level == "any") return a;
         if (!IsPrivate(a) && !(ownToo && IPAddress.IsLoopback(a))) throw new NotAllowedException("That PC only lets this one reach private addresses. Change it there, under Remote.");
-        bool data;
-        lock (_lock) data = port >= 1024 && _ftp.Contains((d.Id, a));
+        var data = port >= 1024 && TakeData(d.Id, a, port);
         if (port is not (21 or 22 or 23 or 990) && !data) throw new NotAllowedException($"That PC only lets this one use SSH, Telnet and FTP, not port {port}. Change it there, under Remote.");
         return a;
     }
 
-    /// <summary>Remembers a sign-in to an FTP server until the result is disposed.</summary>
-    public IDisposable? Ftp(Device d, IPAddress server, int port)
+    private bool TakeData(string device, IPAddress server, int port)
     {
-        if (port is not (21 or 990)) return null;
-        lock (_lock) _ftp.Add((d.Id, server));
-        return new Until(() => { lock (_lock) _ftp.Remove((d.Id, server)); });
+        var now = DateTime.UtcNow;
+        lock (_lock)
+        {
+            _announced.RemoveAll(x => x.Until < now);
+            var i = _announced.FindIndex(x => x.Device == device && x.Server.Equals(server) && x.Port == port);
+            if (i >= 0) { _announced.RemoveAt(i); return true; }
+            return _unseen.Contains((device, server));
+        }
     }
 
-    private sealed class Until(Action over) : IDisposable
+    /// <summary>
+    /// Watches what an FTP server says on its control line, to open only the data port it announces. Null for anything but
+    /// FTP. Over FTPS the announcements are encrypted: then any port from 1024 on that server is open while signed in.
+    /// </summary>
+    public FtpWatch? Ftp(Device d, IPAddress server, int port) => port switch
     {
-        private Action? _over = over;
-        public void Dispose() => Interlocked.Exchange(ref _over, null)?.Invoke();
+        21 => new FtpWatch(this, d.Id, server),
+        990 => new FtpWatch(this, d.Id, server) { Encrypted = true },
+        _ => null,
+    };
+
+    /// <summary>The server's side of one FTP control line. Disposing it closes whatever it opened.</summary>
+    internal sealed class FtpWatch : IDisposable
+    {
+        private readonly Reach _reach;
+        private readonly string _device;
+        private readonly IPAddress _server;
+        private readonly byte[] _line = new byte[512];
+        private int _n;
+        private bool _encrypted, _over;
+
+        internal FtpWatch(Reach reach, string device, IPAddress server) => (_reach, _device, _server) = (reach, device, server);
+
+        public bool Encrypted
+        {
+            get => _encrypted;
+            init { if (value) Hide(); }
+        }
+
+        private void Hide()
+        {
+            lock (_reach._lock) if (!_encrypted && !_over) { _encrypted = true; _reach._unseen.Add((_device, _server)); }
+        }
+
+        /// <summary>Bytes the server sent, in order.</summary>
+        public void Heard(ReadOnlySpan<byte> b)
+        {
+            if (_encrypted) return;
+            foreach (var x in b)
+            {
+                if (x != (byte)'\n') { if (_n < _line.Length) _line[_n++] = x; continue; }
+                var line = System.Text.Encoding.ASCII.GetString(_line, 0, _n).TrimEnd('\r');
+                _n = 0;
+                /* "234": the line is encrypted from here on (AUTH TLS). */
+                if (line.StartsWith("234", StringComparison.Ordinal)) { Hide(); return; }
+                if (DataPort(line) is { } p)
+                    lock (_reach._lock) if (!_over && _reach._announced.Count < 64) _reach._announced.Add((this, _device, _server, p, DateTime.UtcNow + DataFor));
+            }
+        }
+
+        /// <summary>The port in "227 Entering Passive Mode (h1,h2,h3,h4,p1,p2)" or "229 Entering Extended Passive Mode (|||port|)".</summary>
+        internal static int? DataPort(string line)
+        {
+            var open = line.IndexOf('(', StringComparison.Ordinal);
+            var close = open < 0 ? -1 : line.IndexOf(')', open);
+            if (line.Length < 5 || line[3] != ' ' || close < 0) return null;
+            var inside = line[(open + 1)..close];
+            static bool Num(string s, int most, out int n) => int.TryParse(s, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out n) && n <= most;
+            int port;
+            if (line.StartsWith("227", StringComparison.Ordinal))
+            {
+                var parts = inside.Split(',');
+                if (parts.Length != 6 || !parts.All(x => Num(x.Trim(), 255, out _))) return null;
+                port = int.Parse(parts[4].Trim(), System.Globalization.CultureInfo.InvariantCulture) * 256 + int.Parse(parts[5].Trim(), System.Globalization.CultureInfo.InvariantCulture);
+            }
+            else if (line.StartsWith("229", StringComparison.Ordinal))
+            {
+                var parts = inside.Length > 0 ? inside.Split(inside[0]) : Array.Empty<string>();
+                if (parts is not ["", "", "", var p, ""] || !Num(p, 65535, out port)) return null;
+            }
+            else return null;
+            return port is >= 1024 and <= 65535 ? port : null;
+        }
+
+        public void Dispose()
+        {
+            lock (_reach._lock)
+            {
+                if (_over) return;
+                _over = true;
+                if (_encrypted) _reach._unseen.Remove((_device, _server));
+                _reach._announced.RemoveAll(x => x.Owner == this);
+            }
+        }
     }
 }

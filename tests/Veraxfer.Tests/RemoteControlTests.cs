@@ -254,6 +254,52 @@ public sealed class RemoteControlTests : IDisposable
     }
 
     [Fact]
+    public async Task Nobody_connects_while_a_question_is_on_screen()
+    {
+        var (_, key) = _devices.Add("Desk", Rights.Everything);
+        var shown = new TaskCompletionSource<Ask>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _host.Asked += a => shown.TrySetResult(a);
+        using var ws = (await OpenAsync("/pair", null))!;
+        var mine = Secure.Number();
+        await SayAsync(ws, new { name = "Stranger", seal = Secure.Seal(mine) });
+        await Wire.HearAsync(ws, CancellationToken.None);
+        await SayAsync(ws, new { number = Convert.ToHexString(mine) });
+        var ask = await shown.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        /* Whoever had control could press Allow on that question. */
+        using (var live = (await LiveAsync(key))!)
+        {
+            Assert.Equal(WebSocketMessageType.Close, (await HearAsync(live)).Type);
+            Assert.Equal("busy", live.CloseStatusDescription);
+        }
+        _host.Answer(ask.Id, null);
+        Assert.Equal("no", Wire.Text(await Wire.HearAsync(ws, CancellationToken.None), "error"));
+        using var after = (await LiveAsync(key))!;
+        await PictureAsync(after);
+        _host.Disconnect();
+    }
+
+    [Fact]
+    public void The_list_of_PCs_is_written_seldom_and_a_damaged_entry_locks_nobody_out()
+    {
+        var file = Path.Combine(_dir, "devices.json");
+        var (_, key) = _devices.Add("Desk", Rights.Everything);
+        var written = File.GetLastWriteTimeUtc(file);
+        var text = File.ReadAllText(file);
+        Assert.NotNull(_devices.Find(key));
+        Assert.NotNull(_devices.Find(key));
+        Assert.Equal(text, File.ReadAllText(file));
+        Assert.Equal(written, File.GetLastWriteTimeUtc(file));
+        /* A hash that isn't hex is dropped when the list is read, and everybody else still gets in. */
+        var all = JsonSerializer.Deserialize<List<Device>>(text)!;
+        all.Add(all[0] with { Id = "BAD", KeyHash = new string('x', 64) });
+        File.WriteAllText(file, JsonSerializer.Serialize(all));
+        var again = new Devices(file);
+        Assert.DoesNotContain(again.All, d => d.Id == "BAD");
+        Assert.NotNull(again.Find(key));
+        Assert.Null(again.Find(new string('x', 64)));
+    }
+
+    [Fact]
     public async Task Changing_the_number_after_the_seal_is_never_even_asked_about()
     {
         var asked = 0;
@@ -503,6 +549,13 @@ public sealed class RemoteControlTests : IDisposable
         Assert.Equal(400, await Do($"move?path={Q(W(part))}&to={Q(W(mine))}"));
         Assert.Equal("mine", await File.ReadAllTextAsync(mine));
         Assert.Contains(sha.ToLowerInvariant(), (await SendAsync(Ask("GET", "/fs/hash?path=" + Q(W(part)), key))).Text);
+        /* Written only after it was started, and never beyond the size it was started with. */
+        Assert.Equal(400, (await SendAsync(Ask("POST", $"/fs/write?path={Q(W(part))}&at=0", key), "fake")).Code);
+        Assert.Equal(200, await Do($"new?path={Q(W(part))}&size=4&keep=1"));
+        Assert.Equal(400, await Do($"new?path={Q(W(Files) + "/.vx-b.part")}&size={long.MaxValue}"));
+        Assert.Equal(400, (await SendAsync(Ask("POST", $"/fs/write?path={Q(W(part))}&at=1", key), "fake")).Code);
+        Assert.Equal(400, (await SendAsync(Ask("POST", $"/fs/write?path={Q(W(part))}&at={long.MaxValue}", key), "fake")).Code);
+        Assert.Equal("real", await File.ReadAllTextAsync(part));
         Assert.Equal(200, (await SendAsync(Ask("POST", $"/fs/write?path={Q(W(part))}&at=0", key), "fake")).Code);
         Assert.Equal(422, await Do($"publish?path={Q(W(part))}&to={Q(W(mine))}&sha256={sha}"));
         Assert.Equal(200, (await SendAsync(Ask("POST", $"/fs/write?path={Q(W(part))}&at=0", key), "real")).Code);
@@ -626,19 +679,60 @@ public sealed class RemoteControlTests : IDisposable
     }
 
     [Fact]
-    public async Task FTP_data_ports_are_open_only_while_signed_in_to_that_server()
+    public async Task FTP_opens_only_the_data_port_the_server_announces_once()
     {
         var (d, _) = _devices.Add("Desk", Rights.Look with { Network = "devices" });
         var (other, _) = _devices.Add("Other", Rights.Look with { Network = "devices" });
         var reach = new Reach();
         var server = IPAddress.Parse("10.1.2.3");
-        using (reach.Ftp(d, server, 21))
+        Task Refused(Device who, string host, int port) => Assert.ThrowsAsync<NotAllowedException>(() => reach.FindAsync(who, host, port, CancellationToken.None));
+        Assert.Null(reach.Ftp(d, server, 22));
+        using (var ftp = reach.Ftp(d, server, 21)!)
         {
+            /* Signed in to FTP is no way to the rest of that PC. */
+            await Refused(d, "10.1.2.3", 3389);
+            await Refused(d, "10.1.2.3", 50000);
+            ftp.Heard("220 Hello\r\n227 Entering Passive Mode (10,1,2,3,195,"u8);
+            ftp.Heard("80).\r\n"u8);
+            foreach (var (who, host, port) in new[] { (d, "10.1.2.4", 50000), (d, "10.1.2.3", 3389), (other, "10.1.2.3", 50000) }) await Refused(who, host, port);
             Assert.NotNull(await reach.FindAsync(d, "10.1.2.3", 50000, CancellationToken.None));
-            foreach (var (who, host, port) in new[] { (d, "10.1.2.4", 50000), (d, "10.1.2.3", 445), (other, "10.1.2.3", 50000) })
-                await Assert.ThrowsAsync<NotAllowedException>(() => reach.FindAsync(who, host, port, CancellationToken.None));
+            await Refused(d, "10.1.2.3", 50000);
+            ftp.Heard("229 Entering Extended Passive Mode (|||50001|)\r\n"u8);
+            Assert.NotNull(await reach.FindAsync(d, "10.1.2.3", 50001, CancellationToken.None));
+            ftp.Heard("229 Entering Extended Passive Mode (|||50002|)\r\n"u8);
         }
-        await Assert.ThrowsAsync<NotAllowedException>(() => reach.FindAsync(d, "10.1.2.3", 50000, CancellationToken.None));
+        await Refused(d, "10.1.2.3", 50002);
+        foreach (var bad in new[] { "227 Entering Passive Mode (10,1,2,3,0,21)", "227 (1,2,3,4,256,1)", "229 (|||99999|)", "229 (||50000|)", "200 (|||50000|)" }) Assert.Null(Reach.FtpWatch.DataPort(bad));
+        /* Over FTPS the announcements can't be read: any port from 1024 on that server, only while signed in. */
+        using (reach.Ftp(d, server, 990)) Assert.NotNull(await reach.FindAsync(d, "10.1.2.3", 50000, CancellationToken.None));
+        await Refused(d, "10.1.2.3", 50000);
+    }
+
+    [Fact]
+    public async Task A_tunnel_to_an_FTP_server_opens_nothing_else_there()
+    {
+        var ftp = new TcpListener(IPAddress.Loopback, 0);
+        ftp.Start();
+        try
+        {
+            var port = ((IPEndPoint)ftp.LocalEndpoint).Port;
+            var reach = new Reach(ownToo: true);
+            var (d, _) = _devices.Add("Desk", Rights.Look with { Network = "devices" });
+            /* As the Host does it: what the server says goes past the watch. */
+            using var watch = reach.Ftp(d, IPAddress.Loopback, 21)!;
+            var accepted = ftp.AcceptTcpClientAsync();
+            using var c = new TcpClient();
+            await c.ConnectAsync(IPAddress.Loopback, port);
+            using var far = await accepted;
+            using var near = new MemoryStream();
+            var join = Wire.JoinAsync(near, far.GetStream(), CancellationToken.None, watch.Heard);
+            await c.GetStream().WriteAsync("220 FTP\r\n227 Entering Passive Mode (127,0,0,1,195,80)\r\n"u8.ToArray());
+            c.Client.Shutdown(SocketShutdown.Send);
+            await join.WaitAsync(TimeSpan.FromSeconds(40));
+            await Assert.ThrowsAsync<NotAllowedException>(() => reach.FindAsync(d, "127.0.0.1", 3389, CancellationToken.None));
+            Assert.NotNull(await reach.FindAsync(d, "127.0.0.1", 50000, CancellationToken.None));
+        }
+        finally { ftp.Stop(); }
     }
 
     [Theory]
@@ -649,7 +743,18 @@ public sealed class RemoteControlTests : IDisposable
     [InlineData("::ffff:8.8.8.8", "::ffff:192.168.1.2", false)]
     [InlineData("2001:db8::1", "fd00::2", false)]
     [InlineData("135.1.1.1", "135.2.2.2", true)]
-    public void Nobody_from_the_internet_gets_an_answer(string from, string to, bool answered) => Assert.Equal(answered, Reach.MayKnock(IPAddress.Parse(from), IPAddress.Parse(to)));
+    [InlineData("fd00::5", "2001:db8::2", true)]
+    [InlineData("fe80::5", "2001:db8::2", true)]
+    [InlineData("2001:db8::1", "2001:db8::2", false)]
+    public void Nobody_from_the_internet_gets_an_answer(string from, string to, bool answered) => Assert.Equal(answered, Reach.MayKnock(IPAddress.Parse(from), IPAddress.Parse(to), Array.Empty<(IPAddress, int)>()));
+
+    [Theory]
+    [InlineData("2001:db8::1", true)]
+    [InlineData("2001:db8::ffff:1", true)]
+    [InlineData("2001:db8:0:1::1", false)]
+    [InlineData("2a00:1450::1", false)]
+    public void A_global_IPv6_address_gets_in_only_from_this_PCs_own_network(string from, bool answered) =>
+        Assert.Equal(answered, Reach.MayKnock(IPAddress.Parse(from), IPAddress.Parse("2001:db8::2"), new[] { (IPAddress.Parse("2001:db8::2"), 64) }));
 
     [Theory]
     [InlineData("-1", false)]
@@ -828,6 +933,10 @@ public sealed class RemoteControlTests : IDisposable
         Assert.Equal(new[] { "HostKeyAlias=sar-1", "-e", "none", "-t", "--", "10.0.0.9" }, (Read("kind=ssh&host=sar-1&user=admin")! with { Address = "10.0.0.9" }).Arguments().TakeLast(6));
         Assert.DoesNotContain(plain, a => a.Contains("sha1", StringComparison.Ordinal));
         Assert.Contains(Read("kind=ssh&host=10.0.0.1&user=admin&old=1")!.Arguments(), a => a.Contains("group14-sha1", StringComparison.Ordinal));
+        /* Nothing of that PC's own signs in: no config file, no keys, no agent. */
+        Assert.Equal(new[] { "-F", "none" }, plain.Take(2));
+        foreach (var o in new[] { "IdentitiesOnly=yes", "IdentityAgent=none", "IdentityFile=none", "PubkeyAuthentication=no" }) Assert.Contains(o, plain);
+        Assert.All(plain, a => Assert.DoesNotContain('"', a));
     }
 
     /// <summary>A router that speaks telnet: it asks what telnets ask, echoes, and doubles the byte that needs it.</summary>
@@ -861,6 +970,8 @@ public sealed class RemoteControlTests : IDisposable
         }
         using var live = (await LiveAsync(key))!;
         await PictureAsync(live);
+        var opened = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        _host.TerminalOpened += (router, from) => opened.Enqueue($"{router} for {from}");
         using var term = (await OpenAsync(path, key))!;
         var shown = new List<byte>();
         while (shown.Count < 11) shown.AddRange((await HearAsync(term, false)).Data);
@@ -871,15 +982,19 @@ public sealed class RemoteControlTests : IDisposable
         var said = Convert.ToHexString(got.ToArray());
         foreach (var part in new[] { "FFFD01", "FFFD03", "FFFB18", "FFFB1F", "FFFA1F00640028FFF0", "FFFC22", "FFFE05", "6C730D0AFFFF" }) Assert.Contains(part, said);
 
-        /* Taken away in the middle of it: nothing more gets through. */
-        _host.ControlAllowed = false;
+        /* The PC itself says what was opened through it, and for whom. */
+        Assert.Equal("127.0.0.1 for Desk", Assert.Single(opened));
+
+        /* Taken away in the middle of it: nothing more gets through, either way. */
         var before = got.Count;
-        await term.SendAsync("reboot\r"u8.ToArray(), WebSocketMessageType.Binary, true, CancellationToken.None);
+        _host.ControlAllowed = false;
+        while ((await HearAsync(term, false)).Type != WebSocketMessageType.Close) { }
+        Assert.Equal("Ended on that PC.", term.CloseStatusDescription);
+        try { await term.SendAsync("reboot\r"u8.ToArray(), WebSocketMessageType.Binary, true, CancellationToken.None); } catch (Exception ex) when (ex is WebSocketException or InvalidOperationException) { }
         await Task.Delay(200);
         Assert.Equal(before, got.Count);
         _host.ControlAllowed = true;
         _host.Disconnect();
-        while ((await HearAsync(term, false)).Type != WebSocketMessageType.Close) { }
     }
 
     [Fact]
@@ -1238,6 +1353,8 @@ public sealed class RemoteControlTests : IDisposable
         Assert.Equal("123456", asked!.Code);
         link.Take("{\"t\":\"viewer\",\"id\":\"9\",\"name\":\"Phone\",\"control\":true}");
         Assert.Equal("Phone", link.Viewer!.Name);
+        link.Take("{\"t\":\"terminal\",\"host\":\"sar-1\",\"from\":\"Phone\"}");
+        Assert.Equal("sar-1", link.Viewer!.Router);
         foreach (var bad in new[] { "", "[]", "{\"t\":\"devices\"}", "{\"t\":5}", "not json" }) link.Take(bad);
         link.Take("{\"t\":\"viewer\",\"id\":null,\"name\":null,\"control\":false}");
         Assert.Null(link.Viewer);

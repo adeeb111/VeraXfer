@@ -103,7 +103,11 @@ internal sealed class ProgramTerminal : ThreadedTerminal
         if (c != IntPtr.Zero) ClosePseudoConsole(c);
     }
 
-    public override Task WriteAsync(ReadOnlyMemory<byte> b, CancellationToken ct) { _input.Write(b.Span); _input.Flush(); return Task.CompletedTask; }
+    public override async Task WriteAsync(ReadOnlyMemory<byte> b, CancellationToken ct)
+    {
+        await _input.WriteAsync(b, ct).ConfigureAwait(false);
+        await _input.FlushAsync(ct).ConfigureAwait(false);
+    }
 
     public override void Resize(int columns, int rows)
     {

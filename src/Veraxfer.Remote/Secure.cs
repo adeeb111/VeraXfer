@@ -61,7 +61,12 @@ internal static class Secure
     {
         /* Left open below: whoever took the visitor in also says goodbye, see Web.ServeAsync. */
         var tls = new SecureLine(s, true);
-        await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = me.Certificate, AllowRenegotiation = false, CertificateRevocationCheckMode = X509RevocationMode.NoCheck }, ct).ConfigureAwait(false);
+        try { await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = me.Certificate, AllowRenegotiation = false, CertificateRevocationCheckMode = X509RevocationMode.NoCheck }, ct).ConfigureAwait(false); }
+        catch
+        {
+            await tls.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
         return Modern(tls);
     }
 
