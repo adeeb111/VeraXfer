@@ -194,3 +194,52 @@ public class SshAlgorithmTests
         Assert.Contains("ssh-ed25519", info.HostKeyAlgorithms.Keys);
     }
 }
+
+[Trait("Category", "Security")]
+public class ServerAnswerTests
+{
+    /// <summary>Never ends, and says nothing about its length.</summary>
+    private sealed class Endless : Stream
+    {
+        public override int Read(byte[] buffer, int offset, int count) { Array.Fill(buffer, (byte)'a', offset, count); return count; }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task A_server_that_never_stops_talking_is_cut_off()
+    {
+        await Assert.ThrowsAsync<InvalidDataException>(() => Capped.TextAsync(new StreamContent(new Endless()), Capped.Small, CancellationToken.None));
+        var said = new ByteArrayContent(new byte[10]);
+        said.Headers.ContentLength = 100_000_000;
+        await Assert.ThrowsAsync<InvalidDataException>(() => Capped.TextAsync(said, Capped.Listing, CancellationToken.None));
+        Assert.Equal("<a/>", await Capped.TextAsync(new ByteArrayContent("\uFEFF<a/>"u8.ToArray()), Capped.Small, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Cancel_ends_an_SSH_login_that_hangs()
+    {
+        /* Takes the connection and never says a word. */
+        var silent = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        silent.Start();
+        try
+        {
+            var p = new DestinationProfile { Name = "silent", Protocol = DeliveryProtocol.Sftp, Host = "127.0.0.1", Port = ((System.Net.IPEndPoint)silent.LocalEndpoint).Port, Username = "u", RemoteFolder = "/" };
+            var secrets = new MemorySecretStore();
+            secrets.Set(p.SecretKey, "p");
+            await using var target = DeliveryTargets.Factory(secrets, new HostKeyStore(Path.GetTempFileName()))(p);
+            using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            var took = System.Diagnostics.Stopwatch.StartNew();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => target.PreflightAsync(0, stop.Token));
+            Assert.True(took.Elapsed < TimeSpan.FromSeconds(10), $"Took {took.Elapsed}");
+        }
+        finally { silent.Stop(); }
+    }
+}

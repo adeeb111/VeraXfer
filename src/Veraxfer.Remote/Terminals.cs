@@ -35,7 +35,8 @@ internal sealed record Target(string Kind, string Host, int Port, string User, b
     /// <summary>What ssh.exe is started with.</summary>
     public List<string> Arguments()
     {
-        var a = new List<string> { "-o", "User=" + User, "-o", "Port=" + Port.ToString(System.Globalization.CultureInfo.InvariantCulture), "-o", "ServerAliveInterval=20" };
+        /* Nothing of this PC's own: no config, no keys, no agent. Only a password typed on the other side signs in. */
+        var a = new List<string> { "-F", "none", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "IdentityFile=none", "-o", "PubkeyAuthentication=no", "-o", "User=" + User, "-o", "Port=" + Port.ToString(System.Globalization.CultureInfo.InvariantCulture), "-o", "ServerAliveInterval=20" };
         /* Routers with old software offer nothing newer. Only when you say so, and only for this connection. */
         if (Old) a.AddRange(new[] { "-o", "KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1", "-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "Ciphers=+aes128-cbc,aes256-cbc,3des-cbc" });
         /* No "~." shortcuts: a pasted line must never be able to close the session. */
@@ -219,45 +220,75 @@ internal sealed class Terminals(Func<List<string>, int, int, ITerminal> ssh, Fun
 
     public IReadOnlyList<string> Ports() => ports();
 
-    /// <param name="mayType">Asked for every key, so taking control away holds at once.</param>
-    public async Task RunAsync(WebSocket ws, Target t, Func<bool> mayType, CancellationToken ct)
+    /// <param name="may">Asked for every key and every piece of output, so taking control away holds at once.</param>
+    public async Task RunAsync(WebSocket ws, Target t, Func<bool> may, CancellationToken ct)
     {
         if (Interlocked.Increment(ref _open) > Most) { Interlocked.Decrement(ref _open); await Wire.CloseAsync(ws, "Too many terminals are open on that PC.").ConfigureAwait(false); return; }
+        ITerminal? term = null;
+        /* Output stops at once. The line itself is only cut if the other side doesn't answer the goodbye: a cancelled send
+           or receive would cut it before the goodbye is said. */
+        using var showing = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var line = new CancellationTokenSource();
+        Task? show = null, type = null;
+        var why = "";
         try
         {
-            using var term = t.Kind switch
+            term = t.Kind switch
             {
                 "telnet" => await TelnetTerminal.OpenAsync(t, ct).ConfigureAwait(false),
                 "console" => serial(t),
                 _ => ssh(t.Arguments(), t.Columns, t.Rows),
             };
-            using var both = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var show = ShowAsync(ws, term, both.Token);
-            var type = TypeAsync(ws, term, mayType, both.Token);
+            show = ShowAsync(ws, term, may, showing.Token, line.Token);
+            type = TypeAsync(ws, term, may, line.Token);
             await (await Task.WhenAny(show, type).ConfigureAwait(false)).ConfigureAwait(false);
-            await both.CancelAsync().ConfigureAwait(false);
-            await Wire.CloseAsync(ws, "").ConfigureAwait(false);
         }
-        catch (TerminalException ex) { await Wire.CloseAsync(ws, ex.Message).ConfigureAwait(false); }
-        finally { Interlocked.Decrement(ref _open); }
+        catch (TerminalException ex) { why = ex.Message; }
+        catch (System.ComponentModel.Win32Exception ex) { why = "Windows couldn't open that there: " + ex.Message; }
+        catch (JsonException) { }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally
+        {
+            await showing.CancelAsync().ConfigureAwait(false);
+            line.CancelAfter(TimeSpan.FromSeconds(5));
+            await Quietly(show).ConfigureAwait(false);
+            term?.Dispose();
+            Interlocked.Decrement(ref _open);
+        }
+        if (why.Length == 0 && !may()) why = "Ended on that PC.";
+        await Wire.CloseAsync(ws, why).ConfigureAwait(false);
+        await Quietly(type).ConfigureAwait(false);
     }
 
-    private static async Task ShowAsync(WebSocket ws, ITerminal term, CancellationToken ct)
+    private static async Task Quietly(Task? t)
+    {
+        if (t != null) try { await t.ConfigureAwait(false); } catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or JsonException or ObjectDisposedException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+    }
+
+    private static async Task ShowAsync(WebSocket ws, ITerminal term, Func<bool> may, CancellationToken ct, CancellationToken line)
     {
         var b = new byte[16384];
-        try { while (await term.ReadAsync(b, ct).ConfigureAwait(false) is var n and > 0) await ws.SendAsync(b.AsMemory(0, n), WebSocketMessageType.Binary, true, ct).ConfigureAwait(false); }
+        try
+        {
+            while (await term.ReadAsync(b, ct).ConfigureAwait(false) is var n and > 0)
+            {
+                if (!may()) return;
+                await ws.SendAsync(b.AsMemory(0, n), WebSocketMessageType.Binary, true, line).ConfigureAwait(false);
+            }
+        }
         catch (IOException) { }
-        await Wire.SayAsync(ws, new { t = "end", code = term.ExitCode }, ct).ConfigureAwait(false);
+        if (!may()) return;
+        await Wire.SayAsync(ws, new { t = "end", code = term.ExitCode }, line).ConfigureAwait(false);
     }
 
-    private static async Task TypeAsync(WebSocket ws, ITerminal term, Func<bool> mayType, CancellationToken ct)
+    private static async Task TypeAsync(WebSocket ws, ITerminal term, Func<bool> may, CancellationToken ct)
     {
         var b = new byte[16384];
         while (true)
         {
             var m = await ws.ReceiveAsync(b.AsMemory(), ct).ConfigureAwait(false);
             if (m.MessageType == WebSocketMessageType.Close) return;
-            if (m.MessageType == WebSocketMessageType.Binary) { if (mayType()) await term.WriteAsync(b.AsMemory(0, m.Count), ct).ConfigureAwait(false); continue; }
+            if (m.MessageType == WebSocketMessageType.Binary) { if (may()) await term.WriteAsync(b.AsMemory(0, m.Count), ct).ConfigureAwait(false); continue; }
             if (!m.EndOfMessage) return;
             using var d = JsonDocument.Parse(b.AsMemory(0, m.Count));
             if (d.RootElement is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("cols", out var c) && o.TryGetProperty("rows", out var r) && c.TryGetInt32(out var cols) && r.TryGetInt32(out var rows))

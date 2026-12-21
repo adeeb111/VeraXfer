@@ -11,14 +11,9 @@ namespace Adeebo.NetCore
     public sealed class TcpInfoSnapshot
     {
         public uint RttMicroseconds { get; set; }
-        public uint MinRttMicroseconds { get; set; }
-        public uint CongestionWindow { get; set; }
-        public uint Mss { get; set; }
         public ulong BytesIn { get; set; }
         public ulong BytesOut { get; set; }
         public ulong BytesRetransmitted { get; set; }
-        public uint TimeoutEpisodes { get; set; }
-        public DateTime TakenUtc { get; set; } = DateTime.UtcNow;
     }
 
     public static class TcpInfo
@@ -70,13 +65,9 @@ namespace Adeebo.NetCore
                     return new TcpInfoSnapshot
                     {
                         RttMicroseconds = v0.RttUs,
-                        MinRttMicroseconds = v0.MinRttUs,
-                        CongestionWindow = v0.Cwnd,
-                        Mss = v0.Mss,
                         BytesIn = v0.BytesIn,
                         BytesOut = v0.BytesOut,
                         BytesRetransmitted = v0.BytesRetrans,
-                        TimeoutEpisodes = v0.TimeoutEpisodes,
                     };
                 }
                 finally { handle.Free(); }

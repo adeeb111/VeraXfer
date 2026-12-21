@@ -3,7 +3,7 @@
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
 class RemoteScreen {
-  /* hooks: state(mode, hidden), closed(opened, reason), copied(text), files(list), dropped(fileList), pasted() */
+  /* hooks: state(mode, hidden), closed(opened, reason), copied(text, yours), files(list), dropped(fileList), pasted() */
   constructor(box, hooks) {
     this.box = box;
     this.hooks = hooks;
@@ -15,6 +15,7 @@ class RemoteScreen {
     this.x = this.y = 0;
     this.pointer = { x: 0, y: 0 };
     this.pace = 33;
+    this.acted = -Infinity;
     this.canvas = box.appendChild(document.createElement('canvas'));
     this.canvas.tabIndex = 0;
     this.canvas.setAttribute('aria-label', 'The PC\'s screen');
@@ -44,13 +45,18 @@ class RemoteScreen {
   }
   close() { if (this.live) this.live.close(); }
   send(m) { if (this.live && this.live.readyState === 1) this.live.send(JSON.stringify(m)); }
-  act(m) { if (this.mode === 'control') this.send(m); }
+  act(m) {
+    if (this.mode !== 'control') return;
+    /* What is copied there just after you typed or clicked in this view is what you copied. */
+    if (m.t === 'button' || m.t === 'key' || m.t === 'text') this.acted = performance.now();
+    this.send(m);
+  }
   setPace(ms) { this.pace = ms; this.send({ t: 'pace', ms }); }
   focus() { this.canvas.focus({ preventScroll: true }); }
 
   told(m) {
     if (m.t === 'pointer') { this.pointer = m; this.place(); }
-    else if (m.t === 'copied') this.hooks.copied(m.text);
+    else if (m.t === 'copied') this.hooks.copied(m.text, performance.now() - this.acted < 5000);
     else if (m.t === 'files') this.hooks.files(m.files);
     else if (m.t === 'state') {
       const hidden = m.state === 'hidden';

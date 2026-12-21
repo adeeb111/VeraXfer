@@ -17,13 +17,18 @@ internal static class Nearby
     public static async Task AnswerAsync(UdpClient u, string id, string name, int port, CancellationToken ct)
     {
         var answer = JsonSerializer.SerializeToUtf8Bytes(new { vx = 1, id, name = Host.CleanName(name), port });
+        /* Which of this PC's addresses was called: the same rule as for connecting decides who is answered. */
+        u.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.PacketInformation, true);
+        var b = new byte[Call.Length + 1];
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                var m = await u.ReceiveAsync(ct).ConfigureAwait(false);
-                if (!m.Buffer.AsSpan().SequenceEqual(Call)) continue;
-                await u.SendAsync(answer, m.RemoteEndPoint, ct).ConfigureAwait(false);
+                var m = await u.Client.ReceiveMessageFromAsync(b, new IPEndPoint(IPAddress.Any, 0), ct).ConfigureAwait(false);
+                if (m.RemoteEndPoint is not IPEndPoint from || !b.AsSpan(0, m.ReceivedBytes).SequenceEqual(Call)) continue;
+                var to = m.PacketInformation.Address is { } a && !a.Equals(IPAddress.Any) ? a : IPAddress.Loopback;
+                if (!Reach.MayKnock(from.Address, to)) continue;
+                await u.SendAsync(answer, from, ct).ConfigureAwait(false);
                 await Task.Delay(20, ct).ConfigureAwait(false);
             }
             /* Windows reports here that an earlier answer found nobody. */

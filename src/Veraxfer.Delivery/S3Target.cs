@@ -126,7 +126,7 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
             var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (allow404 && resp.StatusCode == HttpStatusCode.NotFound) return resp;
             if (resp.IsSuccessStatusCode) return resp;
-            var body = resp.Content.Headers.ContentLength is < 20_000 ? await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false) : "";
+            var body = resp.Content.Headers.ContentLength is < 20_000 ? await Capped.TextAsync(resp.Content, Capped.Small, ct).ConfigureAwait(false) : "";
             var code = body.Contains("<Code>", StringComparison.Ordinal) ? body[(body.IndexOf("<Code>", StringComparison.Ordinal) + 6)..].Split('<')[0] : resp.StatusCode.ToString();
             resp.Dispose();
             if (code is "SignatureDoesNotMatch" or "InvalidAccessKeyId") { _secrets.Reject(Profile.SecretKey); throw new UnauthorizedAccessException($"{Profile.Name} refused the access key or secret ({code})."); }
@@ -186,7 +186,7 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
         }
         using var resp = await Send(Request(HttpMethod.Post, b, k, query: new Dictionary<string, string> { ["uploads"] = "" },
             amzHeaders: new Dictionary<string, string> { ["x-amz-checksum-algorithm"] = "SHA256" }), ct).ConfigureAwait(false);
-        var id = Tag(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "UploadId") ?? throw new IOException($"{Profile.Name} didn't start the upload.");
+        var id = Tag(await Capped.TextAsync(resp.Content, Capped.Small, ct).ConfigureAwait(false), "UploadId") ?? throw new IOException($"{Profile.Name} didn't start the upload.");
         record.Token = id;
         record.Done.Clear();
         record.PieceSha256.Clear();
@@ -226,7 +226,7 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
         req.Content = new StringContent(body.ToString(), Encoding.UTF8, "application/xml");
         using var resp = await Send(req, ct).ConfigureAwait(false);
         /* The store can answer 200 and still put an error in the body. */
-        var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        var text = await Capped.TextAsync(resp.Content, Capped.Small, ct).ConfigureAwait(false);
         if (text.Contains("<Error>", StringComparison.Ordinal)) throw new IOException($"{Profile.Name} didn't join the parts ({Tag(text, "Code")}).");
         var joined = SHA256.HashData(record.Done.Keys.SelectMany(i => Convert.FromBase64String(record.PieceSha256[i])).ToArray());
         lock (_composite) _composite[remotePath] = ($"{Convert.ToBase64String(joined)}-{record.Done.Count}", record.FileSha256);
@@ -248,7 +248,7 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
         /* With a SHA-256 checksum, like the upload itself: the published object keeps a checksum the store can report. */
         using (var start = await Send(Request(HttpMethod.Post, tb, tk, query: new Dictionary<string, string> { ["uploads"] = "" },
                    amzHeaders: new Dictionary<string, string> { ["x-amz-checksum-algorithm"] = "SHA256" }), ct).ConfigureAwait(false))
-            id = Tag(await start.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "UploadId") ?? throw new IOException($"{Profile.Name} didn't start the copy.");
+            id = Tag(await Capped.TextAsync(start.Content, Capped.Small, ct).ConfigureAwait(false), "UploadId") ?? throw new IOException($"{Profile.Name} didn't start the copy.");
         try
         {
             const long part = 1L << 30;
@@ -263,7 +263,7 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
                 };
                 using var resp = await Send(Request(HttpMethod.Put, tb, tk,
                     query: new Dictionary<string, string> { ["partNumber"] = n.ToString(CultureInfo.InvariantCulture), ["uploadId"] = id }, amzHeaders: headers), ct).ConfigureAwait(false);
-                var answer = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                var answer = await Capped.TextAsync(resp.Content, Capped.Small, ct).ConfigureAwait(false);
                 var etag = Tag(answer, "ETag") ?? throw new IOException($"{Profile.Name} didn't confirm copy part {n}.");
                 /* A copy that keeps a checksum must list each part's checksum when it is completed. */
                 var partSum = Tag(answer, "ChecksumSHA256");
@@ -274,7 +274,7 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
             var done = Request(HttpMethod.Post, tb, tk, query: new Dictionary<string, string> { ["uploadId"] = id });
             done.Content = new StringContent(body.ToString(), Encoding.UTF8, "application/xml");
             using var finish = await Send(done, ct).ConfigureAwait(false);
-            var text = await finish.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var text = await Capped.TextAsync(finish.Content, Capped.Small, ct).ConfigureAwait(false);
             if (text.Contains("<Error>", StringComparison.Ordinal)) throw new IOException($"{Profile.Name} didn't finish the copy ({Tag(text, "Code")}).");
             id = "";
         }
@@ -399,8 +399,7 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
             var query = new Dictionary<string, string> { ["list-type"] = "2", ["delimiter"] = "/", ["prefix"] = prefix };
             if (token != null) query["continuation-token"] = token;
             using var resp = await Send(Request(HttpMethod.Get, bucket, "", query), ct).ConfigureAwait(false);
-            if (resp.Content.Headers.ContentLength > 20_000_000) throw new InvalidDataException("The listing is too large.");
-            var (page, next) = ParseListing(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), bucket);
+            var (page, next) = ParseListing(await Capped.TextAsync(resp.Content, Capped.Listing, ct).ConfigureAwait(false), bucket);
             result.AddRange(page);
             token = next;
         } while (token != null && result.Count < RemoteLimits.MaxListing);
