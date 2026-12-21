@@ -14,22 +14,28 @@ internal sealed class AppLink : IDisposable
     private readonly Process _p;
     private readonly Action<string> _toPage;
     private readonly Action<string> _closed;
+    private readonly Func<HeldCall, Task<bool>> _ask;
+    private readonly object _writing = new();
     private int _done;
 
     public AskApp App { get; }
     public AppGate Gate { get; }
 
-    private AppLink(AskApp app, Process p, Action<string> toPage, Action<string> closed)
+    private AppLink(AskApp app, Process p, Action<string> toPage, Action<string> closed, Func<HeldCall, Task<bool>> ask)
     {
         App = app;
         Gate = new AppGate(app.Access);
         _p = p;
         _toPage = toPage;
         _closed = closed;
+        _ask = ask;
     }
 
-    /// <summary>Starts the app. Its answers go to <paramref name="toPage"/>, a line at a time; <paramref name="closed"/> when it ends.</summary>
-    public static AppLink Start(AskApp app, Action<string> toPage, Action<string> closed)
+    /// <summary>
+    /// Starts the app. Its answers go to <paramref name="toPage"/>, a line at a time; <paramref name="closed"/> when it ends;
+    /// <paramref name="ask"/> asks the person about one held change (true: run exactly that call).
+    /// </summary>
+    public static AppLink Start(AskApp app, Action<string> toPage, Action<string> closed, Func<HeldCall, Task<bool>> ask)
     {
         if (!Path.IsPathFullyQualified(app.Program) || !File.Exists(app.Program)) throw new InvalidOperationException($"{app.Name}'s program isn't there any more.");
         var si = new ProcessStartInfo(app.Program, app.Arguments)
@@ -39,26 +45,51 @@ internal sealed class AppLink : IDisposable
             WorkingDirectory = Path.GetDirectoryName(app.Program)!,
         };
         var p = Process.Start(si) ?? throw new InvalidOperationException($"{app.Name} didn't start.");
-        var link = new AppLink(app, p, toPage, closed);
+        var link = new AppLink(app, p, toPage, closed, ask);
         _ = link.ReadAsync();
         _ = link.DrainAsync();
         return link;
     }
 
-    /// <summary>A line from the page: to the app if the gate lets it pass, otherwise the gate's answer back to the page.</summary>
+    /// <summary>A line from the page: to the app if the gate lets it pass, after the person's yes if it is a change, otherwise the gate's answer back to the page.</summary>
     public void Send(string line)
     {
-        var refused = Gate.ToApp(line);
-        if (refused != null)
+        var g = Gate.ToApp(line);
+        switch (g.Verdict)
         {
-            AskLog.Write($"app {App.Name}: refused a call from Ask");
-            if (refused.Length > 0) _toPage(refused);
-            return;
+            case GateVerdict.Pass:
+                Write(line);
+                return;
+            case GateVerdict.Ask:
+                _ = AskThenSendAsync(g.Held!);
+                return;
+            default:
+                AskLog.Write($"app {App.Name}: refused a call from Ask");
+                if (g.Reply.Length > 0) _toPage(g.Reply);
+                return;
         }
+    }
+
+    private async Task AskThenSendAsync(HeldCall held)
+    {
+        bool yes;
+        try { yes = await _ask(held).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is AgentRefusedException or OperationCanceledException or InvalidOperationException) { yes = false; }
+        var line = Gate.Release(held, yes && _done == 0, out var refusal);
+        AskLog.Write($"app {App.Name}: {held.Tool} {(line != null ? "allowed" : "refused")}");
+        if (line != null) Write(line);
+        else if (refusal.Length > 0) _toPage(refusal);
+    }
+
+    private void Write(string line)
+    {
         try
         {
-            _p.StandardInput.WriteLine(line);
-            _p.StandardInput.Flush();
+            lock (_writing)
+            {
+                _p.StandardInput.WriteLine(line);
+                _p.StandardInput.Flush();
+            }
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException) { End("it stopped"); }
     }

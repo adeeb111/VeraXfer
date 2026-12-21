@@ -19,7 +19,7 @@ internal static class McpHost
     public static int Run()
     {
         var version = typeof(McpHost).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev";
-        var server = new McpServer((request, ct) => AgentPipe.AskAsync(Pipe, request, CallLimit, ct), version, OpenAsync);
+        var server = new McpServer((request, ct) => AgentPipe.SendAsync(Pipe, request, CallLimit, ct), version, OpenAsync);
         using var input = Console.OpenStandardInput();
         using var output = new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = false, NewLine = "\n" };
         try { server.RunAsync(input, output, CancellationToken.None).GetAwaiter().GetResult(); }
@@ -27,7 +27,7 @@ internal static class McpHost
         return 0;
     }
 
-    /// <summary>Opens VeraXfer (this same program) and waits up to 20 seconds for it to answer.</summary>
+    /// <summary>Opens VeraXfer (this same program) and waits up to 20 seconds for it to answer (or to be busy answering others).</summary>
     private static async Task<bool> OpenAsync(CancellationToken ct)
     {
         if (Environment.ProcessPath is not { } exe) return false;
@@ -36,7 +36,7 @@ internal static class McpHost
         for (var i = 0; i < 40; i++)
         {
             await Task.Delay(500, ct).ConfigureAwait(false);
-            if (await AgentPipe.AskAsync(Pipe, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(5), ct).ConfigureAwait(false) != null) return true;
+            if ((await AgentPipe.SendAsync(Pipe, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(5), ct).ConfigureAwait(false)).Outcome != PipeOutcome.NotRunning) return true;
         }
         return false;
     }

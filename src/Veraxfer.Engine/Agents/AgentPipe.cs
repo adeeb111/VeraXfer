@@ -67,15 +67,43 @@ public static class AgentPipe
             read.CancelAfter(TimeSpan.FromSeconds(10));
             var line = await ReadLineAsync(pipe, MaxRequest, read.Token).ConfigureAwait(false);
             if (line == null) return;
-            var answer = await AnswerAsync(line, desk, ct).ConfigureAwait(false);
-            var bytes = Encoding.UTF8.GetBytes(answer.ToJsonString() + "\n");
-            await pipe.WriteAsync(bytes, ct).ConfigureAwait(false);
-            await pipe.FlushAsync(ct).ConfigureAwait(false);
+            /* The caller going away (Ctrl+C, a closed AI app) stops its call: a question still waiting for your yes closes. */
+            using var call = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var watching = WatchAsync(pipe, call);
+            try
+            {
+                var answer = await AnswerAsync(line, desk, call.Token).ConfigureAwait(false);
+                if (call.IsCancellationRequested) return;
+                var bytes = Encoding.UTF8.GetBytes(answer.ToJsonString() + "\n");
+                await pipe.WriteAsync(bytes, ct).ConfigureAwait(false);
+                await pipe.FlushAsync(ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                await call.CancelAsync().ConfigureAwait(false);
+                await watching.ConfigureAwait(false);
+            }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
+        /* Nothing a request does ends the server: an unexpected error closes this connection only. */
+        catch (Exception) { }
     }
 
-    /// <summary>One request's answer. Never throws for what was sent.</summary>
+    /// <summary>Cancels <paramref name="gone"/> when the caller closes its end; a caller sends nothing more after its request.</summary>
+    private static async Task WatchAsync(Stream pipe, CancellationTokenSource gone)
+    {
+        var one = new byte[1];
+        try
+        {
+            while (await pipe.ReadAsync(one, gone.Token).ConfigureAwait(false) > 0) { }
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) { }
+        try { await gone.CancelAsync().ConfigureAwait(false); }
+        catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>One request's answer. Never throws (unless cancelled while listing).</summary>
     public static async Task<JsonObject> AnswerAsync(string line, AgentDesk desk, CancellationToken ct)
     {
         JsonDocument doc;
@@ -93,8 +121,14 @@ public static class AgentPipe
             if (r.TryGetProperty("call", out var call) && call.ValueKind == JsonValueKind.String)
             {
                 var args = r.TryGetProperty("args", out var a) ? a.Clone() : default;
-                var result = await desk.CallAsync(call.GetString()!, args, ct).ConfigureAwait(false);
-                return Text(result.Ok, result.Text);
+                try
+                {
+                    var result = await desk.CallAsync(call.GetString()!, args, ct).ConfigureAwait(false);
+                    return Text(result.Ok, result.Text);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return Text(false, "stopped"); }
+                /* the desk turns every error it expects into text; anything else is still an answer, never a dropped line */
+                catch (Exception ex) { return Text(false, "VeraXfer couldn't do it: " + ex.Message); }
             }
             return Text(false, "VeraXfer couldn't read that request.");
         }
@@ -118,21 +152,54 @@ public static class AgentPipe
         }
     }
 
-    /// <summary>Sends one request to the open VeraXfer and gives its answer; null when VeraXfer isn't open (or didn't answer in time).</summary>
-    public static async Task<JsonObject?> AskAsync(string name, JsonObject request, TimeSpan timeout, CancellationToken ct)
+    /// <summary>
+    /// Sends one request to the open VeraXfer. Says whether it never got there (not running, or every place taken) or was
+    /// sent and not answered: a request that was sent may have been done, so it is never sent again.
+    /// </summary>
+    public static async Task<PipeReply> SendAsync(string name, JsonObject request, TimeSpan timeout, CancellationToken ct)
     {
+        await using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        try { await pipe.ConnectAsync(2000, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException)
+        {
+            return new PipeReply(Exists(name) ? PipeOutcome.Busy : PipeOutcome.NotRunning);
+        }
         try
         {
-            await using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-            await pipe.ConnectAsync(2000, ct).ConfigureAwait(false);
             await pipe.WriteAsync(Encoding.UTF8.GetBytes(request.ToJsonString() + "\n"), ct).ConfigureAwait(false);
             await pipe.FlushAsync(ct).ConfigureAwait(false);
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
             wait.CancelAfter(timeout);
             var line = await ReadLineAsync(pipe, 8 * 1024 * 1024, wait.Token).ConfigureAwait(false);
-            return line == null ? null : JsonNode.Parse(line) as JsonObject;
+            return line != null && JsonNode.Parse(line) is JsonObject answer ? new PipeReply(PipeOutcome.Answered, answer) : new PipeReply(PipeOutcome.NoAnswer);
         }
-        catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException or JsonException) { return null; }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return new PipeReply(PipeOutcome.NoAnswer); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new PipeReply(PipeOutcome.NoAnswer); }
     }
+
+    /// <summary>Whether VeraXfer's pipe is there (it is while VeraXfer runs, even with every place taken).</summary>
+    private static bool Exists(string name)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try { return Directory.EnumerateFiles(@"\\.\pipe\").Any(p => string.Equals(Path.GetFileName(p), name, StringComparison.OrdinalIgnoreCase)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
+}
+
+/// <summary>How a request to the open VeraXfer went.</summary>
+public enum PipeOutcome
+{
+    Answered,
+    /// <summary>Nothing listens: VeraXfer isn't running. The request wasn't sent.</summary>
+    NotRunning,
+    /// <summary>VeraXfer runs, but every place for a call is taken. The request wasn't sent.</summary>
+    Busy,
+    /// <summary>Sent, but no answer came (in time): it may have been done.</summary>
+    NoAnswer,
+}
+
+public readonly record struct PipeReply(PipeOutcome Outcome, JsonObject? Answer = null)
+{
+    /// <summary>The request reached VeraXfer (or may have): it must not be sent again.</summary>
+    public bool Sent => Outcome is PipeOutcome.Answered or PipeOutcome.NoAnswer;
 }

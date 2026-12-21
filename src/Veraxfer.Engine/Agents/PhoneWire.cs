@@ -63,8 +63,13 @@ public sealed partial class PhoneWire
         if (Encoding.UTF8.GetByteCount(body) > MostSent) throw new PhoneWireException("That is too long to send.");
         var token = _secrets.Get(KeyName);
         if (string.IsNullOrEmpty(token) || !TokenShape().IsMatch(token)) throw new PhoneWireException("No Telegram bot is set up.");
-        using var http = new HttpClient(_handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(method == "getUpdates" ? 65 : 25) };
+        using var http = new HttpClient(_handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
         using var req = new HttpRequestMessage(HttpMethod.Post, Base + token + "/" + method) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        /* the whole request, the answer's body too, has its time: a reply that stops halfway never holds Ask */
+        var outer = ct;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(method == "getUpdates" ? 65 : 25));
+        ct = limit.Token;
         try
         {
             using var r = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
@@ -82,7 +87,8 @@ public sealed partial class PhoneWire
             return ((int)r.StatusCode, Encoding.UTF8.GetString(buf.GetBuffer(), 0, (int)buf.Length));
         }
         catch (HttpRequestException ex) { throw new PhoneWireException(Clean(ex.Message, token)); }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested) { throw new PhoneWireException("Telegram didn't answer in time."); }
+        catch (IOException) { throw new PhoneWireException("Telegram's answer broke off."); }
+        catch (OperationCanceledException) when (!outer.IsCancellationRequested) { throw new PhoneWireException("Telegram didn't answer in time."); }
     }
 
     /* an error's text, without the token and without control characters */

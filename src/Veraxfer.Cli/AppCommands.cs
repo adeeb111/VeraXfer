@@ -13,7 +13,7 @@ using Veraxfer.Engine.Terminal;
 /// </summary>
 internal static class AppCommands
 {
-    public const int Ok = 0, Failed = 1, Usage = 2, Mismatch = 3, Paused = 4, Partly = 5, NotRunning = 9, NotAllowed = 10;
+    private const int Ok = VxCommands.Ok, Mismatch = VxCommands.Mismatch, Usage = VxCommands.Usage;
     private static readonly TimeSpan CallLimit = TimeSpan.FromMinutes(7);
 
     /* one list for vxcli and VeraXfer's Terminal (Veraxfer.Engine.Terminal.VxCommands) */
@@ -21,55 +21,61 @@ internal static class AppCommands
 
     public static bool Has(string command) => VxCommands.Has(command);
 
+    private sealed record Reply(bool Ok, string Text, int? Exit = null, bool Stopped = false);
+
     public static async Task<int> RunAsync(string[] args)
     {
         var command = args[0].ToLowerInvariant();
-        var pos = new List<string>();
-        var opts = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        var flags = new HashSet<string>(StringComparer.Ordinal);
-        var takesValue = VxCommands.TakesValue;
-        var isFlag = VxCommands.IsFlag;
-        for (var i = 1; i < args.Length; i++)
-        {
-            var a = args[i];
-            if (!a.StartsWith("--", StringComparison.Ordinal)) { pos.Add(a); continue; }
-            var n = a.ToLowerInvariant();
-            if (isFlag.Contains(n)) { flags.Add(n); continue; }
-            if (!takesValue.Contains(n)) return Wrong($"'{a}' is not an option of {command}.");
-            if (i + 1 >= args.Length) return Wrong($"{a} needs a value.");
-            if (!opts.TryGetValue(n, out var l)) opts[n] = l = new List<string>();
-            l.Add(args[++i]);
-        }
+        if (VxCommands.Parse(command, args, 1, out var why) is not { } parsed) return Wrong(why);
+        var (pos, opts, flags) = parsed;
         string? One(string n) => opts.TryGetValue(n, out var l) ? l[^1] : null;
         var json = flags.Contains("--json") || command == "call";
         /* Wrong usage is said before VeraXfer is looked for, so it never comes back as "not running". */
-        if (command == "deliver" && !opts.ContainsKey("--server")) return Wrong("Use: vxcli deliver <url> --server <name>.");
+        if (command == "deliver" && (!opts.ContainsKey("--server") || One("--sha256") == null))
+            return Wrong("Use: vxcli deliver <url> --server <name> --sha256 <hash> (nothing reaches a server unless the download matched it).");
+        var limit = VxCommands.TryLimit(One("--limit"));
+        if (limit == null) return Wrong("--limit is a whole number above 0.");
+        TimeSpan? age = null;
+        if (One("--last") is { } last && (age = VxCommands.ParseAge(last)) == null) return Wrong("--last is like 24h, 7d or 30m.");
 
         var pipe = AgentPipe.Name(Process.GetCurrentProcess().SessionId);
-        if (await AgentPipe.AskAsync(pipe, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(5), CancellationToken.None) == null)
+        var probe = await AgentPipe.SendAsync(pipe, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(10), CancellationToken.None);
+        switch (probe.Outcome)
         {
-            if (!flags.Contains("--start")) return Say(json, NotRunning, "VeraXfer isn't running. Open it, or add --start.");
-            if (!await StartAsync(pipe)) return Say(json, NotRunning, "VeraXfer didn't start.");
+            case PipeOutcome.Busy:
+                return Say(json, VxCommands.Busy, BusyText);
+            case PipeOutcome.NotRunning when !flags.Contains("--start"):
+                return Say(json, VxCommands.NotRunning, "VeraXfer isn't running. Open it, or add --start.");
+            case PipeOutcome.NotRunning:
+                if (!await StartAsync(pipe)) return Say(json, VxCommands.NotRunning, "VeraXfer didn't start.");
+                probe = await AgentPipe.SendAsync(pipe, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(10), CancellationToken.None);
+                break;
         }
 
-        async Task<(bool Ok, string Text)> Call(string tool, JsonObject a)
+        async Task<Reply> Call(string tool, JsonObject a, bool stoppable = true)
         {
             using var stop = new CancellationTokenSource();
             ConsoleCancelEventHandler h = (_, e) => { e.Cancel = true; stop.Cancel(); };
-            Console.CancelKeyPress += h;
+            if (stoppable) Console.CancelKeyPress += h;
             try
             {
-                var r = await AgentPipe.AskAsync(pipe, new JsonObject { ["call"] = tool, ["args"] = a }, CallLimit, stop.Token);
-                if (r == null) return (false, "VeraXfer didn't answer.");
-                return (r["ok"]?.GetValue<bool>() == true, r["text"]?.GetValue<string>() ?? "");
+                var r = await AgentPipe.SendAsync(pipe, new JsonObject { ["call"] = tool, ["args"] = a }, CallLimit, stop.Token);
+                return r.Outcome switch
+                {
+                    PipeOutcome.Busy => new Reply(false, BusyText, VxCommands.Busy),
+                    PipeOutcome.NotRunning => new Reply(false, "VeraXfer isn't running any more.", VxCommands.NotRunning),
+                    PipeOutcome.NoAnswer => new Reply(false, "VeraXfer didn't answer."),
+                    _ => new Reply(r.Answer!["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var b) && b,
+                        r.Answer["text"] is JsonValue t && t.TryGetValue<string>(out var text) ? text : ""),
+                };
             }
-            catch (OperationCanceledException) { return (false, "stopped"); }
-            finally { Console.CancelKeyPress -= h; }
+            catch (OperationCanceledException) { return new Reply(false, "stopped", VxCommands.Paused, Stopped: true); }
+            finally { if (stoppable) Console.CancelKeyPress -= h; }
         }
 
-        int Done((bool Ok, string Text) r, Func<JsonNode, string>? plain = null)
+        int Done(Reply r, Func<JsonNode, string>? plain = null)
         {
-            if (!r.Ok) return Say(json, VxCommands.Refusal(r.Text), r.Text);
+            if (!r.Ok) return Say(json, r.Exit ?? VxCommands.Refusal(r.Text), r.Text);
             if (json) { Console.WriteLine(r.Text); return Ok; }
             JsonNode? n;
             try { n = JsonNode.Parse(r.Text); }
@@ -78,19 +84,30 @@ internal static class AppCommands
             return Ok;
         }
 
-        async Task<int> Follow((bool Ok, string Text) started)
+        async Task<int> Follow(Reply started)
         {
             if (!started.Ok || !flags.Contains("--wait")) return Done(started, VxCommands.Line);
-            var id = JsonNode.Parse(started.Text)?["id"]?.GetValue<string>();
+            var id = Parsed(started.Text)?["id"] is JsonValue iv && iv.TryGetValue<string>(out var s) ? s : null;
             if (id == null) return Done(started, VxCommands.Line);
             while (true)
             {
                 var r = await Call("wait", new JsonObject { ["id"] = id, ["seconds"] = 60 });
+                if (r.Stopped)
+                {
+                    /* Ctrl+C pauses it, as vxcli get does: it keeps what it has and can go on later */
+                    var paused = await Call("pause", new JsonObject { ["id"] = id }, stoppable: false);
+                    if (!json && !flags.Contains("--quiet")) Console.Error.WriteLine("vxcli: " + (paused.Ok ? "paused. vxcli resume " + id + " goes on." : "stopped following it; it wasn't paused: " + paused.Text));
+                    return Say(json, VxCommands.Paused, "stopped (Ctrl+C)");
+                }
                 if (!r.Ok) return Done(r);
-                var state = JsonNode.Parse(r.Text)?["state"]?.GetValue<string>();
-                if (VxCommands.StillGoing(state)) { if (!json && !flags.Contains("--quiet")) Console.Error.WriteLine("vxcli: " + VxCommands.Line(JsonNode.Parse(r.Text)!)); continue; }
+                if (Parsed(r.Text) is not JsonObject now) return Done(r);
+                if (VxCommands.StillGoing(now["state"] is JsonValue sv && sv.TryGetValue<string>(out var st) ? st : null))
+                {
+                    if (!json && !flags.Contains("--quiet")) Console.Error.WriteLine("vxcli: " + VxCommands.Line(now));
+                    continue;
+                }
                 Done(r, VxCommands.Line);
-                return VxCommands.ExitOf(state);
+                return VxCommands.ExitOf(now);
             }
         }
 
@@ -98,15 +115,16 @@ internal static class AppCommands
         {
             case "tools":
             {
-                var list = await AgentPipe.AskAsync(pipe, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(10), CancellationToken.None);
-                var tools = list?["tools"] as JsonArray ?? new JsonArray();
+                if (probe.Answer == null) return Say(json, VxCommands.Failed, "VeraXfer didn't answer.");
+                var tools = probe.Answer["tools"] as JsonArray ?? new JsonArray();
+                /* off is "not allowed", as for every other command */
+                if (tools.Count == 0) return Say(json, VxCommands.NotAllowed, "AI apps are turned off in VeraXfer. Turn them on in Settings, under AI apps and agents.");
                 if (json) { Console.WriteLine(tools.ToJsonString()); return Ok; }
-                if (tools.Count == 0) Console.WriteLine("Nothing: AI apps and agents are turned off in VeraXfer's Settings.");
-                foreach (var t in tools) Console.WriteLine($"{t!["name"]}\t{(t["acts"]?.GetValue<bool>() == true ? "acts" : "looks")}\t{t["description"]}");
+                foreach (var t in tools) Console.WriteLine($"{t!["name"]}\t{(t["acts"] is JsonValue a && a.TryGetValue<bool>(out var acts) && acts ? "acts" : "looks")}\t{t["description"]}");
                 return Ok;
             }
             case "queue":
-                return Done(await Call("list_transfers", VxCommands.Limit(One("--limit"))), VxCommands.QueueLines);
+                return Done(await Call("list_transfers", limit), VxCommands.QueueLines);
             case "status":
                 return pos.Count == 0 ? Done(await Call("diagnose", new JsonObject()), VxCommands.Diagnosis) : Done(await Call("transfer", new JsonObject { ["id"] = pos[0] }), VxCommands.Line);
             case "diagnose":
@@ -152,12 +170,9 @@ internal static class AppCommands
             }
             case "history":
             {
-                var r = await Call("history", VxCommands.Limit(One("--limit") ?? "200"));
-                if (!r.Ok || One("--last") is not { } last) return Done(r, VxCommands.HistoryLines);
-                if (VxCommands.ParseAge(last) is not { } age) return Wrong("--last is like 24h, 7d or 30m.");
-                var since = DateTimeOffset.UtcNow - age;
-                var kept = new JsonArray(JsonNode.Parse(r.Text)!.AsArray().Where(x => DateTimeOffset.TryParse(x?["finished"]?.GetValue<string>(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var f) && f >= since).Select(x => x!.DeepClone()).ToArray());
-                return Done((true, kept.ToJsonString()), VxCommands.HistoryLines);
+                var a = One("--limit") == null ? new JsonObject { ["limit"] = AgentDesk.MostListed } : limit;
+                if (age is { } span) a["since"] = (DateTimeOffset.UtcNow - span).ToString("o", CultureInfo.InvariantCulture);
+                return Done(await Call("history", a), VxCommands.HistoryLines);
             }
             case "verify":
             {
@@ -166,7 +181,7 @@ internal static class AppCommands
                 if (One("--sha256") is { } sha) a["sha256"] = sha;
                 var r = await Call("verify", a);
                 var code = Done(r, VxCommands.VerifyLine);
-                return code == Ok && r.Ok && JsonNode.Parse(r.Text)?["matches"] is JsonValue m && !m.GetValue<bool>() ? Mismatch : code;
+                return code == Ok && Parsed(r.Text)?["matches"] is JsonValue m && m.TryGetValue<bool>(out var same) && !same ? Mismatch : code;
             }
             case "call":
             {
@@ -176,11 +191,13 @@ internal static class AppCommands
                 catch (JsonException) { return Wrong("--args must be a JSON object."); }
                 var r = await Call(pos[0], a);
                 Console.WriteLine(new JsonObject { ["ok"] = r.Ok, ["result"] = Parsed(r.Text) }.ToJsonString());
-                return r.Ok ? Ok : VxCommands.Refusal(r.Text);
+                return r.Ok ? Ok : r.Exit ?? VxCommands.Refusal(r.Text);
             }
         }
         return Wrong($"Unknown command '{command}'.");
     }
+
+    private const string BusyText = "VeraXfer is busy with other calls (4 at once). Try again in a moment.";
 
     private static JsonNode? Parsed(string text)
     {
@@ -211,7 +228,7 @@ internal static class AppCommands
         for (var i = 0; i < 40; i++)
         {
             await Task.Delay(500);
-            if (await AgentPipe.AskAsync(pipe, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(5), CancellationToken.None) != null) return true;
+            if ((await AgentPipe.SendAsync(pipe, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(5), CancellationToken.None)).Outcome != PipeOutcome.NotRunning) return true;
         }
         return false;
     }
