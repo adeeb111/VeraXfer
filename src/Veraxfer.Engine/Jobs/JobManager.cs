@@ -117,7 +117,8 @@ public sealed class JobManager : IDisposable
 
     /// <summary>Polite network mode: fed once a second by the app with the adapters' total traffic.</summary>
     public PoliteMode Polite { get; } = new();
-    private long _lastOwnBytes = -1;
+    /// <summary>Each running job's own byte count at the last step, so a job that starts or ends never looks like a burst.</summary>
+    private readonly Dictionary<Guid, long> _ownBytes = new();
 
     /// <summary>
     /// One polite-mode step. totalBytes is all traffic on this PC's adapters since the last step;
@@ -125,15 +126,37 @@ public sealed class JobManager : IDisposable
     /// </summary>
     public void PoliteTick(long totalBytes, double seconds)
     {
-        var own = Jobs.Where(j => j.State is JobState.Running or JobState.Delivering).Sum(j => j.ProgressBytes);
-        var delta = _lastOwnBytes < 0 ? 0 : Math.Max(0, own - _lastOwnBytes);
-        _lastOwnBytes = own;
+        var delta = OwnBytesSinceLastTick();
         double? ceiling = null;
         if (Settings.PoliteNetwork && seconds > 0) ceiling = Polite.Update(totalBytes / seconds, delta / seconds);
         else if (Polite.Yielding) Polite.Reset();
         if (Limiter.CeilingBytesPerSecond != ceiling) Limiter.CeilingBytesPerSecond = ceiling;
         if (UploadLimiter.CeilingBytesPerSecond != ceiling) UploadLimiter.CeilingBytesPerSecond = ceiling;
     }
+
+    /// <summary>
+    /// What VeraXfer itself moved since the last step: downloaded bytes, bytes sent to every server and bytes fetched
+    /// from servers, per job. A job seen for the first time only sets its starting point.
+    /// </summary>
+    internal long OwnBytesSinceLastTick()
+    {
+        var delta = 0L;
+        var seen = new HashSet<Guid>();
+        foreach (var j in Jobs.Where(j => j.State is JobState.Running or JobState.Delivering))
+        {
+            var now = (j.Downloader?.BytesDone ?? 0) + j.ProgressBytes + j.Deliveries.Sum(d => d.BytesSent);
+            seen.Add(j.Id);
+            lock (_ownBytes)
+            {
+                if (_ownBytes.TryGetValue(j.Id, out var was)) delta += Math.Max(0, now - was);
+                _ownBytes[j.Id] = now;
+            }
+        }
+        lock (_ownBytes)
+            foreach (var gone in _ownBytes.Keys.Where(k => !seen.Contains(k)).ToList()) _ownBytes.Remove(gone);
+        return delta;
+    }
+
     public HistoryStore History { get; } = new();
     public ISecretStore Secrets { get; set; } = new MemorySecretStore();
     public HostKeyStore HostKeys { get; } = new();
@@ -153,7 +176,7 @@ public sealed class JobManager : IDisposable
         Links.PreferWired = Settings.PreferWired;
         ApplyProxy();
         Links.LinksChanged += (_, _) => NetworkChanged();
-        _scheduleTimer = new Timer(_ => ScheduleTick(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+        _scheduleTimer = new Timer(_ => EngineLog.Guard("schedule", ScheduleTick), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
     }
 
     private readonly Timer _scheduleTimer;
@@ -348,7 +371,7 @@ public sealed class JobManager : IDisposable
         var job = new TransferJob { Kind = JobKind.RemoteFetch, RemoteSource = remotePath, RemoteSourceProfile = from };
         // The remote name is untrusted: cleaned, kept inside the folder, never overwriting a file already there.
         /* Held for this job until it ends, so a second fetch of the same name into the same folder gets its own .part. */
-        job.LocalPath = SegmentedDownloader.UniquePath(SegmentedDownloader.PathInside(localFolder, remotePath), reserve: true);
+        job.LocalPath = SegmentedDownloader.UniquePath(SegmentedDownloader.PathInside(localFolder, remotePath), reserve: true, partsTaken: true);
         Track(job);
         return job;
     }
@@ -383,11 +406,6 @@ public sealed class JobManager : IDisposable
         Pump();
     }
 
-    /// <summary>
-    /// Continues a stopped or paused download from a fresh link (an expired one replaced). The part
-    /// already saved is kept only if the server proves it is the same file (same address path, size
-    /// and version tag); otherwise the download starts again.
-    /// </summary>
     /// <summary>Retries a download that stopped at a sign-in, now with one (for its own site only).</summary>
     public bool SignInAndRetry(TransferJob job, System.Net.ICredentials signIn)
     {
@@ -472,14 +490,19 @@ public sealed class JobManager : IDisposable
         Changed(job);
     }
 
-    /// <summary>Pauses a job; one still waiting in the queue is simply held back.</summary>
+    /// <summary>
+    /// Pauses a job; one still waiting in the queue is simply held back. That includes one waiting for its previous run
+    /// to finish: Pump would start it as soon as that run ends.
+    /// </summary>
     public void Pause(TransferJob job)
     {
+        var held = false;
         lock (_lock)
         {
-            if (job.State == JobState.Queued && !job.Active) { job.State = JobState.Paused; Changed(job); return; }
+            if (job.State == JobState.Queued) { job.State = JobState.Paused; held = true; }
         }
-        job.Pause();
+        if (held) Changed(job);
+        else job.Pause();
     }
 
     /// <summary>
@@ -497,11 +520,7 @@ public sealed class JobManager : IDisposable
         job.Pause();
         SaveQueueSoon();
         if (job.Kind == JobKind.RemoteFetch) SegmentedDownloader.ReleasePath(job.LocalPath);
-        /* A partial file another job on the list is using now is that job's, not this one's. */
-        var leftovers = Leftovers(job).Where(p => !Jobs.Any(o => o != job && !o.Removed
-            && (string.Equals(o.Downloader?.PartPath, p, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(o.Downloader?.PartPath is { } op ? Checkpoint.PathFor(op) : null, p, StringComparison.OrdinalIgnoreCase)
-                || (o.Kind == JobKind.RemoteFetch && o.LocalPath != null && p.StartsWith(o.LocalPath + ".part", StringComparison.OrdinalIgnoreCase))))).ToList();
+        var leftovers = Leftovers(job).Where(p => !InUseByAnother(job, p)).ToList();
         if (leftovers.Count == 0) return;
         _ = Task.Run(async () =>
         {
@@ -516,6 +535,8 @@ public sealed class JobManager : IDisposable
             {
                 for (var attempt = 0; attempt < 5; attempt++)
                 {
+                    /* Asked again right before deleting: a newer run of the same address may have taken the file since. */
+                    if (InUseByAnother(job, path)) break;
                     try { if (File.Exists(path) && !LocalFiles.IsLink(path)) File.Delete(path); break; }
                     catch (IOException) { await Task.Delay(500).ConfigureAwait(false); }
                     catch (UnauthorizedAccessException) { break; }
@@ -523,6 +544,12 @@ public sealed class JobManager : IDisposable
             }
         });
     }
+
+    /// <summary>A partial file another job on the list is using is that job's, not this one's.</summary>
+    private bool InUseByAnother(TransferJob job, string p) => Jobs.Any(o => o != job && !o.Removed
+        && (string.Equals(o.Downloader?.PartPath, p, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(o.Downloader?.PartPath is { } op ? Checkpoint.PathFor(op) : null, p, StringComparison.OrdinalIgnoreCase)
+            || (o.Kind == JobKind.RemoteFetch && o.LocalPath != null && p.StartsWith(o.LocalPath + ".part", StringComparison.OrdinalIgnoreCase))));
 
     /// <summary>The partial file and its resume data of an unfinished download or server fetch; empty otherwise.</summary>
     public static List<string> Leftovers(TransferJob job)
@@ -564,9 +591,12 @@ public sealed class JobManager : IDisposable
         }
     }
 
+    /// <summary>Tells every listener on its own: one that throws never keeps the others from hearing, nor stops the transfer.</summary>
     private void Changed(TransferJob job)
     {
-        JobChanged?.Invoke(this, job);
+        if (JobChanged is { } handlers)
+            foreach (var h in handlers.GetInvocationList().Cast<EventHandler<TransferJob>>())
+                EngineLog.Guard("a transfer's change listener", () => h(this, job));
         SaveQueueSoon();
     }
 
@@ -581,7 +611,7 @@ public sealed class JobManager : IDisposable
     private void SaveQueueSoon()
     {
         if (!KeepQueue || Interlocked.Exchange(ref _saveQueued, 1) == 1) return;
-        _saveTimer ??= new Timer(_ => { Volatile.Write(ref _saveQueued, 0); if (!_closing) SaveQueue(); });
+        _saveTimer ??= new Timer(_ => EngineLog.Guard("saving the transfer list", () => { Volatile.Write(ref _saveQueued, 0); if (!_closing) SaveQueue(); }));
         _saveTimer.Change(TimeSpan.FromSeconds(2), Timeout.InfiniteTimeSpan);
     }
 
@@ -625,6 +655,7 @@ public sealed class JobManager : IDisposable
             Folders = j.Deliveries.GroupBy(d => d.Destination.Name, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.First().Destination.RemoteFolder, StringComparer.OrdinalIgnoreCase),
             RunAfter = j.Deliveries.Where(d => d.RunAfterCommand).Select(d => d.Destination.Name).ToList() is { Count: > 0 } ra ? ra : null,
+            RunAfterKept = true,
             MaxAtOnce = j.MaxAtOnce, TryFirst = j.TryFirst, Batch = j.Batch, BatchName = j.BatchName,
         };
         /* Downloaded but not yet delivered everywhere: comes back as delivering the finished file, never as a second download. */
@@ -638,6 +669,13 @@ public sealed class JobManager : IDisposable
             s.Kind = JobKind.Upload.ToString();
             s.ExpectedSha256 = j.LocalSha256;
             return s.DeliverTo.Count > s.Delivered.Count ? s : null;
+        }
+        if (j.Kind == JobKind.Upload)
+        {
+            /* A file that changed after it was checked stays held back: never brought back as something to resume. */
+            if (j.State is JobState.VerificationFailed) return null;
+            /* Kept through every restart, so a file changed since it was checked is never sent. */
+            s.ExpectedSha256 = j.ExpectedLocalSha256;
         }
         if (j.Request is { } r)
         {
@@ -711,7 +749,8 @@ public sealed class JobManager : IDisposable
                     Request = new DownloadRequest
                     {
                         Url = url, OutputFolder = s.OutputFolder, FileName = s.FileName, ExpectedSha256 = s.ExpectedSha256,
-                        ExpectedSha256Source = Enum.TryParse<HashSource>(s.ExpectedSha256Source, out var hs) ? hs : HashSource.UserPasted,
+                        /* An unknown or missing source is never taken for one you supplied. */
+                        ExpectedSha256Source = Enum.TryParse<HashSource>(s.ExpectedSha256Source, out var hs) && Enum.IsDefined(hs) ? hs : HashSource.Sidecar,
                         AutoFindHash = s.AutoFindHash, PinnedLinks = s.PinnedLinks, MaxConnectionsPerLink = s.MaxConnectionsPerLink,
                         RequireSha256 = s.RequireSha256, KeepBackup = s.KeepBackup, Recipe = s.Recipe, WaitForSchedule = s.WaitForSchedule,
                         Mirrors = s.Mirrors?.Select(m => Uri.TryCreate(QueueStore.Reveal(m), UriKind.Absolute, out var u) ? u : null).OfType<Uri>().ToList(),
@@ -733,6 +772,9 @@ public sealed class JobManager : IDisposable
         /* The saved file is yours, but checked like anything that reaches a server's command line. */
         if (s.RemoteFolder != null) RemotePath.CheckText(s.RemoteFolder, "folder");
         if (s.RemoteName != null) RemotePath.CheckText(s.RemoteName, "file name");
+        /* An older save (no RunAfterKept): an upload with a pinned SHA-256 came from a download, which may not have earned the
+           server's "run without asking". */
+        var noAskAllowed = !s.RunAfterKept && !(kind == JobKind.Upload && s.ExpectedSha256 != null);
         job.MaxAtOnce = Math.Max(0, s.MaxAtOnce);
         job.TryFirst = Math.Max(0, s.TryFirst);
         foreach (var name in s.DeliverTo.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -742,14 +784,17 @@ public sealed class JobManager : IDisposable
                     /* Explorer uploads go to the folder that was open, not the server's default folder. */
                     Destination = FolderFor(s, name) is { } folder && folder != saved.RemoteFolder ? WithFolder(saved, folder) : saved,
                     KeepBackup = job.Request?.KeepBackup, RemoteName = s.RemoteName,
-                    /* Approved for this job before the restart, or set to run without asking. */
+                    /* As it was decided for this delivery before the restart: approved, set to run without asking, or
+                       turned off because the downloaded file had no SHA-256 from you. */
                     RunAfterCommand = saved.AfterCommand != null
-                                      && (saved.AfterCommandNoAsk || s.RunAfter?.Contains(name, StringComparer.OrdinalIgnoreCase) == true),
+                                      && (s.RunAfter?.Contains(name, StringComparer.OrdinalIgnoreCase) == true || (noAskAllowed && saved.AfterCommandNoAsk)),
                     Step = s.Delivered.Contains(name, StringComparer.OrdinalIgnoreCase) ? DeliveryStep.Done : DeliveryStep.Waiting,
                 });
         if (kind == JobKind.Upload && job.Deliveries.Count == 0) return null;
         /* What was running or waiting continues; what you had paused, or what stopped, stays as it was. */
         var was = Enum.TryParse<JobState>(s.State, out var st) ? st : JobState.Paused;
+        /* An upload held back because its file changed is never made resumable (older saves kept it). */
+        if (kind == JobKind.Upload && was == JobState.VerificationFailed) return null;
         if (s.NeededSession)
         {
             job.State = JobState.Paused;
@@ -759,6 +804,8 @@ public sealed class JobManager : IDisposable
             : was is JobState.Failed or JobState.VerificationFailed or JobState.PartlyDelivered ? JobState.Failed
             : JobState.Paused;
         if (job.State == JobState.Failed) job.Error = "Stopped before VeraXfer closed. Resume to try again.";
+        /* Held like a new fetch's, so a second fetch of the same name never shares its .part. */
+        if (kind == JobKind.RemoteFetch) job.LocalPath = SegmentedDownloader.ReserveForResume(job.LocalPath!);
         return job;
     }
 
@@ -812,7 +859,12 @@ public sealed class JobManager : IDisposable
             try { if (!job.Removed) Record(job); }
             finally
             {
-                lock (_lock) { job.Running = null; job.Active = false; job.FinishedAt = DateTime.Now; }
+                lock (_lock)
+                {
+                    job.Running = null; job.Active = false; job.FinishedAt = DateTime.Now;
+                    /* A dry run is a check with no row: once it has its answer it leaves the list (the caller keeps the job). */
+                    if (job.DryRun && job.State is not (JobState.Queued or JobState.Running or JobState.Delivering)) _jobs.Remove(job);
+                }
                 try { Changed(job); }
                 finally { Pump(); }
             }
@@ -905,6 +957,9 @@ public sealed class JobManager : IDisposable
         }
     }
 
+    /// <summary>How often a fetch from a server tells the window about its progress.</summary>
+    internal const int ProgressEveryMs = 250;
+
     private async Task RunRemoteFetchAsync(TransferJob job, CancellationToken ct)
     {
         if (TargetFactory == null) throw new InvalidOperationException("Delivery support is not loaded.");
@@ -942,11 +997,18 @@ public sealed class JobManager : IDisposable
         const long recheckEvery = 256L * 1024 * 1024;
         string? stopReason = null;
         using var guard = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var lastShown = 0L;
         var progress = new SyncProgress(b =>
         {
             job.ProgressBytes = b;
             if (b % (16 * 1024 * 1024) < 256 * 1024) disk.Written(b - resumeFrom);
-            Changed(job);
+            /* Every chunk would redraw the row and queue a save: at most four times a second, and at the last byte. */
+            var now = Environment.TickCount64;
+            if (now - lastShown >= ProgressEveryMs || b == size)
+            {
+                lastShown = now;
+                Changed(job);
+            }
             if (stopReason != null) return;
             if (size is { } s && b > s)
                 stopReason = $"The server sent more than the {s:N0} bytes it reported.";
@@ -1014,6 +1076,13 @@ public sealed class JobManager : IDisposable
             {
                 await gate.WaitAsync(ct).ConfigureAwait(false);
                 try { await coordinator.DeliverAsync(run, job.LocalPath!, job.LocalSha256!, () => Changed(job), ct, job.DryRun).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    /* One server's failure is that server's row; the others' results still count (PartlyDelivered). */
+                    run.Step = DeliveryStep.Failed;
+                    run.Message = DeliveryCoordinator.Describe(ex);
+                    Changed(job);
+                }
                 finally { gate.Release(); }
             })).ConfigureAwait(false);
         }
@@ -1090,10 +1159,10 @@ public sealed class JobManager : IDisposable
                 Speeds = SpeedsOf(job),
             });
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-        catch (System.Text.Json.JsonException) { }
-        catch (NotSupportedException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or NotSupportedException)
+        {
+            EngineLog.Error("recording " + job.DisplayName + " in History", ex);
+        }
     }
 
     /// <summary>

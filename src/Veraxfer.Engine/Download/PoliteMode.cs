@@ -22,8 +22,6 @@ public sealed class PoliteMode
     public double? Ceiling => _ceiling;
     /// <summary>What other programs used in the last second, in bytes per second.</summary>
     public double Others { get; private set; }
-    /// <summary>The most the link has carried (decays slowly, so it follows a change of network).</summary>
-    public double Capacity => _capacity;
     public bool Yielding => _ceiling != null;
 
     public double? Update(double totalBytesPerSecond, double oursBytesPerSecond)

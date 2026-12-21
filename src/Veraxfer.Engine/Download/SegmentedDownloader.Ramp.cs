@@ -52,7 +52,6 @@ public sealed partial class SegmentedDownloader
         bool Spawn(LinkInfo? link, bool must = false)
         {
             if (!ConnectionBudget.TryTake(must)) return false;
-            Interlocked.Increment(ref _workersStarted);
             workers.Add((link?.Id ?? "default", Task.Run(async () =>
             {
                 Interlocked.Increment(ref _liveWorkers);

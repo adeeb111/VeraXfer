@@ -74,7 +74,7 @@ internal static class JsonFile
             var kept = path + ".broken-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
             try { File.Move(path, kept); } catch (IOException) { kept = path; } catch (UnauthorizedAccessException) { kept = path; }
             /* Couldn't be moved aside: a save would turn the damaged file into the .bak, over the last good copy. */
-            if (kept == path) lock (Unreadable) Unreadable.Add(Path.GetFullPath(path));
+            if (kept == path) HoldBack(path);
             var backup = path + ".bak";
             try
             {
@@ -91,7 +91,7 @@ internal static class JsonFile
         {
             /* The file is there but locked (antivirus, a sync client, another copy of VeraXfer).
                Its content is unknown, so nothing may be written over it until the next start. */
-            lock (Unreadable) Unreadable.Add(Path.GetFullPath(path));
+            HoldBack(path);
             StoreNotices.Add($"{Path.GetFileName(path)} could not be read ({ex.Message}). It is left as it is, and changes to it are not saved until VeraXfer starts again.");
         }
         return fallback();
@@ -99,6 +99,12 @@ internal static class JsonFile
 
     /// <summary>Files that could not be read at load time: never overwritten by this run.</summary>
     private static readonly HashSet<string> Unreadable = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Nothing is written over this file until the next start.</summary>
+    internal static void HoldBack(string path)
+    {
+        lock (Unreadable) Unreadable.Add(Path.GetFullPath(path));
+    }
 
     public static bool IsHeldBack(string path)
     {
@@ -115,11 +121,15 @@ internal static class JsonFile
         }
     }
 
-    /// <summary>Atomic write that keeps the previous good copy as .bak. Skipped for a file that could not be read.</summary>
-    public static void Save<T>(string path, T value)
+    /// <summary>
+    /// Atomic write that keeps the previous good copy as .bak. Skipped for a file that could not be read: false then,
+    /// so a caller never claims a write that did not happen.
+    /// </summary>
+    public static bool Save<T>(string path, T value)
     {
-        if (IsHeldBack(path)) return;
+        if (IsHeldBack(path)) return false;
         SafeFile.WriteAtomic(path, fs => JsonSerializer.Serialize(fs, value, Options), keepBackup: true);
+        return true;
     }
 
     /// <summary>The file as it is on disk now, or null when missing, unreadable or damaged. Never queues a notice.</summary>
@@ -427,7 +437,8 @@ public sealed class HistoryStore
                 change(current);
                 Trim(current);
                 /* Memory never claims a write that did not happen: it changes only after the save. */
-                JsonFile.Save(AppPaths.History, current);
+                if (!JsonFile.Save(AppPaths.History, current))
+                    throw new IOException("History could not be read when VeraXfer started, so nothing is written to it until VeraXfer starts again.");
                 _records.Clear();
                 _records.AddRange(current);
                 return 0;

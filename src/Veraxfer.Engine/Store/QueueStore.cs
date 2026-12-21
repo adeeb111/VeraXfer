@@ -46,6 +46,11 @@ public sealed class SavedJob
     public string? RemoteFolder { get; set; }
     /// <summary>Servers whose after-delivery command was approved for this job (asked once, kept across a restart).</summary>
     public List<string>? RunAfter { get; set; }
+    /// <summary>
+    /// RunAfter is the decision for each server as it stood (every save writes it now). Older saves fall
+    /// back to a server's "run without asking", except for a finished download, which may not have earned it.
+    /// </summary>
+    public bool RunAfterKept { get; set; }
     public int MaxAtOnce { get; set; }
     public int TryFirst { get; set; }
     public Guid? Batch { get; set; }

@@ -6,7 +6,6 @@ namespace Veraxfer.Engine.Download;
 /// Resume state for one download. Saved only after the data it describes has been
 /// flushed to disk, and written atomically (temp file + rename), so a crash can never
 /// leave a checkpoint that claims bytes which never reached the disk.
-/// TODO: move to the SQLite state store when packages are wired in.
 /// </summary>
 public sealed class Checkpoint
 {

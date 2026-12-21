@@ -46,7 +46,8 @@ public sealed class FolderWatch : IDisposable
         _watch.Changed += (_, e) => Saw(e.FullPath);
         _watch.Renamed += (_, e) => Saw(e.FullPath);
         _watch.EnableRaisingEvents = true;
-        _tick = new Timer(_ => Poll(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        /* A timer thread: anything thrown here would end the app. */
+        _tick = new Timer(_ => EngineLog.Guard("watching " + _folder, Poll), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
     }
 
     public static bool Ignore(string name)
@@ -78,21 +79,24 @@ public sealed class FolderWatch : IDisposable
         {
             foreach (var path in _pending.Keys.ToList())
             {
-                var info = new FileInfo(path);
-                if (!info.Exists || LocalFiles.IsLink(path)) { _pending.Remove(path); continue; }
-                var (size, changed, seenAt) = _pending[path];
-                if (info.Length != size || info.LastWriteTimeUtc != changed) { _pending[path] = (info.Length, info.LastWriteTimeUtc, _now()); continue; }
-                if (_now() - seenAt < SettleTime || !Closed(path)) continue;
-                _pending.Remove(path);
-                if (_done.Add(path)) ready.Add(path);
+                try
+                {
+                    var info = new FileInfo(path);
+                    if (!info.Exists || LocalFiles.IsLink(path)) { _pending.Remove(path); continue; }
+                    var (size, changed, seenAt) = _pending[path];
+                    if (info.Length != size || info.LastWriteTimeUtc != changed) { _pending[path] = (info.Length, info.LastWriteTimeUtc, _now()); continue; }
+                    if (_now() - seenAt < SettleTime || !Closed(path)) continue;
+                    _pending.Remove(path);
+                    if (_done.Add(path)) ready.Add(path);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                {
+                    /* Unreadable now: tried again on the next tick, and the other files still go. */
+                }
             }
         }
-        /* A timer thread: anything thrown here would end the app, so a handover that fails is dropped (the file stays). */
-        foreach (var p in ready)
-        {
-            try { _ready(p); }
-            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { }
-        }
+        /* A handover that fails is dropped (the file stays) and the others still go. */
+        foreach (var p in ready) EngineLog.Guard("handing on " + Path.GetFileName(p), () => _ready(p));
     }
 
     /// <summary>True when nobody else has the file open for writing.</summary>

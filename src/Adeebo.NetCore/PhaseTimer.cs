@@ -4,15 +4,13 @@ using System.Diagnostics;
 namespace Adeebo.NetCore
 {
     /// <summary>
-    /// DNS / TCP / TLS / first-byte timings for one connection, the data behind
-    /// the Transfer Doctor waterfall. Filled in by whoever opens the connection.
+    /// DNS and TCP timings for one connection, the data behind the Transfer Doctor waterfall.
+    /// Filled in by whoever opens the connection (TLS happens later, inside the HTTP handler, so it is not here).
     /// </summary>
     public sealed class PhaseTimings
     {
         public TimeSpan? Dns { get; set; }
         public TimeSpan? TcpConnect { get; set; }
-        public TimeSpan? Tls { get; set; }
-        public TimeSpan? FirstByte { get; set; }
         public string? RemoteAddress { get; set; }
     }
 

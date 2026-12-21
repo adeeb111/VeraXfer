@@ -76,7 +76,6 @@ public sealed partial class SegmentedDownloader
 
     /// <summary>The run stopped because a time-limited link ran out; a fresh link continues it.</summary>
     public bool LinkExpired { get; private set; }
-    public bool Segmented => _probe?.CanSegment == true;
     public VerificationResult? Verification { get; private set; }
     public string? Error { get; private set; }
     public DateTime Started { get; private set; }
@@ -112,7 +111,6 @@ public sealed partial class SegmentedDownloader
     private readonly List<(DateTime At, string Text, StoryKind Kind)> _story = new();
     private readonly List<Store.SpeedPoint> _speeds = new();
     private int _connections;
-    private int _checkpoints;
     /// <summary>Milestones so far (probe, split, each connection, links added or dropped, checkpoints, hash).</summary>
     public IReadOnlyList<(DateTime At, string Text)> Story { get { lock (_story) return _story.Select(s => (s.At, s.Text)).ToList(); } }
 
@@ -121,17 +119,13 @@ public sealed partial class SegmentedDownloader
 
     /// <summary>Speed every 2 seconds while downloading (thinned on long downloads).</summary>
     public IReadOnlyList<Store.SpeedPoint> Speeds { get { lock (_speeds) return _speeds.ToList(); } }
-    /// <summary>TCP connections opened for this download.</summary>
     /// <summary>Connections downloading right now (the same number the Doctor's ramp records).</summary>
     public int Connections => Volatile.Read(ref _liveWorkers);
-    private int _workersStarted;
     private int _liveWorkers;
 
     /// <summary>The request's per-link limit, kept within 1-32 whatever was asked.</summary>
     private int MaxConnectionsPerLink => Math.Clamp(_request.MaxConnectionsPerLink, 1, 32);
     private volatile string? _lastLinkError;
-    /// <summary>Times the progress was flushed to disk and the checkpoint rewritten.</summary>
-    public int Checkpoints => Volatile.Read(ref _checkpoints);
     /// <summary>Workers currently pulling a byte range.</summary>
     public int ActiveWorkers => Segments.Count(s => s.active);
 
@@ -359,7 +353,6 @@ public sealed partial class SegmentedDownloader
         var parts = new List<string>();
         if (timings.Dns is { } dns) parts.Add($"DNS {dns.TotalMilliseconds:0} ms");
         if (timings.TcpConnect is { } tcp) parts.Add($"TCP handshake {tcp.TotalMilliseconds:0} ms");
-        if (timings.Tls is { } tls) parts.Add($"TLS {tls.TotalMilliseconds:0} ms");
         Tell($"Connection {n} opened on {link.Name}{(parts.Count > 0 ? ": " + string.Join(", ", parts) : "")}.");
     }
 
@@ -486,7 +479,6 @@ public sealed partial class SegmentedDownloader
                     Segments = segments,
                 }.Save(PartPath);
                 Interlocked.Exchange(ref _bytesSinceCheckpoint, 0);
-                Interlocked.Increment(ref _checkpoints);
             }
             catch (ObjectDisposedException) { }
             catch (IOException) { }
