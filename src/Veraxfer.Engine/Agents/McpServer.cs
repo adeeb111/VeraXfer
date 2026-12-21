@@ -16,23 +16,30 @@ public sealed class McpServer
     /// <summary>Calls running at once; the rest wait their turn.</summary>
     public const int AtOnce = 4;
 
-    private readonly Func<JsonObject, CancellationToken, Task<JsonObject?>> _ask;
+    private readonly Func<JsonObject, CancellationToken, Task<PipeReply>> _ask;
     private readonly string _version;
     private readonly Func<CancellationToken, Task<bool>>? _open;
 
-    /// <param name="ask">Sends a request to the open VeraXfer (null: not open).</param>
+    /// <param name="ask">Sends a request to the open VeraXfer (<see cref="AgentPipe.SendAsync"/>).</param>
     /// <param name="version">VeraXfer's version, told to the AI app.</param>
     /// <param name="open">Opens VeraXfer when it isn't (true once it answers).</param>
-    public McpServer(Func<JsonObject, CancellationToken, Task<JsonObject?>> ask, string version, Func<CancellationToken, Task<bool>>? open = null)
+    public McpServer(Func<JsonObject, CancellationToken, Task<PipeReply>> ask, string version, Func<CancellationToken, Task<bool>>? open = null)
         => (_ask, _version, _open) = (ask, version, open);
 
     private const string NotOpen = "VeraXfer isn't open, and couldn't be opened. Ask the person to open VeraXfer, then try again.";
+    private const string Busy = "VeraXfer is busy with other calls. Try again in a moment.";
+    private const string NoAnswer = "VeraXfer didn't answer in time. It may still have done it: check with list_transfers before asking again.";
 
-    private async Task<JsonObject?> AskOpenAsync(JsonObject request, CancellationToken ct)
+    /// <summary>
+    /// The answer, or why there is none. VeraXfer is opened, and the request sent again, only when it never got there because
+    /// nothing was listening: a request that was sent may have been done, so it is never sent twice.
+    /// </summary>
+    private async Task<(JsonObject? Answer, string Why)> AskOpenAsync(JsonObject request, CancellationToken ct)
     {
-        if (await _ask(request, ct).ConfigureAwait(false) is { } answer) return answer;
-        if (_open == null || !await _open(ct).ConfigureAwait(false)) return null;
-        return await _ask(request, ct).ConfigureAwait(false);
+        var r = await _ask(request, ct).ConfigureAwait(false);
+        if (r.Outcome == PipeOutcome.NotRunning && _open != null && await _open(ct).ConfigureAwait(false))
+            r = await _ask(request, ct).ConfigureAwait(false);
+        return (r.Answer, r.Outcome switch { PipeOutcome.Busy => Busy, PipeOutcome.NoAnswer => NoAnswer, _ => NotOpen });
     }
 
     /// <summary>Reads until the AI app closes stdin.</summary>
@@ -93,7 +100,7 @@ public sealed class McpServer
             case "ping":
                 return Result(id, new JsonObject());
             case "tools/list":
-                var list = await AskOpenAsync(new JsonObject { ["list"] = true }, ct).ConfigureAwait(false);
+                var (list, _) = await AskOpenAsync(new JsonObject { ["list"] = true }, ct).ConfigureAwait(false);
                 var tools = new JsonArray();
                 if (list?["tools"] is JsonArray got)
                     foreach (var t in got.OfType<JsonObject>())
@@ -111,9 +118,9 @@ public sealed class McpServer
                 if (name == null) return Error(id, -32602, "A tool call needs a name.");
                 var args = p!["arguments"];
                 if (args != null && args is not JsonObject) return Error(id, -32602, "The arguments must be an object.");
-                var answer = await AskOpenAsync(new JsonObject { ["call"] = name, ["args"] = args?.DeepClone() ?? new JsonObject() }, ct).ConfigureAwait(false);
-                var ok = answer?["ok"]?.GetValue<bool>() == true;
-                var text = answer?["text"]?.GetValue<string>() ?? NotOpen;
+                var (answer, why) = await AskOpenAsync(new JsonObject { ["call"] = name, ["args"] = args?.DeepClone() ?? new JsonObject() }, ct).ConfigureAwait(false);
+                var ok = answer?["ok"] is JsonValue ov && ov.TryGetValue<bool>(out var okv) && okv;
+                var text = answer == null ? why : answer["text"] is JsonValue tv && tv.TryGetValue<string>(out var tx) ? tx : "VeraXfer's answer had no text.";
                 return Result(id, new JsonObject
                 {
                     ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text }),

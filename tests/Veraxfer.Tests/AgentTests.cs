@@ -346,10 +346,13 @@ public sealed class AgentTests : IDisposable
 
     // ---- MCP -------------------------------------------------------------------------------------------------------------
 
-    private static async Task<List<JsonObject>> Mcp(string input, Func<JsonObject, CancellationToken, Task<JsonObject?>> ask)
+    private static Task<List<JsonObject>> Mcp(string input, Func<JsonObject, CancellationToken, Task<JsonObject?>> ask) =>
+        Mcp(input, async (r, ct) => await ask(r, ct) is { } a ? new PipeReply(PipeOutcome.Answered, a) : new PipeReply(PipeOutcome.NotRunning), null);
+
+    private static async Task<List<JsonObject>> Mcp(string input, Func<JsonObject, CancellationToken, Task<PipeReply>> ask, Func<CancellationToken, Task<bool>>? open)
     {
         var output = new StringWriter();
-        await new McpServer(ask, "test").RunAsync(new MemoryStream(Encoding.UTF8.GetBytes(input)), output, default);
+        await new McpServer(ask, "test", open).RunAsync(new MemoryStream(Encoding.UTF8.GetBytes(input)), output, default);
         return output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => (JsonObject)JsonNode.Parse(l)!).ToList();
     }
 
@@ -399,15 +402,156 @@ public sealed class AgentTests : IDisposable
         var name = "VeraXfer.Agents.test." + Guid.NewGuid().ToString("N");
         using var stop = new CancellationTokenSource();
         var serving = AgentPipe.ServeAsync(name, desk, stop.Token);
-        var tools = await AgentPipe.AskAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(10), default);
+        var tools = (await AgentPipe.SendAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(10), default)).Answer;
         Assert.Equal(desk.Allowed().Count, tools!["tools"]!.AsArray().Count);
-        var call = await AgentPipe.AskAsync(name, new JsonObject { ["call"] = "list_servers", ["args"] = new JsonObject() }, TimeSpan.FromSeconds(10), default);
+        var call = (await AgentPipe.SendAsync(name, new JsonObject { ["call"] = "list_servers", ["args"] = new JsonObject() }, TimeSpan.FromSeconds(10), default)).Answer;
         Assert.True(call!["ok"]!.GetValue<bool>());
         Assert.Contains("box", call["text"]!.GetValue<string>());
         var bad = await AgentPipe.AnswerAsync("[1,2", desk, default);
         Assert.False(bad["ok"]!.GetValue<bool>());
         stop.Cancel();
         await serving;
-        Assert.Null(await AgentPipe.AskAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(2), default));
+        Assert.Equal(PipeOutcome.NotRunning, (await AgentPipe.SendAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(2), default)).Outcome);
+    }
+
+    [Fact]
+    public async Task A_call_that_was_sent_is_never_sent_again_and_busy_opens_nothing()
+    {
+        const string call = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"download\",\"arguments\":{}}}\n";
+        foreach (var (outcome, says) in new[] { (PipeOutcome.NoAnswer, "may still have done it"), (PipeOutcome.Busy, "busy") })
+        {
+            var sent = 0;
+            var opened = 0;
+            var replies = await Mcp(call, (_, _) => { sent++; return Task.FromResult(new PipeReply(outcome)); }, _ => { opened++; return Task.FromResult(true); });
+            Assert.Equal(1, sent);
+            Assert.Equal(0, opened);
+            Assert.Contains(says, replies.Single()["result"]!["content"]![0]!["text"]!.GetValue<string>());
+        }
+        /* not running: opened, then sent (it never got there the first time) */
+        var tries = 0;
+        var opens = 0;
+        var ok = await Mcp(call, (_, _) => Task.FromResult(++tries == 1 ? new PipeReply(PipeOutcome.NotRunning) : new PipeReply(PipeOutcome.Answered, new JsonObject { ["ok"] = true, ["text"] = "done" })),
+            _ => { opens++; return Task.FromResult(true); });
+        Assert.Equal((2, 1), (tries, opens));
+        Assert.False(ok.Single()["result"]!["isError"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task A_caller_that_goes_away_closes_its_question()
+    {
+        _manager.Settings.Agents = new AgentAccess { Level = AgentLevel.Act, AskFirst = true };
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var desk = new AgentDesk(_manager, step => Task.FromResult(step()), async (_, ct) =>
+        {
+            asked.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            catch (OperationCanceledException) { closed.TrySetResult(); }
+            return false;
+        });
+        var name = "VeraXfer.Agents.test." + Guid.NewGuid().ToString("N");
+        using var stop = new CancellationTokenSource();
+        var serving = AgentPipe.ServeAsync(name, desk, stop.Token);
+        using var gone = new CancellationTokenSource();
+        var calling = AgentPipe.SendAsync(name, new JsonObject { ["call"] = "download", ["args"] = new JsonObject { ["url"] = "https://example.com/files/c.zip" } }, TimeSpan.FromMinutes(1), gone.Token);
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        gone.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => calling);
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Empty(_manager.Jobs);
+        stop.Cancel();
+        await serving;
+        Assert.Equal(PipeOutcome.NotRunning, (await AgentPipe.SendAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(2), default)).Outcome);
+    }
+
+    [Fact]
+    public async Task An_error_from_the_window_is_an_answer_not_a_throw()
+    {
+        _manager.Settings.Agents = new AgentAccess { Level = AgentLevel.Look };
+        var refused = new AgentDesk(_manager, _ => throw new InvalidOperationException("the list changed"), (_, _) => Task.FromResult(true));
+        var r = await refused.CallAsync("list_servers", None, default);
+        Assert.False(r.Ok);
+        Assert.Contains("the list changed", r.Text);
+        /* even an error the desk doesn't expect is answered on the pipe */
+        var odd = new AgentDesk(_manager, _ => throw new NullReferenceException("odd"), (_, _) => Task.FromResult(true));
+        var a = await AgentPipe.AnswerAsync("{\"call\":\"list_servers\",\"args\":{}}", odd, default);
+        Assert.False(a["ok"]!.GetValue<bool>());
+        Assert.Contains("odd", a["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Ask_uses_only_its_calls_and_every_change_asks()
+    {
+        var desk = AgentDesk.ForAsk(_manager, step => Task.FromResult(step()), (a, _) => { _asked.Add(a); return Task.FromResult(_say); });
+        Assert.Equal(AgentDesk.AskCalls.OrderBy(n => n), desk.Allowed().Select(t => t.Name).OrderBy(n => n));
+        foreach (var t in new[] { "speed_limit", "cancel", "retry_failed", "list_transfers", "history", "verify" })
+        {
+            var r = await desk.CallAsync(t, Args(new { mbps = 1, id = Guid.NewGuid().ToString(), file = "C:\\a" }), default);
+            Assert.False(r.Ok, t);
+            Assert.Contains("Ask doesn't use", r.Text);
+        }
+        Assert.Empty(_asked);
+        Assert.True((await desk.CallAsync("download", Args(new { url = "https://example.com/files/d.zip" }), default)).Ok);
+        var job = Assert.Single(_manager.Jobs);
+        _manager.Pause(job);
+        _asked.Clear();
+        _say = false;
+        var no = await desk.CallAsync("pause", Args(new { id = job.Id.ToString() }), default);
+        Assert.False(no.Ok);
+        Assert.Equal("pause", Assert.Single(_asked).Tool);
+        _say = true;
+        Assert.True((await desk.CallAsync("pause", Args(new { id = job.Id.ToString() }), default)).Ok);
+        Assert.Equal(2, _asked.Count);
+    }
+
+    [Fact]
+    public async Task History_goes_back_by_time_and_never_shows_what_a_servers_command_printed()
+    {
+        var now = DateTime.Now;
+        for (var i = 0; i < 30; i++)
+            _manager.History.Upsert(new TransferRecord
+            {
+                Id = Guid.NewGuid(), FileName = $"f{i}.zip", Finished = now.AddHours(-i), State = "Completed",
+                Deliveries = { new DeliveryRecord { Destination = "box", RemotePath = "/up/f.zip", Outcome = "Delivered", AfterCommand = "systemctl restart web", AfterOutput = "token=hunter2" } },
+            });
+        var desk = Desk(AgentLevel.Look);
+        var r = await desk.CallAsync("history", Args(new { limit = 100, since = now.AddHours(-10.5).ToString("o") }), default);
+        Assert.True(r.Ok, r.Text);
+        var list = JsonNode.Parse(r.Text)!.AsArray();
+        Assert.Equal(11, list.Count);
+        Assert.Equal("f0.zip", list[0]!["file"]!.GetValue<string>());
+        Assert.Equal("box", list[0]!["delivered_to"]![0]!["server"]!.GetValue<string>());
+        Assert.DoesNotContain("hunter2", r.Text);
+        Assert.DoesNotContain("systemctl", r.Text);
+        Assert.Equal(20, JsonNode.Parse((await desk.CallAsync("history", None, default)).Text)!.AsArray().Count);
+        Assert.False((await desk.CallAsync("history", Args(new { since = "yesterday" }), default)).Ok);
+    }
+
+    [Fact]
+    public async Task Every_place_taken_is_busy_not_closed()
+    {
+        var desk = Desk(AgentLevel.Look);
+        var name = "VeraXfer.Agents.test." + Guid.NewGuid().ToString("N");
+        using var stop = new CancellationTokenSource();
+        var serving = AgentPipe.ServeAsync(name, desk, stop.Token);
+        var held = new List<System.IO.Pipes.NamedPipeClientStream>();
+        try
+        {
+            for (var i = 0; i < AgentPipe.AtOnce; i++)
+            {
+                var c = new System.IO.Pipes.NamedPipeClientStream(".", name, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
+                await c.ConnectAsync(5000);
+                held.Add(c);
+            }
+            var r = await AgentPipe.SendAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(5), default);
+            Assert.Equal(PipeOutcome.Busy, r.Outcome);
+            Assert.False(r.Sent);
+        }
+        finally
+        {
+            foreach (var c in held) await c.DisposeAsync();
+            stop.Cancel();
+            await serving;
+        }
     }
 }

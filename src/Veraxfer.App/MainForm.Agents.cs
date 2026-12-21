@@ -43,20 +43,34 @@ internal sealed partial class MainForm
         try
         {
             var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            AgentApproval? shown = null;
             await OnWindowAsync(() =>
             {
-                var ask = new AgentApproval(action, ApprovalWait);
+                if (ct.IsCancellationRequested) return null;
+                var ask = shown = new AgentApproval(action, ApprovalWait);
                 ask.FormClosed += (_, _) => answer.TrySetResult(ask.Allowed);
-                /* Shown without taking the keyboard: keys meant for the window you are typing in never answer it. */
-                ask.Show(this);
+                /* Shown without taking the keyboard: keys meant for the window you are typing in never answer it. Not owned by
+                   this window, which may be minimized (vxcli --start opens it so), and a minimized owner hides what it owns. */
+                ask.Show();
                 ask.Flash();
                 return null;
             }).ConfigureAwait(false);
-            using (ct.Register(() => answer.TrySetResult(false)))
+            /* The caller gave up (it closed, or Ctrl+C): the question closes, so a late Allow can't start anything. */
+            using (ct.Register(() =>
+                   {
+                       answer.TrySetResult(false);
+                       if (shown is { } ask) CloseOnWindow(ask);
+                   }))
                 return await answer.Task.ConfigureAwait(false);
         }
         catch (AgentRefusedException) { return false; }
         finally { _approving.Release(); }
+    }
+
+    private static void CloseOnWindow(Form f)
+    {
+        try { if (!f.IsDisposed) f.BeginInvoke(() => { if (!f.IsDisposed) f.Close(); }); }
+        catch (InvalidOperationException) { }
     }
 }
 
@@ -117,7 +131,7 @@ internal sealed class AgentApproval : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         ShowInTaskbar = true;
-        StartPosition = FormStartPosition.CenterParent;
+        StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         Theme.ApplyChrome(this, Theme.Surface);
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20, 16, 20, 12), ColumnCount = 1, AutoSize = true, BackColor = Theme.Surface };

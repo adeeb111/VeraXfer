@@ -92,7 +92,7 @@ public sealed class ModelWire
         }
         if (body != null && body.Length > MostSent) throw new ModelWireException("that is too long to send");
         var local = !at.Keyed;
-        using var http = new HttpClient(_handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(local ? 300 : 120) };
+        using var http = new HttpClient(_handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
         using var req = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post, at.Url);
         if (provider == "anthropic") req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
         if (key != null)
@@ -101,18 +101,25 @@ public sealed class ModelWire
             else req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         }
         if (body != null) req.Content = new StringContent(body, Encoding.UTF8, "application/json");
-        HttpResponseMessage r;
-        try { r = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false); }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested) { throw new ModelWireException("it took too long"); }
-        catch (HttpRequestException) { throw new ModelWireException("not reached: " + (local ? "nothing answers at that address. Is it running?" : "check the internet connection")); }
-        using (r)
+        /* the whole call, the answer's body too, has its time: a server that stops halfway never holds the page */
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(local ? LocalTime : CloudTime);
+        try
         {
-            var text = await ReadAsync(r, ct).ConfigureAwait(false);
+            using var r = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, limit.Token).ConfigureAwait(false);
+            string text;
+            try { text = await ReadAsync(r, limit.Token).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is IOException or HttpRequestException) { throw new ModelWireException("the answer broke off"); }
             var code = (int)r.StatusCode;
             if (r.StatusCode == HttpStatusCode.OK) return text;
             throw new ModelWireException($"{code} " + (code is 401 or 403 ? "the key was not accepted" : code == 429 ? "too many requests, or no credit left" : code is >= 300 and < 400 ? "it answered with a redirect, which isn't followed" : Why(text)));
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new ModelWireException("it took too long"); }
+        catch (HttpRequestException) { throw new ModelWireException("not reached: " + (local ? "nothing answers at that address. Is it running?" : "check the internet connection")); }
     }
+
+    /// <summary>How long a call may take, its answer included: a model on this PC may be slow to load.</summary>
+    private static readonly TimeSpan LocalTime = TimeSpan.FromSeconds(300), CloudTime = TimeSpan.FromSeconds(120);
 
     private static async Task<string> ReadAsync(HttpResponseMessage r, CancellationToken ct)
     {

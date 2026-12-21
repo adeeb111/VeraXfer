@@ -47,13 +47,28 @@ public sealed class AgentDesk
     private readonly Func<Func<object?>, Task<object?>> _onAppThread;
     private readonly Func<AgentAction, CancellationToken, Task<bool>> _approve;
     private readonly AgentAccess? _fixed;
+    /// <summary>Null: every tool. Otherwise only these, and every change asks (Ask).</summary>
+    private readonly IReadOnlySet<string>? _only;
 
     /// <param name="manager">The engine.</param>
     /// <param name="onAppThread">Runs a step where the window runs its own (the engine is used from one thread).</param>
     /// <param name="approve">Asks you; false when you say no or don't answer.</param>
-    /// <param name="access">Fixed access, for Ask (you are the one asking, and each start still asks you); null: Settings, for AI apps.</param>
+    /// <param name="access">Fixed access (VeraXfer's own Terminal); null: Settings, for AI apps.</param>
     public AgentDesk(JobManager manager, Func<Func<object?>, Task<object?>> onAppThread, Func<AgentAction, CancellationToken, Task<bool>> approve, AgentAccess? access = null)
         => (_manager, _onAppThread, _approve, _fixed) = (manager, onAppThread, approve, access);
+
+    private AgentDesk(JobManager manager, Func<Func<object?>, Task<object?>> onAppThread, Func<AgentAction, CancellationToken, Task<bool>> approve, AgentAccess access, IReadOnlySet<string> only)
+        : this(manager, onAppThread, approve, access) => _only = only;
+
+    /// <summary>What Ask's page may call: a start, pause and resume. Nothing else, whatever the page asks.</summary>
+    public static readonly IReadOnlySet<string> AskCalls = new HashSet<string>(StringComparer.Ordinal) { "download", "send", "fetch", "pause", "resume" };
+
+    /// <summary>
+    /// The desk for Ask: you are the one asking, so it may act whatever Settings say, but only with <see cref="AskCalls"/>, and
+    /// each of them, a pause too, waits for your yes on Ask's own strip: the page can't change anything by itself.
+    /// </summary>
+    public static AgentDesk ForAsk(JobManager manager, Func<Func<object?>, Task<object?>> onAppThread, Func<AgentAction, CancellationToken, Task<bool>> approve) =>
+        new(manager, onAppThread, approve, new AgentAccess { Level = AgentLevel.Act, AskFirst = true }, AskCalls);
 
     /// <summary>The most a transfer list or history answer holds.</summary>
     public const int MostListed = 100;
@@ -86,7 +101,7 @@ public sealed class AgentDesk
         new("list_servers", "The servers you added to VeraXfer (SFTP, SCP, FTPS, your other PCs): name, kind, address and folder. Files are sent to them by name. No passwords.",
             AgentLevel.Look, Schema(Array.Empty<string>())),
         new("history", "Finished transfers from VeraXfer's history, newest first: file, source, when, size, result, SHA-256 and where it was delivered.",
-            AgentLevel.Look, Schema(Array.Empty<string>(), ("limit", "integer", $"At most this many (default 20, at most {MostListed})"))),
+            AgentLevel.Look, Schema(Array.Empty<string>(), ("limit", "integer", $"At most this many (default 20, at most {MostListed})"), ("since", "string", "Only those finished at or after this time, ISO 8601 such as 2026-12-01T00:00:00Z (optional)"))),
         new("download", "ACTS: downloads a file from an http(s) address into VeraXfer's download folder, with resume and several connections. With sha256 the file is kept only if it matches. Gives the transfer's id; follow it with wait. VeraXfer may ask the person first.",
             AgentLevel.Act, Schema(new[] { "url" }, ("url", "string", "http or https address of the file"), ("sha256", "string", "The file's SHA-256, 64 hex characters (optional)"), ("name", "string", "File name to save as (optional; a name only, no folder)"), ("servers", "array", "Server names from list_servers: after the download (and its SHA-256 check), the file is delivered there, checked on the server, and the copy it replaces kept as a backup if that server keeps backups (optional)"))),
         new("send", "ACTS: sends a file on this PC to one or more servers from list_servers, checked on the server afterwards. The file must be in VeraXfer's download folder (download puts files there). Gives the transfer's id. VeraXfer may ask the person first.",
@@ -110,13 +125,14 @@ public sealed class AgentDesk
     };
 
     /// <summary>The tools this level allows: an agent isn't shown what it may not use.</summary>
-    public IReadOnlyList<AgentTool> Allowed() => Tools.Where(t => Access.Level >= t.Needs).ToList();
+    public IReadOnlyList<AgentTool> Allowed() => Tools.Where(t => Access.Level >= t.Needs && (_only == null || _only.Contains(t.Name))).ToList();
 
     /// <summary>One call. Never throws for anything the agent sent: a refusal or failure comes back as text.</summary>
     public async Task<AgentResult> CallAsync(string tool, JsonElement args, CancellationToken ct)
     {
         var t = Tools.FirstOrDefault(x => x.Name == tool);
         if (t == null) return AgentResult.Fail($"VeraXfer has no tool '{tool}'.");
+        if (_only != null && !_only.Contains(tool)) return AgentResult.Fail($"Ask doesn't use '{tool}'.");
         if (Access.Level == AgentLevel.Off) return AgentResult.Fail("AI apps are turned off in VeraXfer. The person can turn them on in Settings, under AI apps and agents.");
         if (Access.Level < t.Needs) return AgentResult.Fail($"VeraXfer lets AI apps look only. To let them {tool}, the person chooses 'Look and act' in Settings, under AI apps and agents.");
         if (args.ValueKind is not (JsonValueKind.Object or JsonValueKind.Undefined or JsonValueKind.Null)) return AgentResult.Fail("The arguments must be an object.");
@@ -128,7 +144,7 @@ public sealed class AgentDesk
                 "transfer" => await App(() => Describe(Find(args))),
                 "wait" => await WaitAsync(args, ct),
                 "list_servers" => await App(ListServers),
-                "history" => await App(() => History(Int(args, "limit", 20, 1, MostListed))),
+                "history" => await App(() => History(Int(args, "limit", 20, 1, MostListed), Since(args))),
                 "download" => await DownloadAsync(args, ct),
                 "send" => await SendAsync(args, ct),
                 "fetch" => await FetchAsync(args, ct),
@@ -138,7 +154,7 @@ public sealed class AgentDesk
                 "verify" => await VerifyAsync(args, ct),
                 "cancel" => await CancelAsync(args, ct),
                 "retry_failed" => await RetryFailedAsync(ct),
-                "speed_limit" => await LimitAsync(args),
+                "speed_limit" => await LimitAsync(args, ct),
                 _ => AgentResult.Fail($"VeraXfer has no tool '{tool}'."),
             };
         }
@@ -214,12 +230,22 @@ public sealed class AgentDesk
             ["address"] = $"{d.Host}:{d.Port}", ["folder"] = d.RemoteFolder,
         }).ToArray());
 
-    private JsonNode History(int limit) =>
-        new JsonArray(_manager.History.All.OrderByDescending(r => r.Finished).Take(limit).Select(r => (JsonNode?)new JsonObject
+    private static DateTimeOffset? Since(JsonElement a) =>
+        Str(a, "since") is not { } s ? null
+        : DateTimeOffset.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var t) ? t
+        : throw new AgentRefusedException("'since' must be a time such as 2026-12-01T00:00:00Z.");
+
+    /* Named fields only: a delivery's after-command and what it printed stay in VeraXfer, never shown to a program that may only look. */
+    private JsonNode History(int limit, DateTimeOffset? since) =>
+        new JsonArray(_manager.History.All.Where(r => since == null || new DateTimeOffset(r.Finished) >= since).OrderByDescending(r => r.Finished).Take(limit).Select(r => (JsonNode?)new JsonObject
         {
             ["file"] = r.FileName, ["source"] = r.Source, ["finished"] = r.Finished.ToString("o"), ["size"] = r.Size,
             ["result"] = r.State, ["checked"] = r.Verification, ["sha256"] = r.Sha256, ["path"] = r.LocalPath, ["error"] = r.Error,
-            ["delivered_to"] = new JsonArray(r.Deliveries.Select(d => (JsonNode?)JsonSerializer.SerializeToNode(d)).ToArray()),
+            ["delivered_to"] = new JsonArray(r.Deliveries.Select(d => (JsonNode?)new JsonObject
+            {
+                ["server"] = d.Destination, ["remote_path"] = d.RemotePath, ["outcome"] = d.Outcome, ["checked"] = d.Verification,
+                ["backup"] = d.BackupPath, ["protocol"] = d.Protocol, ["attempts"] = d.Attempts, ["at"] = d.At.ToString("o"),
+            }).ToArray()),
         }).ToArray());
 
     private async Task<AgentResult> WaitAsync(JsonElement a, CancellationToken ct)
@@ -243,7 +269,7 @@ public sealed class AgentDesk
     }
 
     /// <summary>The folders files may be sent from (the download folder), each as a full path.</summary>
-    public IReadOnlyList<string> SendFolders() =>
+    private IReadOnlyList<string> SendFolders() =>
         new[] { _manager.Settings.DefaultFolder }.Where(f => !string.IsNullOrWhiteSpace(f)).Select(f => Path.TrimEndingDirectorySeparator(Path.GetFullPath(f))).ToList();
 
     /// <summary>A file an agent may send: a full path to a file that exists, inside an allowed folder, with no link on the way.</summary>
@@ -328,7 +354,8 @@ public sealed class AgentDesk
     private async Task<AgentResult> ChangeAsync(JsonElement a, bool pause, CancellationToken ct)
     {
         var job = (TransferJob)(await _onAppThread(() => Find(a)))!;
-        /* Pausing takes nothing anywhere, so it needs no yes; continuing does what the transfer did before, so it asks. */
+        /* Pausing takes nothing anywhere, so it needs no yes (but Ask asks for every change); continuing does what the transfer did before, so it asks. */
+        if (pause && _only != null) await AllowAsync(new AgentAction("pause", $"Pause {Kind(job)} of {job.DisplayName}"), ct);
         if (!pause) await AllowAsync(new AgentAction("resume", $"Continue {Kind(job)} of {job.DisplayName}"), ct);
         return await App(() =>
         {
@@ -405,11 +432,12 @@ public sealed class AgentDesk
         });
     }
 
-    /* slowing down takes nothing anywhere, so, like pause, it needs no yes */
-    private async Task<AgentResult> LimitAsync(JsonElement a)
+    /* slowing down takes nothing anywhere, so, like pause, it needs no yes (but Ask asks for every change) */
+    private async Task<AgentResult> LimitAsync(JsonElement a, CancellationToken ct)
     {
         if (a.ValueKind != JsonValueKind.Object || !a.TryGetProperty("mbps", out var m) || m.ValueKind != JsonValueKind.Number || !m.TryGetDouble(out var mbps) || mbps < 0 || mbps > 100_000 || double.IsNaN(mbps))
             throw new AgentRefusedException("'mbps' must be a number from 0 (no limit) to 100000.");
+        if (_only != null) await AllowAsync(new AgentAction("speed_limit", mbps > 0 ? $"Limit downloads to {mbps:0.##} Mbps" : "Take the speed limit off"), ct);
         return await App(() =>
         {
             _manager.Limiter.LimitMbps = mbps > 0 ? mbps : null;

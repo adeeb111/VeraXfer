@@ -43,8 +43,8 @@ internal sealed class AskWindow : Form
     private AskWindow(JobManager manager)
     {
         _manager = manager;
-        /* You are the one asking, so Ask may act; each start still waits for Run on the strip. */
-        _desk = new AgentDesk(manager, OnWindowAsync, ApproveAsync, new AgentAccess { Level = AgentLevel.Act, AskFirst = true });
+        /* You are the one asking, so Ask may act, with only the calls it needs; each one still waits for Run on the strip. */
+        _desk = AgentDesk.ForAsk(manager, OnWindowAsync, ApproveAsync);
         Text = "Ask VeraXfer";
         Icon = Owner?.Icon;
         ShowInTaskbar = true;
@@ -257,7 +257,7 @@ internal sealed class AskWindow : Form
             case "apps": Apps(id); return;
             case "phone": Phone(id); return;
             case "appOpen": AppOpen(id, S(args, "id")); return;
-            case "appYes": _ = AppYesAsync(id, S(args, "id"), S(args, "label")); return;
+            case "appYes": AppYes(id, S(args, "id")); return;
             case "read": Reply(id, ReadPart(args, out var part), part); return;
             case "hang": AskLog.Write($"MindBot held the page {S(args, "ms")} ms"); Reply(id, true, ""); return;
         }
@@ -278,7 +278,7 @@ internal sealed class AskWindow : Form
         }
         AgentResult r;
         using (var doc = JsonDocument.Parse(args.ToJsonString()))
-            r = await _desk.CallAsync(call, doc.RootElement.Clone(), CancellationToken.None);
+            r = await _desk.CallAsync(call, doc.RootElement.Clone(), _closing.Token);
         if (IsDisposed) return;
         JsonNode? data;
         try { data = JsonNode.Parse(r.Text); }
@@ -295,7 +295,11 @@ internal sealed class AskWindow : Form
             catch (Exception ex) { done.SetException(ex); }
         }
         if (IsDisposed) done.SetException(new AgentRefusedException("Ask is closed."));
-        else if (InvokeRequired) BeginInvoke(Run);
+        else if (InvokeRequired)
+        {
+            try { BeginInvoke(Run); }
+            catch (InvalidOperationException) { done.TrySetException(new AgentRefusedException("Ask is closed.")); }
+        }
         else Run();
         return done.Task;
     }
@@ -351,13 +355,14 @@ internal sealed class AskWindow : Form
         var body = a["body"] is JsonNode b && b.GetValueKind() != JsonValueKind.Null ? b.ToJsonString() : null;
         try
         {
-            var text = await Wire.CallAsync(S(a, "provider"), S(a, "base") is { Length: > 0 } x ? x : null, S(a, "path"), body, CancellationToken.None);
+            var text = await Wire.CallAsync(S(a, "provider"), S(a, "base") is { Length: > 0 } x ? x : null, S(a, "path"), body, _closing.Token);
             JsonNode? data;
             try { data = JsonNode.Parse(text); }
             catch (JsonException) { data = null; }
             if (!IsDisposed) Reply(id, data != null, data ?? "the answer wasn't JSON");
         }
         catch (ModelWireException ex) { if (!IsDisposed) Reply(id, false, ex.Message); }
+        catch (OperationCanceledException) { }
     }
 
     /// <summary>VeraXfer's own dialog for adding or removing a model: the key is typed there, never in the page.</summary>
@@ -478,8 +483,10 @@ internal sealed class AskWindow : Form
         {
             AppLink? link = null;
             link = AppLink.Start(app,
-                line => BeginInvoke(() => { if (!IsDisposed && link != null && _links.TryGetValue(appId, out var now) && now == link) Post(new JsonObject { ["t"] = "appLine", ["id"] = appId, ["line"] = line }); }),
-                why => BeginInvoke(() => { if (IsDisposed) return; if (link != null && _links.TryGetValue(appId, out var now) && now == link) _links.Remove(appId); Post(new JsonObject { ["t"] = "appClose", ["id"] = appId, ["why"] = why }); }));
+                line => OnWindow(() => { if (link != null && _links.TryGetValue(appId, out var now) && now == link) Post(new JsonObject { ["t"] = "appLine", ["id"] = appId, ["line"] = line }); }),
+                why => OnWindow(() => { if (link != null && _links.TryGetValue(appId, out var now) && now == link) _links.Remove(appId); Post(new JsonObject { ["t"] = "appClose", ["id"] = appId, ["why"] = why }); }),
+                /* the very call the app would run, its tool and arguments as sent, asked on the strip */
+                held => ApproveAsync(new AgentAction(app.Name, $"Let {app.Name} run {held.Tool} with {held.Arguments}"), _closing.Token));
             _links[appId] = link;
             AskLog.Write($"app {app.Name}: started for Ask ({app.Access})");
             Reply(id, true, "");
@@ -490,18 +497,21 @@ internal sealed class AskWindow : Form
         }
     }
 
-    /// <summary>A change another app would make: asked on VeraXfer's Run bar; a yes lets one change through that app's gate.</summary>
-    private async Task AppYesAsync(JsonNode? id, string appId, string label)
+    /// <summary>Runs a step on this window's thread, unless it is closed or closing.</summary>
+    private void OnWindow(Action step)
     {
-        if (!_links.TryGetValue(appId, out var link)) { Reply(id, false, "That app isn't running."); return; }
-        var what = new string(label.Where(c => !char.IsControl(c)).Take(150).ToArray());
-        bool yes;
-        try { yes = await ApproveAsync(new AgentAction(link.App.Name, $"Let {link.App.Name} do this: {what}"), CancellationToken.None); }
-        catch (AgentRefusedException) { yes = false; }
-        if (IsDisposed) return;
-        if (yes && _links.TryGetValue(appId, out var still) && still == link) link.Gate.Yes();
-        AskLog.Write($"app {link.App.Name}: {(yes ? "a change allowed" : "a change refused")}");
-        Reply(id, yes, yes ? "" : "Not now.");
+        try { if (!IsDisposed) BeginInvoke(() => { if (!IsDisposed) step(); }); }
+        catch (InvalidOperationException) { }
+    }
+
+    /// <summary>
+    /// The page says a change is coming. Nothing is allowed here: the app's gate holds the call itself when it comes, and the
+    /// strip asks for exactly that call, with its real tool and arguments (a label from the page could say anything).
+    /// </summary>
+    private void AppYes(JsonNode? id, string appId)
+    {
+        if (!_links.ContainsKey(appId)) { Reply(id, false, "That app isn't running."); return; }
+        Reply(id, true, "");
     }
 
     // ---- Ask on the phone (mindbot/channels, Telegram): VeraXfer keeps the bot's token and makes the requests --------------
@@ -603,18 +613,31 @@ internal sealed class AskWindow : Form
 
     private Task<bool> ApproveAsync(AgentAction action, CancellationToken ct)
     {
+        if (ct.IsCancellationRequested || IsDisposed) return Task.FromResult(false);
         var w = new Waiting(action, new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
-        BeginInvoke(() =>
+        try
         {
-            if (IsDisposed) { w.Answer.TrySetResult(false); return; }
-            _waitingOk.Enqueue(w);
-            if (_showing == null) NextApproval();
-        });
+            BeginInvoke(() =>
+            {
+                if (IsDisposed || w.Answer.Task.IsCompleted) { w.Answer.TrySetResult(false); return; }
+                _waitingOk.Enqueue(w);
+                if (_showing == null) NextApproval();
+            });
+        }
+        catch (InvalidOperationException) { return Task.FromResult(false); }
+        if (ct.CanBeCanceled)
+        {
+            /* the caller gave up (Ask closing): no, and off the strip if it is showing */
+            var stop = ct.Register(() => { if (w.Answer.TrySetResult(false)) OnWindow(() => { if (_showing == w) Answer(false); }); });
+            _ = w.Answer.Task.ContinueWith(_ => stop.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
         return w.Answer.Task;
     }
 
     private void NextApproval()
     {
+        /* one given up on while it waited is skipped */
+        while (_waitingOk.Count > 0 && _waitingOk.Peek().Answer.Task.IsCompleted) _waitingOk.Dequeue();
         if (_waitingOk.Count == 0)
         {
             _showing = null;
