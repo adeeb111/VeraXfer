@@ -1,4 +1,4 @@
-// VeraXfer Terminal: the small JSON reader jq and file use, ported from AdeeboMeter (Checks/Online.cs, Json).
+// VeraXfer Terminal: the small JSON reader jq and file use.
 #nullable disable
 using System.Globalization;
 using System.Text;

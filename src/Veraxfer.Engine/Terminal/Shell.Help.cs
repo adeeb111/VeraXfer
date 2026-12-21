@@ -54,7 +54,7 @@ public sealed partial class Shell
         ["fold"] = "fold [-w N] [-s]\n  Wrap long lines.",
         ["comm"] = "comm [-1 -2 -3] <a> <b>\n  Lines only in a, only in b, in both (sorted files).",
         ["diff"] = "diff [-u] <a> <b>\n  How two files differ.",
-        ["split"] = "split [-l N | -b N] <file> [prefix]\n  Cut a file into parts.",
+        ["split"] = "split [-l N | -b N[K|M]] <file> [prefix]\n  Cut a file into parts, by lines or bytes.",
         ["strings"] = "strings [-n N] <file>\n  The readable text in a binary file.",
         ["expr"] = "expr 1 + 2  ·  expr length x\n  Sums and string tests, as words.",
         ["bc"] = "bc [-l]\n  A calculator: echo 'scale=2; 10/3' | bc.",
@@ -118,7 +118,7 @@ public sealed partial class Shell
         var sb = new StringBuilder();
         sb.Append("VeraXfer's Terminal: a Linux-like shell. Every command is VeraXfer's own; nothing here starts another program or goes on the network by itself.\n");
         sb.Append("Folders: /downloads and /data (read and write) · /transfers /servers /history (VeraXfer's, read only).\n\n");
-        sb.Append("VERAXFER (the same as vxcli; transfers go through VeraXfer, which may ask you first)\n");
+        sb.Append("VERAXFER (the same as vxcli; you typed it, so it runs with your rights, through VeraXfer and its rules)\n");
         foreach (var h in VxCommands.Help.Values) sb.Append("  ").Append(h.Replace("vxcli ", "", StringComparison.Ordinal).Replace("\n", "\n  ", StringComparison.Ordinal)).Append('\n');
         sb.Append("\nFILES\n  ls cd pwd tree cat head tail grep sort uniq wc cp mv mkdir rm rmdir touch find stat du df realpath basename dirname hash where peek redact\n");
         sb.Append("TEXT\n  echo printf cut tr sed awk xargs rev nl shuf tac paste column fold comm diff split strings expr bc numfmt xxd od jq base64 sha256sum md5sum file cal date seq\n");

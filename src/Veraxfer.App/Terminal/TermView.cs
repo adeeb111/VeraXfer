@@ -5,7 +5,7 @@ using System.Text;
 namespace Veraxfer.App.Terminal;
 
 /// <summary>
-/// The Terminal's screen, ported from AdeeboMeter's TermView: text flows down from the top, the prompt and what you type sit
+/// The Terminal's screen: text flows down from the top, the prompt and what you type sit
 /// right after the last line, a block cursor, a status row a running command redraws in place, scroll back with the wheel or
 /// the bar, drag to select, right-click copies a selection or pastes.
 /// Wrapping is cached: only new lines and the last one are wrapped again, so a caret blink repaints a row, not the scrollback.
@@ -41,20 +41,19 @@ internal sealed class TermView : Control
         SelColor = Color.FromArgb(80, 88, 140, 230), BarBg = Color.FromArgb(24, 28, 35), BarLine = Color.FromArgb(40, 46, 56),
         Dim = Color.FromArgb(128, 136, 148), NumColor = Color.FromArgb(78, 86, 98);
     public string Title = "";
-    public bool Numbers = true;
     private int _numNext;
     private bool _numOn;
 
     /// <summary>The next lines are a command's output, numbered from 1 on the right.</summary>
     public void NumberStart() { _numOn = true; _numNext = 0; var l = _lines[^1]; if (l.Len == 0) l.No = ++_numNext; }
     public void NumberStop() { _numOn = false; var l = _lines[^1]; if (l.Len == 0) l.No = 0; }
-    private int GutterCols => Numbers ? 6 : 0;
+    private const int GutterCols = 6;
 
     private readonly Font _mono;
     private float _cw, _chh;
     /* Visual rows up from the bottom (0: following the output). */
     private int _scroll;
-    private readonly System.Windows.Forms.Timer _blink;
+    private readonly System.Windows.Forms.Timer _blink, _flashTimer;
     private bool _caretOn = true;
     private DateTime _typedAt;
     private Point _selA = new(-1, -1), _selB = new(-1, -1);
@@ -66,6 +65,7 @@ internal sealed class TermView : Control
 
     private float S => DeviceDpi / 96f;
 
+    /// <param name="font">The font text is drawn in; the view owns it from now on and disposes it.</param>
     public TermView(Font font)
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
@@ -84,6 +84,9 @@ internal sealed class TermView : Control
             InvalidateCaret();
         };
         _blink.Start();
+        /* One timer for every flash: a new note restarts it. */
+        _flashTimer = new System.Windows.Forms.Timer { Interval = 2600 };
+        _flashTimer.Tick += (_, _) => { _flashTimer.Stop(); if (!IsDisposed) Invalidate(new Rectangle(0, 0, Width, (int)(BarH + 1))); };
     }
 
     private void Measure()
@@ -99,7 +102,12 @@ internal sealed class TermView : Control
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _blink.Dispose();
+        if (disposing)
+        {
+            _blink.Dispose();
+            _flashTimer.Dispose();
+            _mono.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -173,8 +181,6 @@ internal sealed class TermView : Control
         _scroll = 0;
         Invalidate();
     }
-
-    public void Clear() { _lines.Clear(); _lines.Add(new Line()); _liveAt = -1; _held = 0; _scroll = 0; ClearSel(); ResetCache(); Invalidate(); }
 
     private bool _statusOn;
     public bool StatusOn => _statusOn;
@@ -397,7 +403,7 @@ internal sealed class TermView : Control
                 TextRenderer.DrawText(g, sg.T, _mono, new Point((int)(Pad + col * _cw), (int)y), sg.C, Flags);
                 col += sg.T.Length;
             }
-            if (Numbers && !row.IsInput && NoOf(row) is > 0 and var no)
+            if (!row.IsInput && NoOf(row) is > 0 and var no)
             {
                 var ns = no.ToString(CultureInfo.InvariantCulture);
                 TextRenderer.DrawText(g, ns, _mono, new Point((int)(numRight - ns.Length * _cw), (int)y), NumColor, Flags);
@@ -463,9 +469,8 @@ internal sealed class TermView : Control
         _flash = s;
         _flashAt = DateTime.UtcNow;
         Invalidate(new Rectangle(0, 0, Width, (int)(BarH + 1)));
-        var t = new System.Windows.Forms.Timer { Interval = 2600 };
-        t.Tick += (_, _) => { t.Stop(); t.Dispose(); if (!IsDisposed) Invalidate(new Rectangle(0, 0, Width, (int)(BarH + 1))); };
-        t.Start();
+        _flashTimer.Stop();
+        _flashTimer.Start();
     }
 
     private void PaintBar(Graphics g)

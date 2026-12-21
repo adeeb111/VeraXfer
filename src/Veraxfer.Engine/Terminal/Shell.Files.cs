@@ -1,4 +1,4 @@
-// VeraXfer Terminal: ported from AdeeboMeter's Terminal (FullView.Shell.cs), variables, globs, folders, one command, redirects, the built-in commands and the file commands.
+// VeraXfer Terminal: variables, globs, folders, one command, redirects, the built-in commands and the file commands.
 #nullable disable
 // CA5394: Random here shuffles text (sort -R, shuf), gives $RANDOM and awk's rand(): never a key, a token or anything secret.
 #pragma warning disable CA5394
@@ -40,7 +40,7 @@ public sealed partial class Shell
         Func<string, bool> ok = z => { try { return rx.IsMatch(z) && (name.StartsWith(".", StringComparison.Ordinal) || !z.StartsWith(".", StringComparison.Ordinal)); } catch (RegexMatchTimeoutException) { throw new FormatException(pat + ": the pattern took too long - stopped"); } };
         string pre = dirV == "" ? (pat.StartsWith("/", StringComparison.Ordinal) ? "/" : "") : dirV + "/";
         string real = Real(av);
-        if (real == null) { bool known; foreach (var e in VirtualList(av, out known).Select(z => z[0]).Where(ok).OrderBy(z => z, StringComparer.OrdinalIgnoreCase)) r.Add(pre + e); return r; }   /* #58: /pages/*, /proc/* */
+        if (real == null) { bool known; foreach (var e in VirtualList(av, out known).Select(z => z[0]).Where(ok).OrderBy(z => z, StringComparer.OrdinalIgnoreCase)) r.Add(pre + e); return r; }   /* #58: /transfers/* and the other virtual folders */
         if (!Directory.Exists(real)) return r;
         // QA 29 Nov: at most 100,000 names - a folder of millions can't build a word list without end
         try { var names = Directory.EnumerateFileSystemEntries(real).Select(Path.GetFileName).Where(ok).Take(100001).ToList(); if (names.Count > 100000) throw new FormatException(pat + ": matches more than 100,000 names - narrow the pattern"); foreach (var e in names.OrderBy(z => z, StringComparer.OrdinalIgnoreCase)) r.Add(pre + e); }
@@ -55,17 +55,21 @@ public sealed partial class Shell
         catch (Exception e) { if (!(e is IOException || e is UnauthorizedAccessException)) throw; return true; }
     }
     bool Writable(string real, string shown, string cmd, ShCtx c) { if (!AgentMayWrite) { Err(c, cmd + ": " + shown + ": not written - this run may only read and measure (writing needs Act and the person's yes)"); return false; } if (InWritable(real)) return true; Err(c, cmd + ": " + shown + ReadOnlyNote); return false; }
-    // case as it is on disk (cd documents -> Documents), so the prompt shows the real name
+    // case as it is on disk (cd documents -> Documents), so the prompt and a copy show the real name. Only where a name is
+    // shown or made (cd, cp, mv, ls of one file): Real doesn't call it, so walking a folder never reads its parent once per file.
+    // One name is asked for, never the whole folder listed.
+    static readonly EnumerationOptions FixOpts = new EnumerationOptions { MatchType = MatchType.Simple, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0, IgnoreInaccessible = true, RecurseSubdirectories = false };
     static string Fix(string real)
     {
         try
         {
-            if (File.Exists(real) || Directory.Exists(real)) { var parent = Path.GetDirectoryName(real); if (parent == null) return real; var hit = Directory.EnumerateFileSystemEntries(parent).FirstOrDefault(z => string.Equals(Path.GetFileName(z), Path.GetFileName(real), StringComparison.OrdinalIgnoreCase)); return hit ?? real; }
+            var parent = Path.GetDirectoryName(real); string name = Path.GetFileName(real);
+            if (parent == null || name == "" || name.IndexOfAny(new[] { '*', '?' }) >= 0) return real;
+            return Directory.EnumerateFileSystemEntries(parent, name, FixOpts).FirstOrDefault(z => string.Equals(Path.GetFileName(z), name, StringComparison.OrdinalIgnoreCase)) ?? real;
         }
         catch (Exception e) { if (!(e is IOException || e is UnauthorizedAccessException || e is ArgumentException)) throw; }
         return real;
     }
-    /* 28 Nov: Secs became groups ({ group, its name, its pages... }) - list the groups and every page in them, so pages/shell is still there */
 
     // =====================================================================================================================
     // one command: assignments (alone, or FOO=bar for this command only - #25), redirects, then a built-in or a tool
@@ -74,7 +78,7 @@ public sealed partial class Shell
         lastSubstExit = -1;
         List<string> words;
         try { words = Expand(cmd.Words, c); }
-        catch (Exception e) { if (!(e is FormatException || e is DivideByZeroException || e is RegexMatchTimeoutException)) throw; Err(c, "terminal: " + e.Message); return 1; }   /* #24: an error ends this command, not the script */
+        catch (Exception e) when (ExpandError(e)) { Err(c, "terminal: " + e.Message); return 1; }   /* #24: an error ends this command, not the script */
         var redirs = new List<string>(); var args = new List<string>(); var assigns = new List<KeyValuePair<string, string>>();
         for (int k = 0; k < words.Count; k++)
         {
@@ -122,7 +126,7 @@ public sealed partial class Shell
     {
         if (funcDepth >= 100) { Err(c, name + ": functions called 100 deep - stopped (does it call itself forever?)"); return 1; }
         var frame = new Dictionary<string, string>(StringComparer.Ordinal); funcDepth++;
-        try { return Exec(body, new ShCtx { Job = c.Job, Out = c.Out, In = c.In, Args = args, Yes = c.Yes, Script = c.Script, Frame = frame }); }
+        try { return Exec(body, new ShCtx { Job = c.Job, Out = c.Out, In = c.In, Args = args, Script = c.Script, Frame = frame }); }
         catch (ShFlow fl) { if (fl.Kind == "return") return fl.Code; throw; }
         finally
         {
@@ -150,7 +154,7 @@ public sealed partial class Shell
             if (tg == "/dev/null") return new RTarget { Kind = "null" };
             string real = Real(Abs(tg)); if (real == null) { Err(c, "terminal: " + tg + ": can't write there - only into /data or a folder you allowed (where shows them)"); return null; }
             if (Directory.Exists(real)) { Err(c, "terminal: " + tg + ": is a folder"); return null; }
-            if (!Writable(real, tg, "adeeboshell", c)) return null;
+            if (!Writable(real, tg, "terminal", c)) return null;
             string full; try { full = Path.GetFullPath(real); } catch (ArgumentException) { Err(c, "terminal: " + tg + ": not a file name"); return null; } catch (NotSupportedException) { Err(c, "terminal: " + tg + ": not a file name"); return null; }
             wasThere = File.Exists(full);
             // 14 Dec: checked now, written when the command ends - a command that fails with nothing to say leaves no empty file behind
@@ -181,7 +185,7 @@ public sealed partial class Shell
         if (inFile != null)
         {
             if (inFile == "/dev/null") c = c.With(c.Out, "");
-            else { string t = ReadAll(inFile, c); if (t == null) return 1; c = c.With(c.Out, t); }   /* #10, #73: capped like every read, and /proc too */
+            else { string t = ReadAll(inFile, c); if (t == null) return 1; c = c.With(c.Out, t); }   /* #10, #73: capped like every read */
         }
         var screenOut = new ShOut { Cap = c.Out.Cap, Job = c.Job };   /* the output as it was, with nothing about errors */
         StringBuilder toErr = null;
@@ -225,7 +229,7 @@ public sealed partial class Shell
         string cmd = a[0], low = cmd.ToLowerInvariant(); var args = a.Skip(1).ToList();
         try
         {
-            if (AgentRun) { string no = AgentGate(low, args); if (no != null) { Err(c, no); return 126; } }   /* the shell with no window: what this run may do (FullView.ShellAgent.cs) */
+            if (AgentRun) { string no = AgentGate(low, args); if (no != null) { Err(c, no); return 126; } }   /* the shell with no window: what this run may do (Shell.Needs.cs) */
             Node fb; lock (Env.Vars) Env.Funcs.TryGetValue(cmd, out fb);
             if (fb != null) return CallFunc(cmd, fb, args, c);
             { bool ranA; int ra = RunAlias(cmd, args, c, out ranA); if (ranA) return ra; }   /* 29 Nov: alias ll='ls -l' */
@@ -263,7 +267,7 @@ public sealed partial class Shell
             case "man": if (args.Count == 0) { Err(c, "usage: man <tool or command>"); return 1; } { int mx = 0; foreach (var ma in args.Where(z => !z.StartsWith("-", StringComparison.Ordinal))) mx = Math.Max(mx, Man(ma, c)); return mx; }
             case "pwd": OL(c, Env.Cwd + (Real(Env.Cwd) != null && !args.Contains("-L") ? "   (" + Real(Env.Cwd) + ")" : "")); return 0;
             case "cd":
-                if (args.Count > 1)   /* Adeeb 1 Dec: cd C:\My Documents without quotes - fine when the words together name a real folder */
+                if (args.Count > 1)   /* cd C:\My Documents without quotes - fine when the words together name a real folder */
                 { string joined = string.Join(" ", args); if (IsDir(Abs(joined))) return Cd(joined, c); Err(c, "cd: too many words - put a path with spaces in quotes: cd \"" + joined + "\""); return 1; }
                 return Cd(args.Count == 0 ? "~" : args[0], c);
             case "ls": case "ll": case "dir": return Ls(args, cmd == "ll", c);
@@ -275,7 +279,7 @@ public sealed partial class Shell
                 {
                     // -k N[,M][flags] (fields N to M, blank-separated or -t's), -t sep, -n -g -h -V -r -u -f -s -R -c/-C. Round 6 D2-25: the
                     // end field counts; equal keys fall back to the whole line (GNU's last resort, off with -s); -r reverses the comparison.
-                    // 29 Nov (Adeeb: "lacking sorting"): a key's own letters (-k2,2nr) count - they were read and ignored; -h sizes
+                    // a key's own letters (-k2,2nr) count - they were read and ignored; -h sizes
                     // (10K < 2M < 1G), -V versions (v1.2 < v1.10), -R a real shuffle, -c / -C check the order instead of printing
                     int key = 0, keyEnd = 0; string sep = null, keyFl = ""; var rest = new List<string>();
                     for (int k = 0; k < args.Count; k++)
@@ -371,7 +375,7 @@ public sealed partial class Shell
             case "where": return WhereCmd(c);
             case "peek": return PeekCmd(args, c);
             case "redact": return RedactCmd(args, c);
-            case "rmdir": { foreach (var d in Files(args)) { string v = Abs(d), r = Real(v); if (r == null || !Directory.Exists(r)) { Err(c, "rmdir: " + d + ": not a folder"); return 1; } if (!Writable(r, d, "rmdir", c)) return 1; if (v.Count(ch => ch == '/') <= 1 || r.TrimEnd('\\').Length <= 3) { Err(c, "rmdir: won't remove " + d); return 1; } if (Directory.EnumerateFileSystemEntries(r).Any()) { Err(c, "rmdir: " + d + ": not empty"); return 1; } Directory.Delete(r); } return 0; }
+            case "rmdir": { foreach (var d in Files(args)) { string v = Abs(d), r = Real(v); if (r == null || !Directory.Exists(r)) { Err(c, "rmdir: " + d + ": not a folder"); return 1; } if (!Writable(r, d, "rmdir", c)) return 1; if (v.Count(ch => ch == '/') <= 1 || IsTop(r)) { Err(c, "rmdir: won't remove " + d); return 1; } if (Directory.EnumerateFileSystemEntries(r).Any()) { Err(c, "rmdir: " + d + ": not empty"); return 1; } Directory.Delete(r); } return 0; }
             case "find": return Find(args, c);
             case "stat": return Stat(args, c);
             case "basename": { if (args.Count == 0) { Err(c, "basename: missing operand"); return 1; } string b = args[0].TrimEnd('/'); b = b.Substring(b.LastIndexOf('/') + 1); if (args.Count > 1 && b.EndsWith(args[1], StringComparison.Ordinal) && b != args[1]) b = b.Substring(0, b.Length - args[1].Length); OL(c, b); return 0; }
@@ -390,7 +394,7 @@ public sealed partial class Shell
                     if (loopDepth == 0) { Err(c, cmd + ": only meaningful in a for, while or until loop"); return 1; }   /* hunters11 shell L-11: an error, so a script sees it */
                     throw new ShFlow(cmd, 0, Math.Min(lv, loopDepth));
                 }
-            case "source": case ".": case "sh": case "bash": if (args.Count == 0) { Err(c, "usage: source <file.sh> [args] [--yes]"); return 1; } return Source(args[0], args.Skip(1).ToList(), c, cmd == "source" || cmd == ".");
+            case "source": case ".": case "sh": case "bash": if (args.Count == 0) { Err(c, "usage: source <file.sh> [args]"); return 1; } return Source(args[0], args.Skip(1).ToList(), c, cmd == "source" || cmd == ".");
             case "parallel": return Parallel(args, c);
             case "jobs": lock (shJobs) foreach (var j in shJobs.Where(z => !z.Done)) OL(c, "[" + j.Id + "]  Running   " + j.Cmd, ShCyan); return 0;
             case "wait":   /* #55: wait %n waits for that job */
@@ -440,12 +444,12 @@ public sealed partial class Shell
                     if (joined != null && n > 0) OL(c, joined.ToString());
                     return 0;
                 }
-            case "date": return ShDate(args, c);   /* 29 Nov: -u, -d, +%a %b %s %Z ... (FullView.ShellMore.cs) */
+            case "date": return ShDate(args, c);   /* -u, -d, +%a %b %s %Z ... (Shell.More.cs) */
             case "whoami": OL(c, ShUser); return 0;
             case "hostname": OL(c, ShHost); return 0;
             case "uname": OL(c, args.Contains("-a") ? "Terminal " + ShHost + " " + Environment.OSVersion.Version + " " + typeof(Shell).Assembly.GetName().Version + " " + (Environment.Is64BitOperatingSystem ? "x86_64" : "i686") + " " + (OperatingSystem.IsWindows() ? "Windows" : "Unix") : "Terminal"); return 0;
             case "env": case "set": case "printenv": if (cmd == "printenv" && args.Count > 0) { int miss = 0; foreach (var nm in args) { string pv = Var(nm, c); lock (Env.Vars) { if (!Env.Vars.ContainsKey(nm) && !Env.Arrs.ContainsKey(nm) && pv == "") { miss = 1; continue; } } OL(c, pv); } return miss; }   /* printenv NAME: just its value */
-                lock (Env.Vars) { foreach (var kv in Env.Vars.OrderBy(z => z.Key)) OL(c, kv.Key + "=" + kv.Value); foreach (var kv in Env.Arrs.OrderBy(z => z.Key)) OL(c, kv.Key + "=(" + string.Join(" ", kv.Value.Where(z => z != null).Select(ShQuote)) + ")"); if (cmd == "set") foreach (var kv in Env.Funcs.OrderBy(z => z.Key)) OL(c, kv.Key + " () { ... }"); } OL(c, "HOME=/home  PWD=" + Env.Cwd + "  USER=" + ShUser, ShDim); return 0;
+                lock (Env.Vars) { foreach (var kv in Env.Vars.OrderBy(z => z.Key)) OL(c, kv.Key + "=" + kv.Value); foreach (var kv in Env.Arrs.OrderBy(z => z.Key)) OL(c, kv.Key + "=(" + string.Join(" ", kv.Value.Where(z => z != null).Select(ShQuote)) + ")"); if (cmd == "set") foreach (var kv in Env.Funcs.OrderBy(z => z.Key)) OL(c, kv.Key + " () { ... }"); } OL(c, "HOME=/downloads  PWD=" + Env.Cwd + "  USER=" + ShUser, ShDim); return 0;
             case "local":
                 {
                     if (c.Frame == null) { Err(c, "local: only inside a function"); return 1; }
@@ -487,6 +491,8 @@ public sealed partial class Shell
                     if (cmd == "[") { if (args.Count == 0 || args[args.Count - 1] != "]") { Err(c, "[: missing ]"); return 2; } args = args.Take(args.Count - 1).ToList(); }
                     try { return Test(args) ? 0 : 1; } catch (FormatException fe) { Err(c, cmd + ": " + fe.Message); return 2; }
                 }
+            case "clear": case "cls": ClearScreen(); return 0;
+            case "less": case "more": return Cat(args, c);
             case "true": case ":": return 0;
             case "false": return 1;
             case "time":   /* #67: the timing goes the errors' way, not into a pipe */
@@ -496,7 +502,7 @@ public sealed partial class Shell
                 }
             case "hash": { if (args.Count == 0) { Err(c, "usage: hash <file> - SHA-256 (sha256sum and the hashf tool do more)"); return 1; } return HashSum("sha256sum", args, c); }
         }
-        return SysCmd(cmd, args, c);   /* df free ps top ip ss ... (FullView.ShellSys.cs) */
+        return SysCmd(cmd, args, c);   /* the text tools, df, du (Shell.Text.cs) */
     }
     static string Flags(List<string> args) { return string.Concat(args.Where(z => z.Length > 1 && z.StartsWith("-", StringComparison.Ordinal) && !z.StartsWith("--", StringComparison.Ordinal) && !Regex.IsMatch(z, @"^-\d")).Select(z => z.Substring(1))); }
     static List<string> Files(List<string> args) { return args.Where(z => z == "-" || !z.StartsWith("-", StringComparison.Ordinal)).ToList(); }
@@ -525,7 +531,8 @@ public sealed partial class Shell
             {
                 char k = m.Groups[4].Value[0]; if (k == '%') return "%";
                 string flags = m.Groups[1].Value; int width = 0; if (m.Groups[2].Value == "*") { int.TryParse(ai < rest.Count ? rest[ai++] : "0", out width); } else if (m.Groups[2].Success) int.TryParse(m.Groups[2].Value, out width);
-                int prec = -1; if (m.Groups[3].Value == "*") { int.TryParse(ai < rest.Count ? rest[ai++] : "0", out prec); } else if (m.Groups[3].Success && m.Groups[3].Value != "") { if (!int.TryParse(m.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out prec)) prec = int.MaxValue; } else if (m.Value.Contains(".")) prec = 0;
+                if (width < 0) { flags += "-"; width = width == int.MinValue ? int.MaxValue : -width; }   /* as C: a negative * width is left-justified */
+                int prec = -1; if (m.Groups[3].Value == "*") { int.TryParse(ai < rest.Count ? rest[ai++] : "0", out prec); if (prec < 0) prec = -1; }   /* a negative * precision is as if none was given */ else if (m.Groups[3].Success && m.Groups[3].Value != "") { if (!int.TryParse(m.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out prec)) prec = int.MaxValue; } else if (m.Value.Contains(".")) prec = 0;
                 if (width > 1000000 || width < -1000000 || prec > 1000000) throw new ShTooBig();   /* review 1.1.6 (security #9): checked before any padding */
                 string a = ai < rest.Count ? rest[ai++] : ""; string v;
                 switch (k)
@@ -578,7 +585,7 @@ public sealed partial class Shell
         // #61: what GNU wc counts - newline characters, the file's real bytes, characters and words - not rebuilt lines
         foreach (var f in files)
         {
-            string av = f == "-" ? null : Abs(f), rp = av == null || av.StartsWith("/proc/", StringComparison.Ordinal) ? null : Real(av);
+            string av = f == "-" ? null : Abs(f), rp = av == null ? null : Real(av);
             if (rp == null) { var ls = StreamLines(f, c); if (ls == null) { ex = 1; continue; } string t = string.Join("\n", ls) + (ls.Any() ? "\n" : ""); long w0 = Regex.Matches(t, @"\S+").Count; tl += t.Count(ch => ch == '\n'); tw += w0; tb += Encoding.UTF8.GetByteCount(t); tm += t.Length; line(t.Count(ch => ch == '\n'), w0, Encoding.UTF8.GetByteCount(t), t.Length, f); continue; }
             if (!File.Exists(rp)) { Err(c, "wc: " + f + ": " + (Directory.Exists(rp) ? "is a folder" : "no such file")); ex = 1; continue; }
             long a1 = 0, a2 = 0, a3, a4 = 0; bool inW = false;
@@ -651,7 +658,7 @@ public sealed partial class Shell
         else
         {
             if (c.Job.Bg) { Err(c, "read: nothing to read here - pipe lines into it (cat list.txt | while read h; do ...; done)"); return 1; }
-            bool late; ans = ShAsk(ask, sec, tmo < 0 ? -1 : (int)Math.Min(int.MaxValue, tmo * 1000), out late);
+            bool late; ans = ShAsk(ask, sec, tmo < 0 ? -1 : (int)Math.Min(int.MaxValue, tmo * 1000), c, out late);
             if (late) return 142;   /* timed out (bash: more than 128) */
             if (ans == null) return 130;
             if (delim != '\n' && delim != '\0') { int di = ans.IndexOf(delim); if (di >= 0) ans = ans.Substring(0, di); }
@@ -675,12 +682,12 @@ public sealed partial class Shell
         string v = Abs(p);
         if (!IsDir(v))
         {
-            // "cd home" / "cd pages" from anywhere: the top folder of that name (Adeeb, 22 Nov) - else a page or a group of that name
+            // "cd downloads" / "cd data" from anywhere: the top folder of that name
             string bare = p.Trim('/').ToLowerInvariant();
             if (!p.Contains("/") && ShRoots.Any(z => z[0] == bare)) v = "/" + bare;
             else { Err(c, "cd: " + p + ": no such folder" + Near(p)); return 1; }
         }
-        string real = Real(v); if (real != null) { var seg = v.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries); v = "/" + seg[0] + VirtualTail(real, seg[0] == "data" ? host.ScratchFolder : host.DownloadFolder); }
+        string real = Real(v); if (real != null) { var seg = v.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries); v = "/" + seg[0] + VirtualTail(real, seg[0] == "data" ? host.ScratchFolder : DlFolder); }
         Env.Prev = Env.Cwd; Env.Cwd = v;
         if (dash) OL(c, Env.Cwd);   /* round 6 D2-22: cd - says where it went, as bash */
         return 0;
@@ -704,14 +711,13 @@ public sealed partial class Shell
         var targets = Files(args); if (targets.Count == 0) targets.Add(".");
         if (targets.Count > 1)   /* Hunt3: ls C:\Users\me\My Documents without quotes, as cd - the words together name one real folder */
         {
-            Func<string, bool> there = t => { string v0 = Abs(t); if (IsDir(v0) || ProcExists(v0)) return true; string r0 = Real(v0); return r0 != null && File.Exists(r0); };
+            Func<string, bool> there = t => { string v0 = Abs(t); if (IsDir(v0)) return true; string r0 = Real(v0); return r0 != null && File.Exists(r0); };
             string joined = string.Join(" ", targets); if (!targets.All(there) && there(joined)) targets = new List<string> { joined };
         }
         int ex = 0;
         foreach (var tg in targets)
         {
             string v = Abs(tg); if (targets.Count > 1) OL(c, v + ":", ShBlue);
-            if (ProcExists(v)) { OL(c, tg); continue; }
             string real = Real(v);
             if (real == null)
             {
@@ -721,7 +727,7 @@ public sealed partial class Shell
                 foreach (var e in l) { O(c, (e[0] + (e[1] == "d" ? "/" : "")).PadRight(w + 1), e[1] == "d" ? ShBlue : e[1] == "x" ? ShGreen : ShFg); OL(c, e[2], ShDim); }
                 continue;
             }
-            if (File.Exists(real)) { var fi = new FileInfo(real); OL(c, longForm ? FmtLs(fi, human) : fi.Name); continue; }
+            if (File.Exists(real)) { var fi = new FileInfo(Fix(real)); OL(c, longForm ? FmtLs(fi, human) : fi.Name); continue; }
             if (selfOnly && Directory.Exists(real)) { var dd = new DirectoryInfo(real); OL(c, longForm ? FmtLs(dd, human) : tg, ShBlue); continue; }
             if (!Directory.Exists(real)) { Err(c, "ls: " + tg + ": no such file or folder"); ex = 1; continue; }
             try
@@ -784,15 +790,24 @@ public sealed partial class Shell
         double days = (now - t).TotalDays;
         return md + " " + (days >= 0 && days < 182 ? t.ToString("HH:mm", CultureInfo.InvariantCulture) : " " + t.Year.ToString(CultureInfo.InvariantCulture));
     }
-    // hunters11 shell M-1: the link itself, whether its target exists or not (GetAttributes reads the link, not its target);
-    // a name that isn't there yet is no link
+    // hunters11 shell M-1: the link itself (a symbolic link or a junction), whether its target exists or not. Other reparse
+    // points aren't links: a OneDrive or other cloud file is one, and Downloads under OneDrive stays writable. A name that
+    // isn't there yet is no link; anything that can't be read counts as one (fails closed)
     static bool LinkAt(string path)
     {
-        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+        try { return LinkOf(path); }
         catch (FileNotFoundException) { return false; } catch (DirectoryNotFoundException) { return false; }
         catch (Exception e) { if (!(e is IOException || e is UnauthorizedAccessException)) throw; return true; }
     }
-    static bool IsLink(string path) { try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; } catch (Exception e) { if (!(e is IOException || e is UnauthorizedAccessException)) throw; return true; } }
+    // as LinkAt, but a name that isn't there counts as a link too (the walks skip it)
+    static bool IsLink(string path) { try { return LinkOf(path); } catch (Exception e) { if (!(e is IOException || e is UnauthorizedAccessException)) throw; return true; } }
+    static bool LinkOf(string path)
+    {
+        var a = File.GetAttributes(path);
+        if ((a & FileAttributes.ReparsePoint) == 0) return false;
+        FileSystemInfo fi = (a & FileAttributes.Directory) != 0 ? new DirectoryInfo(path) : new FileInfo(path);
+        return fi.LinkTarget != null;
+    }
     int Tree(string p, ShCtx c)
     {
         string real = Real(Abs(p)); if (real == null || !Directory.Exists(real)) { Err(c, "tree: " + p + ": not a folder on a disk"); return 1; }
@@ -802,7 +817,7 @@ public sealed partial class Shell
             if (depth > 3) { treeDeep = true; return; } if (n > 400 || c.Job.Cancel) return; string[] ents; try { ents = Directory.GetFileSystemEntries(dir).Where(z => !Path.GetFileName(z).StartsWith(".", StringComparison.Ordinal)).OrderBy(z => !Directory.Exists(z)).ThenBy(z => z, StringComparer.OrdinalIgnoreCase).ToArray(); } catch (Exception e) { if (!(e is IOException || e is UnauthorizedAccessException)) throw; return; }
             for (int i = 0; i < ents.Length && n <= 400; i++) { bool last = i == ents.Length - 1, d = Directory.Exists(ents[i]); n++; O(c, pre + (last ? "└── " : "├── "), ShDim); OL(c, Path.GetFileName(ents[i]) + (d ? "/" : ""), d ? ShBlue : ShFg); if (d && !IsLink(ents[i])) walk(ents[i], pre + (last ? "    " : "│   "), depth + 1); }
         };
-        OL(c, ShShort(Abs(p)), ShBlue); treeDeep = false; walk(real, "", 1); if (n > 400) OL(c, "... (stopped at 400)", ShDim); if (treeDeep) OL(c, "... (3 levels shown - deeper folders aren't listed; use find for all of it)", ShDim); return 0;   /* hunters11 shell L-3 */
+        OL(c, Abs(p), ShBlue); treeDeep = false; walk(real, "", 1); if (n > 400) OL(c, "... (stopped at 400)", ShDim); if (treeDeep) OL(c, "... (3 levels shown - deeper folders aren't listed; use find for all of it)", ShDim); return 0;   /* hunters11 shell L-3 */
     }
     [ThreadStatic] static bool treeDeep;
     internal static long ShReadCap = 20L * 1048576;   /* commands that need a file whole (sort, tac, cat of a small file...); the self-test lowers it */
@@ -815,7 +830,7 @@ public sealed partial class Shell
         var fi = new FileInfo(r); if (fi.Length > ShReadCap) { Err(c, f + ": over " + (ShReadCap >> 20) + " MB (" + (fi.Length / 1048576) + " MB) - this command needs the file whole. cat, grep, head, tail, wc, sed, awk, cut, uniq, nl and rev read files of any size; for the rest, narrow it first (grep x " + f + " | sort)"); return null; }
         try { return File.ReadAllText(r); } catch (Exception e) { if (!(e is IOException || e is UnauthorizedAccessException)) throw; Err(c, f + ": " + e.Message); return null; }
     }
-    // a file's lines one at a time, any size (#26) - head, tail, grep and wc use it; - is the pipe, /proc works too
+    // a file's lines one at a time, any size (#26) - head, tail, grep and wc use it; - is the pipe
     IEnumerable<string> StreamLines(string f, ShCtx c)
     {
         if (f == "-") return NoInput(c) ? null : SplitLines(c.Stdin);
@@ -894,7 +909,7 @@ public sealed partial class Shell
     // a real file over the whole-file cap (its path on the disk), or null
     string BigFile(string f)
     {
-        if (f == "-") return null; string av = Abs(f); if (av.StartsWith("/proc/", StringComparison.Ordinal)) return null;
+        if (f == "-") return null; string av = Abs(f);
         string r = Real(av); return r != null && File.Exists(r) && new FileInfo(r).Length > ShReadCap ? r : null;
     }
     static bool Binary(string path)
@@ -983,7 +998,7 @@ public sealed partial class Shell
     int Grep(List<string> args, ShCtx c)
     {
         bool ic = false, inv = false, num = false, count = false, ere = false, fx = false, word = false, only = false, quiet = false, list = false, names = false, noNames = false, recurse = false;
-        // 29 Nov (Adeeb: "lacking searching"): -A -B -C lines around a match, -m a match limit, -x the whole line, -P Perl patterns, -L files without one
+        // -A -B -C lines around a match, -m a match limit, -x the whole line, -P Perl patterns, -L files without one
         bool whole = false, perl = false, listNot = false; int before = 0, after = 0, maxCount = -1;
         string pat = null; var files = new List<string>(); bool opts = true; var incl = new List<string>(); var excl = new List<string>(); var epats = new List<string>();
         for (int i = 0; i < args.Count; i++)
@@ -1060,8 +1075,7 @@ public sealed partial class Shell
                     foreach (var x in fs) { string nm = Path.GetFileName(x); if (!wanted(nm)) continue; if (more.Count >= Cap) { capped = true; break; } more.Add(shown + "/" + rel + nm); }
                     for (int k = ds.Length - 1; k >= 0; k--)
                     {
-                        FileAttributes at; try { at = File.GetAttributes(ds[k]); } catch { skipped.Add(shown + "/" + rel + Path.GetFileName(ds[k])); continue; }
-                        if ((at & FileAttributes.ReparsePoint) == 0) todo.Push(ds[k]);   /* links and junctions aren't followed (no loops) */
+                        if (!IsLink(ds[k])) todo.Push(ds[k]);   /* links and junctions aren't followed (no loops); a cloud folder is */
                     }
                 }
             }
@@ -1121,7 +1135,8 @@ public sealed partial class Shell
         foreach (var s in p.Take(p.Count - 1))
         {
             string src = Real(Abs(s)); if (src == null || (!File.Exists(src) && !Directory.Exists(src))) { Err(c, s + ": no such file"); ex = 1; continue; } if (move && !Writable(src, s, "mv", c)) { ex = 1; continue; }   /* mv takes the file away from where it was */
-            string to = Directory.Exists(dst) ? Path.Combine(dst, Path.GetFileName(src.TrimEnd(Path.DirectorySeparatorChar))) : dst;
+            if (move && IsTop(src)) { Err(c, "mv: won't move " + s + " - a top folder"); ex = 1; continue; }
+            string to = Directory.Exists(dst) ? Path.Combine(dst, Path.GetFileName(Fix(src.TrimEnd(Path.DirectorySeparatorChar)))) : dst;
             if (!InWritable(to)) { Err(c, (move ? "mv: " : "cp: ") + p[p.Count - 1] + "/" + Path.GetFileName(src.TrimEnd(Path.DirectorySeparatorChar)) + ReadOnlyNote); ex = 1; continue; }   /* hunters11 shell M-2: the real target, not only the folder */
             if (string.Equals(Path.GetFullPath(src).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(to).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)) { Err(c, s + " and " + p[p.Count - 1] + " are the same file"); ex = 1; continue; }
             if (noClobber && (File.Exists(to) || Directory.Exists(to))) continue;
@@ -1131,7 +1146,7 @@ public sealed partial class Shell
                 if (!move) { File.Copy(src, to, true); continue; }
                 // #19: the existing file is replaced only once the new one is in place - never deleted first
                 // QA 29 Nov: the part file is a name of its own - checked like any other, so a link planted under it can't carry the copy out of /data
-                if (!sameVol) { string tmp = to + ".adeeboshell-part"; if (!InWritable(tmp)) { Err(c, "mv: " + p[p.Count - 1] + "/" + Path.GetFileName(tmp) + ReadOnlyNote); ex = 1; continue; } File.Copy(src, tmp, true); if (File.Exists(to)) File.Replace(tmp, to, null); else File.Move(tmp, to); File.Delete(src); }
+                if (!sameVol) { string tmp = to + ".vxpart"; if (!InWritable(tmp)) { Err(c, "mv: " + p[p.Count - 1] + "/" + Path.GetFileName(tmp) + ReadOnlyNote); ex = 1; continue; } File.Copy(src, tmp, true); if (File.Exists(to)) File.Replace(tmp, to, null); else File.Move(tmp, to); File.Delete(src); }
                 else if (File.Exists(to)) File.Replace(src, to, null); else File.Move(src, to);
                 continue;
             }
@@ -1145,7 +1160,7 @@ public sealed partial class Shell
                only within one disk, where it is renamed, not copied and deleted */
             if (move) { Err(c, "mv: " + s + " is a folder on another disk - VeraXfer doesn't delete folders with things in them; cp -r it instead"); ex = 1; continue; }
             c.SkippedLinks = 0; try { CopyDir(src, to, c); } catch (UnauthorizedAccessException ue) { Err(c, (move ? "mv: " : "cp: ") + ue.Message); ex = 1; continue; }
-            if (c.SkippedLinks > 0) Err(c, (move ? "mv: " : "cp: ") + s + ": skipped " + c.SkippedLinks + " linked folder" + (c.SkippedLinks == 1 ? "" : "s") + " - links are not followed");
+            if (c.SkippedLinks > 0) Err(c, (move ? "mv: " : "cp: ") + s + ": skipped " + c.SkippedLinks + " link" + (c.SkippedLinks == 1 ? "" : "s") + " - links are not followed");
             if (c.Job.Cancel) return 130;
             if (move && HasLinkInside(src)) { Err(c, "mv: " + s + " has a link (junction or symlink) inside - copied, but the original is kept"); ex = 1; continue; }
         }
@@ -1155,7 +1170,7 @@ public sealed partial class Shell
     {
         if (!InWritable(b)) throw new UnauthorizedAccessException(ShName(b) + ReadOnlyNote);   /* hunters11 shell M-2 */
         Directory.CreateDirectory(b);
-        foreach (var f in Directory.GetFiles(a)) { if (c.Job.Cancel) return; string t = Path.Combine(b, Path.GetFileName(f)); if (!InWritable(t)) throw new UnauthorizedAccessException(ShName(t) + ReadOnlyNote); File.Copy(f, t, true); }
+        foreach (var f in Directory.GetFiles(a)) { if (c.Job.Cancel) return; if (IsLink(f)) { c.SkippedLinks++; continue; } string t = Path.Combine(b, Path.GetFileName(f)); if (!InWritable(t)) throw new UnauthorizedAccessException(ShName(t) + ReadOnlyNote); File.Copy(f, t, true); }
         foreach (var d in Directory.GetDirectories(a)) { if (IsLink(d)) { c.SkippedLinks++; continue; } CopyDir(d, Path.Combine(b, Path.GetFileName(d)), c); }   /* hunters14 SHELL-L1: counted, and said at the end */
     }
     int Rm(List<string> args, ShCtx c)
@@ -1171,18 +1186,18 @@ public sealed partial class Shell
             if (LinkAt(r) && rp != null && InWritable(rp))
             {
                 if (!force && (c.Job.Bg || c.Script)) { Err(c, "rm: " + s + " - add -f in a script (it can't ask you)"); return 1; }
-                if (!force && !(ShAsk("remove the link " + s + " (only the link)? [y/N] ", false) ?? "").Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!force && !(ShAsk("remove the link " + s + " (only the link)? [y/N] ", false, c) ?? "").Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase)) continue;
                 if ((File.GetAttributes(r) & FileAttributes.Directory) != 0) Directory.Delete(r, false); else File.Delete(r);
                 continue;
             }
             if (!Writable(r, s, "rm", c)) { bad = true; continue; }   /* hunters17 shell L4: the other files still go, as GNU rm */
-            if (v.Count(ch => ch == '/') <= 1 || Real("/" + v.Split('/', StringSplitOptions.RemoveEmptyEntries)[0]) is { } top && string.Equals(Path.TrimEndingDirectorySeparator(r), Path.TrimEndingDirectorySeparator(top), StringComparison.OrdinalIgnoreCase) || r.TrimEnd('\\').Length <= 3) { Err(c, "rm: won't remove " + s + " - a top folder or a whole drive"); return 1; }
+            if (v.Count(ch => ch == '/') <= 1 || IsTop(r)) { Err(c, "rm: won't remove " + s + " - a top folder or a whole drive"); return 1; }
             bool dir = Directory.Exists(r); if (!dir && !File.Exists(r)) { if (!force) { Err(c, "rm: " + s + ": no such file"); bad = true; } continue; }   /* hunt-5: a missing file is exit 1 (rm -f stays quiet and 0) */
             if (dir && !rec) { Err(c, "rm: " + s + " is a folder - rm -r"); return 1; }
             /* VeraXfer never deletes a folder recursively (SecurityTests.No_recursive_delete_exists_anywhere): rm -r removes
                an empty folder; one with things in it is refused, so a slip of the tab key can't empty a download folder */
             if (dir && Directory.EnumerateFileSystemEntries(r).Any()) { Err(c, "rm: " + s + " isn't empty - VeraXfer's Terminal doesn't delete folders with things in them; remove the files first (rm " + s + "/*), then the folder"); return 1; }
-            if (!force) { if (c.Job.Bg || c.Script) { Err(c, "rm: " + s + " - add -f in a script (it can't ask you)"); return 1; } string ans = ShAsk("remove " + (dir ? "the folder " : "") + s + (dir ? " and everything in it" : "") + "? [y/N] ", false); if (ans == null || !ans.Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase)) { OL(c, "kept", ShDim); continue; } }
+            if (!force) { if (c.Job.Bg || c.Script) { Err(c, "rm: " + s + " - add -f in a script (it can't ask you)"); return 1; } string ans = ShAsk("remove " + (dir ? "the folder " : "") + s + (dir ? " and everything in it" : "") + "? [y/N] ", false, c); if (ans == null || !ans.Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase)) { OL(c, "kept", ShDim); continue; } }
             if (dir && HasLinkInside(r)) { Err(c, "rm: " + s + " has a link (junction or symlink) inside - remove that link in File Explorer first, so nothing it points to is touched"); return 1; }
             if (dir) Directory.Delete(r, false); else File.Delete(r);
         }
@@ -1190,7 +1205,7 @@ public sealed partial class Shell
     }
     int Find(List<string> args, ShCtx c)
     {
-        // 29 Nov (Adeeb: "deeper Linux features"): the start is what comes before the first option (find -name x looked in a folder
+        // the start is what comes before the first option (find -name x looked in a folder
         // called x); -exec cmd {} \; (once per match) and -exec cmd {} + (once for all) run through this shell, each in its own copy;
         // -size [+-]N[ckMG], -mtime / -mmin [+-]N, -empty and -path. No -delete: find never removes things here.
         args = new List<string>(args);
@@ -1251,7 +1266,7 @@ public sealed partial class Shell
         }
         catch (RegexMatchTimeoutException) { Err(c, "find: the pattern took too long - stopped"); return 2; }
         if (n >= 5000) Err(c, "find: stopped at 5,000 results");
-        else if (seen >= 500000 && stack.Count > 0 && !c.Job.Cancel) { Err(c, "find: stopped after looking at 500,000 names - start lower down (find /mnt/c/Users/you ...) or add -maxdepth"); walkCapped = true; }
+        else if (seen >= 500000 && stack.Count > 0 && !c.Job.Cancel) { Err(c, "find: stopped after looking at 500,000 names - start lower down (find /downloads/some-folder ...) or add -maxdepth"); walkCapped = true; }
         if (denied > 0) Err(c, "find: " + denied + " folder" + (denied == 1 ? "" : "s") + " couldn't be read (no permission)");
         int worst = 0;
         if (exec != null && hits.Count > 0)
@@ -1260,9 +1275,10 @@ public sealed partial class Shell
                 if (c.Job.Cancel) return 130;
                 var words = new List<string>(); foreach (var w in exec) { if (w == "{}") words.AddRange(group.Select(ShQuote)); else words.Add(ShQuote(group.Count == 1 ? w.Replace("{}", group[0]) : w)); }
                 string line = string.Join(" ", words);
-                int rc = InSub(() => { try { return ShRunText(line, new ShCtx { Job = c.Job, Out = c.Out, Args = c.Args, Yes = c.Yes, Script = c.Script, Sub = true }); } catch (ShFlow fl) { if (fl.Kind == "exit") return fl.Code; throw; } });
+                int rc = InSub(() => { try { return ShRunText(line, new ShCtx { Job = c.Job, Out = c.Out, Args = c.Args, Script = c.Script }); } catch (ShFlow fl) { if (fl.Kind == "exit") return fl.Code; throw; } });
                 if (rc != 0) worst = 1;
             }
+        if (c.Job.Cancel) return 130;   /* Ctrl+C: stopped, not "a command failed" */
         return denied > 0 || walkCapped ? 1 : worst;
     }
     static string baseOf(string start) { return start.TrimEnd('/'); }
@@ -1310,10 +1326,10 @@ public sealed partial class Shell
                 switch (op)
                 {
                     case "-z": return v == ""; case "-n": return v != "";
-                    case "-f": return (r != null && File.Exists(r)) || ProcExists(av);
+                    case "-f": return r != null && File.Exists(r);
                     case "-d": return IsDir(av);
-                    case "-e": case "-r": return (r != null && (File.Exists(r) || Directory.Exists(r))) || ProcExists(av) || IsDir(av);
-                    case "-s": return (r != null && File.Exists(r) && new FileInfo(r).Length > 0) || ProcExists(av);
+                    case "-e": case "-r": return (r != null && (File.Exists(r) || Directory.Exists(r))) || IsDir(av);
+                    case "-s": return r != null && File.Exists(r) && new FileInfo(r).Length > 0;
                     case "-w": return r != null && InWritable(r) && (!File.Exists(r) || (File.GetAttributes(r) & FileAttributes.ReadOnly) == 0);   /* the shell's own rule: only inside /data */
                     case "-x": return r != null && File.Exists(r) && IsScript(r);
                     case "-L": return r != null && (File.Exists(r) || Directory.Exists(r)) && IsLink(r);
@@ -1325,6 +1341,4 @@ public sealed partial class Shell
         bool res = orE(); if (i < a.Count) throw new FormatException("too many arguments near '" + a[i] + "'");
         return res;
     }
-
-    // ---------- pages, the lab, the help
 }

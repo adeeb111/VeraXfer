@@ -1,4 +1,4 @@
-// VeraXfer Terminal: ported from AdeeboMeter's Terminal (FullView.ShellAgent.cs), what a line needs before it runs (look, traffic, act) and the headless gate.
+// VeraXfer Terminal: what a line needs before it runs (look, traffic, act) and the headless gate.
 #nullable disable
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -10,11 +10,9 @@ namespace Veraxfer.Engine.Terminal;
 public sealed partial class Shell
 {
     // what one run may do; set on the run's thread (and handed to parallel's workers)
-    sealed class ShAgent { public bool Act, Traffic; public readonly List<object> Tools = new List<object>(); }
+    sealed class ShAgent { public bool Act, Traffic; }
     [ThreadStatic] static ShAgent tAgent;
-    [ThreadStatic] static bool tReading;   /* AgentNeeds is reading a line before it runs (on a copy of the session) */
-
-    /* an agent that left: its folder and variables go with it */
+    [ThreadStatic] static bool tReading;   /* NeedsHere is reading a line before it runs (on a copy of the session) */
 
     // ---------------------------------------------------------------- what a line needs, before it runs
     // 0 look, 1 test traffic, 2 act (writes or changes something, or the person's yes is part of the command). A script is its
@@ -50,7 +48,8 @@ public sealed partial class Shell
         int k = 0; while (k < words.Count && !words[k].Q && Regex.IsMatch(words[k].W ?? "", @"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")) k++;   /* NAME=value before the command */
         if (k >= words.Count) return r;
         string name = words[k].W ?? "";
-        if (name.Contains("$") || name.Contains("`")) { why.Add("a command named by a variable"); return r | NeedAct; }
+        /* \u0005 and \u0007 are the lexer's $( ) and $(( )): $(echo rm) -f x is a command named by what runs */
+        if (name.IndexOfAny(new[] { '$', '`', '\u0005', '\u0007' }) >= 0) { why.Add("a command named by a variable or a $( )"); return r | NeedAct; }
         var args = words.Skip(k + 1).Select(t => t.W ?? "").ToList();
         return r | CmdNeeds(name, args, depth, why);
     }
@@ -85,10 +84,11 @@ public sealed partial class Shell
         }
         return r;
     }
-    // the commands that write, as the shell's own code has them (each goes through Writable); the Linux-style network commands
-    // and the Toolbox tool each stands for (that tool's own "what it sends"); the commands that run other commands
+    // the commands that write, as the shell's own code has them (each goes through Writable); the commands that run other
+    // commands (their options, and the values some of them take, come before the command they run)
     static readonly HashSet<string> ShWriteCmds = new HashSet<string> { "cp", "mv", "rm", "rmdir", "mkdir", "touch", "tee", "split" };
-    static readonly HashSet<string> ShRunsOthers = new HashSet<string> { "parallel", "xargs", "watch", "time", "eval", "sh", "bash", "command", "builtin", "exec", "nice", "timeout" };
+    static readonly HashSet<string> ShRunsOthers = new HashSet<string> { "parallel", "xargs", "watch", "time", "sh", "bash" };
+    static readonly HashSet<string> ShOptValue = new HashSet<string> { "-I", "-d", "-n", "-P", "-L", "-s", "-E", "-a", "-j", "--interval", "--delimiter", "--max-args", "--max-procs", "--max-lines", "--arg-file" };
     int CmdNeeds(string name, List<string> args, int depth, List<string> why)
     {
         string low = name.ToLowerInvariant();
@@ -104,22 +104,49 @@ public sealed partial class Shell
             if (text == null) { why.Add("a script that can't be read first (" + (f ?? "?") + ")"); return NeedAct; }
             return NeedsOf0(text, depth + 1, why);
         }
+        /* eval runs text that can only be read once it runs */
+        if (low == "eval") { why.Add("eval runs what it is given"); return NeedAct; }
+        /* alias z='rm f' makes z run rm: an alias is what it stands for */
+        if (low == "alias")
+        {
+            int ar = 0;
+            foreach (var a in args) { int eq = a.IndexOf('='); if (eq > 0) ar |= NeedsOf0(a.Substring(eq + 1), depth + 1, why); }
+            return ar;
+        }
         if (ShRunsOthers.Contains(low))
         {
             var rest = args.ToList(); int cut = rest.IndexOf(":::"); if (cut >= 0) rest = rest.Take(cut).ToList();
-            while (rest.Count > 0 && rest[0].StartsWith("-", StringComparison.Ordinal)) { rest.RemoveAt(0); if (rest.Count > 0 && Regex.IsMatch(rest[0], @"^\d+(\.\d+)?$")) rest.RemoveAt(0); }
-            if (low == "timeout" && rest.Count > 0 && Regex.IsMatch(rest[0], @"^\d")) rest.RemoveAt(0);
+            while (rest.Count > 0 && rest[0].StartsWith("-", StringComparison.Ordinal))
+            {
+                string o = rest[0]; rest.RemoveAt(0);
+                if (rest.Count > 0 && (ShOptValue.Contains(o) || Regex.IsMatch(rest[0], @"^\d+(\.\d+)?$"))) rest.RemoveAt(0);
+            }
             if (rest.Count == 0) return 0;
             return NeedsOf0(string.Join(" ", rest.Select(z => z.Contains(" ") ? "'" + z.Replace("'", "'\\''") + "'" : z)).Replace("{}", "x"), depth + 1, why);
         }
         { int vn = VxNeeds(low, args, why); if (vn >= 0) return vn; }   /* VeraXfer's own commands (Shell.Vx.cs) */
         if (tReading && low == "cd" && args.Count > 0 && !args[0].Contains("$")) { try { string to = args[0] == "-" ? Env.Prev : Abs(args[0]); Env.Prev = Env.Cwd; Env.Cwd = to; } catch (Exception e) { if (e is OutOfMemoryException) throw; } return 0; }   /* the read follows cd, so a script named after it is found */
         if (ShWriteCmds.Contains(low)) { why.Add(low + " changes files"); return NeedAct; }
-        if (low == "sed" && args.Any(z => z == "-i" || (z.StartsWith("-i", StringComparison.Ordinal) && z.Length <= 6))) { why.Add("sed -i changes a file"); return NeedAct; }
+        /* -i, -i.bak, and -i among other flags (-ni, -Ei, -i.orig.bak) */
+        if (low == "sed" && args.Any(z => Regex.IsMatch(z, "^-[nErsuz]*i") || z.StartsWith("--in-place", StringComparison.Ordinal))) { why.Add("sed -i changes a file"); return NeedAct; }
+        /* find -exec / -execdir / -ok run a command on each name; -delete removes them */
+        if (low == "find")
+        {
+            int fr = 0;
+            for (int i = 0; i < args.Count; i++)
+            {
+                if (args[i] == "-delete") { why.Add("find -delete removes files"); fr |= NeedAct; continue; }
+                if (args[i] is not ("-exec" or "-execdir" or "-ok" or "-okdir")) continue;
+                int end = i + 1; while (end < args.Count && args[end] != ";" && args[end] != "\\;" && args[end] != "+") end++;
+                var run = args.Skip(i + 1).Take(end - i - 1).Select(z => z == "{}" ? "x" : z).ToList();
+                if (run.Count > 0) fr |= NeedsOf0(string.Join(" ", run.Select(z => z.Contains(' ') ? "'" + z.Replace("'", "'\\''") + "'" : z)), depth + 1, why);
+                i = end;
+            }
+            return fr;
+        }
         if (low == "uniq" && args.Count(z => !z.StartsWith("-", StringComparison.Ordinal)) >= 2) { why.Add("uniq writes its second file"); return NeedAct; }
         return 0;
     }
-    internal static string NeedName(int n) { return (n & NeedAct) != 0 ? "act" : (n & NeedTraffic) != 0 ? "traffic" : "look"; }
 
     // ---------------------------------------------------------------- held while it runs (the read above can be fooled by a
     // variable; this can't): Dispatch asks AgentGate for every command, InWritable refuses a write without act
