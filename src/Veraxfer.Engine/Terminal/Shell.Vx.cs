@@ -89,7 +89,10 @@ public sealed partial class Shell
         string One(string n) => opts.TryGetValue(n, out var l) ? l[^1] : null;
         var json = flags.Contains("--json") || command == "call";
         var ct = c.Job.Cts.Token;
-        if (command == "deliver" && !opts.ContainsKey("--server")) return Wrong("Use: deliver <url> --server <name>.");
+        if (command == "deliver" && !opts.ContainsKey("--server")) return Wrong("Use: deliver <url> --server <name> --sha256 <hash>.");
+        /* VeraXfer delivers to a server only a download that matched its SHA-256: said here, before anything is asked */
+        if ((command == "deliver" || (command == "download" && opts.ContainsKey("--server"))) && !opts.ContainsKey("--sha256"))
+            return Wrong($"Use: {command} <url> --server <name> --sha256 <hash> - nothing reaches a server unless the download matched its SHA-256.");
 
         AgentResult Call(string tool, JsonObject a) => VxCall(tool, a, ct);
 
@@ -131,12 +134,14 @@ public sealed partial class Shell
             }
         }
 
-        // a path in the shell -> the real file VeraXfer is given (it checks it again: only from its download folder)
+        // a path in the shell -> the real file VeraXfer is given. Only /downloads: VeraXfer sends and checks only files in its
+        // download folder (it checks that again)
         string RealFile(string p, out int fail)
         {
             fail = 0;
-            string r = Real(Abs(p));
-            if (r == null || !File.Exists(r)) { Err(c, command + ": " + p + ": no such file in /downloads or /data" + Near(p)); fail = VxCommands.Failed; return null; }
+            string v = Abs(p), r = Real(v);
+            if (!v.StartsWith("/downloads/", StringComparison.Ordinal)) { Err(c, command + ": " + p + ": only files in /downloads - VeraXfer sends and checks files in its download folder (cp it there first)"); fail = VxCommands.Failed; return null; }
+            if (r == null || !File.Exists(r)) { Err(c, command + ": " + p + ": no such file in /downloads" + Near(p)); fail = VxCommands.Failed; return null; }
             return Path.GetFullPath(r);
         }
 

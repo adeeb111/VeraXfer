@@ -16,16 +16,19 @@ public interface IShellScreen
 {
     /// <summary>May be called from any thread.</summary>
     void Write(string text, ShellColor color);
-    /// <summary>y/N questions and <c>read</c>; null when nobody can answer (headless).</summary>
-    string? Ask(string question, bool secret);
+    /// <summary>
+    /// y/N questions and <c>read</c>: blocks until answered; null when nobody can answer (headless), on Ctrl+C, or once
+    /// <paramref name="ct"/> is cancelled (read -t's time ran out, or the command was stopped). A cancelled question leaves the screen.
+    /// </summary>
+    string? Ask(string question, bool secret, CancellationToken ct);
     void Clear();
 }
 
 /// <summary>What a shell may reach: two real folders, and VeraXfer's tools through <see cref="Call"/>.</summary>
 public sealed class ShellHost
 {
-    /// <summary>Shown as /downloads, read and write.</summary>
-    public required string DownloadFolder { get; init; }
+    /// <summary>Shown as /downloads, read and write. Asked each time, so a change of VeraXfer's download folder is followed.</summary>
+    public required Func<string> DownloadFolder { get; init; }
     /// <summary>Shown as /data, read and write: scripts, results. The app passes &lt;VeraXfer data&gt;\terminal, never the data folder itself (it holds settings and secrets).</summary>
     public required string ScratchFolder { get; init; }
     /// <summary>AgentDesk.CallAsync: the only way the shell reaches transfers and servers.</summary>
@@ -43,13 +46,13 @@ public sealed class ShellHost
 public sealed record ShellJobInfo(int Id, string Command, bool Done, int Exit);
 
 /// <summary>
-/// VeraXfer's Terminal: a bash-like shell written in C#, ported from AdeeboMeter's Terminal. It never starts another program
+/// VeraXfer's Terminal: a bash-like shell written in C#. It never starts another program
 /// and never touches the network itself. It reads and writes only inside two folders (/downloads and /data, no way out by
 /// .., a Windows path or a link), and reaches transfers and servers only through <see cref="ShellHost.Call"/> (AgentDesk), so
 /// files move only through the engine. The language: pipes, redirects, globs, variables, functions, arrays, if/for/while/case,
 /// $( ), $(( )), background jobs, and the text tools (grep sed awk cut sort uniq jq ...). VeraXfer's own commands are vxcli's.
 /// </summary>
-public sealed partial class Shell
+public sealed partial class Shell : IDisposable
 {
     private const ShellColor ShFg = ShellColor.Normal, ShDim = ShellColor.Dim, ShGreen = ShellColor.Green, ShAmber = ShellColor.Amber,
         ShRed = ShellColor.Red, ShCyan = ShellColor.Cyan, ShBlue = ShellColor.Blue, ShPurple = ShellColor.Purple;
@@ -74,6 +77,24 @@ public sealed partial class Shell
     }
 
     private string ShUser => string.IsNullOrWhiteSpace(host.User) ? "you" : host.User;
+
+    /* the download folder now (VeraXfer's setting can change while the Terminal is open); null when it can't be told */
+    private string DlFolder
+    {
+        get
+        {
+            try { return host.DownloadFolder(); }
+            catch (Exception e) when (e is InvalidOperationException or ArgumentException or IOException) { return null!; }
+        }
+    }
+
+    /// <summary>Stops every background job (their output is dropped): the Terminal is closing.</summary>
+    public void StopAll()
+    {
+        lock (shJobs) foreach (var j in shJobs) { j.Abandoned = true; j.Stop(); }
+    }
+
+    public void Dispose() => StopAll();
 
     /// <summary>The folder the shell is in, as it shows it (/downloads, /data/scripts, /transfers).</summary>
     public string Cwd => shMain.Cwd;
@@ -103,36 +124,37 @@ public sealed partial class Shell
         lock (runLock)
         {
             this.screen = screen;
-            var job = new ShJob { Id = 0, Cmd = Mask(line), Started = DateTime.UtcNow };
+            var job = new ShJob { Id = 0, Cmd = Mask(line) };
             using var limit = host.Headless ? new CancellationTokenSource(host.TimeLimit) : null;
             using var onCancel = ct.Register(job.Stop);
             using var onLimit = limit?.Token.Register(job.Stop);
             var agent = host.Headless ? new ShAgent { Act = host.MayAct, Traffic = host.MayAct } : null;
             int ex = 0;
+            /* the line works on a copy of the shell's folder and variables, taken back only when it ends: a line let go of
+               after Ctrl+C (below) never changes the next one's */
+            ShEnv env;
+            lock (shMain.Vars) env = shMain.Clone();
+            void Say(string s, ShellColor col) { if (!job.Abandoned) SW(s, col); }
             /* a deep script has room; nesting is still capped (each cap answers on a 1 MB stack too) */
             var th = new Thread(() =>
             {
-                tAgent = agent; tEnv = null;
-                try { ex = ShRunText(line.Replace("\r", ""), new ShCtx { Job = job, Out = new ShOut { Job = job }, Yes = agent?.Act ?? false }); }
+                tAgent = agent; tEnv = env; tJob = job;
+                try { ex = ShRunText(line.Replace("\r", ""), new ShCtx { Job = job, Out = new ShOut { Job = job } }); }
                 catch (ShCancel) { ex = 130; }
                 catch (ShFlow fl) { ex = fl.Code; }
-                catch (ShTooBig e) { SW(e.Message + "\n", ShRed); ex = 2; }
-                catch (OutOfMemoryException) { GC.Collect(); SW("shell: ran out of memory - that command was stopped (VeraXfer carries on)\n", ShRed); ex = 2; }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or FormatException or NotSupportedException or JsonException)
-                { SW("shell: " + e.Message + "\n", ShRed); ex = 2; }
-                finally { tAgent = null; }
+                catch (ShTooBig e) { Say(e.Message + "\n", ShRed); ex = 2; }
+                catch (OutOfMemoryException) { GC.Collect(); Say("shell: ran out of memory - that command was stopped (VeraXfer carries on)\n", ShRed); ex = 2; }
+                /* anything else ends this line, never the app (an unhandled exception on this thread would end VeraXfer) */
+                catch (Exception e) { Say("shell: " + e.Message + "\n", ShRed); ex = 2; }
+                finally { tAgent = null; tEnv = null; tJob = null; }
             }, 16 * 1024 * 1024) { IsBackground = true, Name = "veraxfer shell" };
-            shFg = job;
-            try
+            th.Start();
+            while (!th.Join(200))
             {
-                th.Start();
-                while (!th.Join(200))
-                {
-                    /* let go after a Ctrl+C that isn't heard: nothing more from it reaches the screen (#34) */
-                    if (job.Cancel && (DateTime.UtcNow - job.CancelAt).TotalSeconds > 15) { job.Abandoned = true; ex = 130; break; }
-                }
+                /* let go after a Ctrl+C that isn't heard: nothing more from it reaches the screen or the shell (#34) */
+                if (job.Cancel && (DateTime.UtcNow - job.CancelAt).TotalSeconds > 15) { job.Abandoned = true; ex = 130; break; }
             }
-            finally { shFg = null; }
+            if (!job.Abandoned) { lock (shMain.Vars) shMain.Take(env); job.Cts.Dispose(); }
             if (job.Cancel && ex == 0) ex = 130;
             if (limit != null && limit.IsCancellationRequested) SW("^C stopped after " + host.TimeLimit.TotalSeconds.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " s (the time limit)\n", ShAmber);
             job.Exit = ex; job.Done = true; shMain.LastExit = ex;
@@ -207,7 +229,7 @@ public sealed partial class Shell
 
     private static readonly ShellHost Reader = new()
     {
-        DownloadFolder = Path.Combine(Path.GetTempPath(), "veraxfer-shell-none"), ScratchFolder = Path.Combine(Path.GetTempPath(), "veraxfer-shell-none"),
+        DownloadFolder = () => Path.Combine(Path.GetTempPath(), "veraxfer-shell-none"), ScratchFolder = Path.Combine(Path.GetTempPath(), "veraxfer-shell-none"),
         Call = (_, _, _) => Task.FromResult(AgentResult.Fail("not here")),
     };
 
@@ -222,23 +244,25 @@ public sealed partial class Shell
     private void ClearScreen() => screen?.Clear();
 
     // a question from a running command (y/N, read). Headless: nobody to ask - the yes for the whole line was given before it ran
-    private string ShAsk(string q, bool secret) => ShAsk(q, secret, -1, out _);
+    private string ShAsk(string q, bool secret, ShCtx c) => ShAsk(q, secret, -1, c, out _);
 
     // hunters11 L-10: read -t - the question goes away after the time, the answer is "nothing" and late is set
-    private string ShAsk(string q, bool secret, int ms, out bool late)
+    private string ShAsk(string q, bool secret, int ms, ShCtx c, out bool late)
     {
         late = false;
         if (AgentRun || host.Headless) return tAgent is { Act: true } && q.EndsWith("[y/N] ", StringComparison.Ordinal) ? "y" : null;
         var sc = screen;
-        if (sc == null) return null;
-        if (ms < 0) return sc.Ask(q, secret);
-        var t = Task.Run(() => sc.Ask(q, secret));
-        if (t.Wait(ms)) return t.Result;
-        late = true;
-        return null;
+        if (sc == null || c.Job.Abandoned) return null;
+        using var timer = new CancellationTokenSource();
+        if (ms >= 0) timer.CancelAfter(ms);
+        CancellationToken stop;
+        try { stop = c.Job.Cts.Token; }
+        catch (ObjectDisposedException) { return null; }
+        using var both = CancellationTokenSource.CreateLinkedTokenSource(stop, timer.Token);
+        var a = sc.Ask(q, secret, both.Token);
+        if (a == null && timer.IsCancellationRequested && !c.Job.Cancel) late = true;
+        return a;
     }
-
-    private static string ShMasked(string line) => Mask(line);
 
     /// <summary>Tab: the candidates for the word at the caret (commands for the first word, else names in the folder), each the whole word.</summary>
     public IReadOnlyList<string> Complete(string line, int caret)
@@ -277,7 +301,8 @@ public sealed partial class Shell
         var r = new List<string>(); string dirPart = word.Contains('/', StringComparison.Ordinal) ? word.Substring(0, word.LastIndexOf('/') + 1) : "";
         string v = Abs(dirPart == "" ? "." : dirPart);
         string real = Real(v);
-        if (real == null) { foreach (var e in VirtualList(v, out _)) r.Add(dirPart + e[0] + (e[1] == "d" ? "/" : "")); return r; }
+        /* Tab runs on the window's thread: VeraXfer's lists are never asked for from here (they are fetched on that thread) */
+        if (real == null) { foreach (var e in VirtualList(v, out _, false)) r.Add(dirPart + e[0] + (e[1] == "d" ? "/" : "")); return r; }
         if (!Directory.Exists(real)) return r;
         // hunters11 L-23: only names starting with what's typed - a big folder no longer loses the ones past the first thousand
         string pre = word.Substring(dirPart.Length);

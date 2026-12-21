@@ -1,4 +1,4 @@
-// VeraXfer Terminal: ported from AdeeboMeter's Terminal (FullView.Shell.cs), the language: state, output, lexer, parser, running, expansion.
+// VeraXfer Terminal: the language: state, output, lexer, parser, running, expansion.
 #nullable disable
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -9,14 +9,14 @@ namespace Veraxfer.Engine.Terminal;
 
 public sealed partial class Shell
 {
-    volatile ShJob shFg; readonly List<ShJob> shJobs = new List<ShJob>(); int shJobN; readonly Dictionary<int, int> shDone = new Dictionary<int, int>();
+    readonly List<ShJob> shJobs = new List<ShJob>(); int shJobN; readonly Dictionary<int, int> shDone = new Dictionary<int, int>();
 
     // where the shell is: its folder, its variables, the last exit status. The interactive shell has one; $( ), a pipeline's
     // stages, background jobs and parallel's workers each work on a copy, so a cd or x=1 in there doesn't move yours
     // (shell scrutiny #8). A sourced script shares it, as in bash.
     sealed class ShEnv
     {
-        public string Cwd = "/", Prev = "/"; public int LastExit, Depth;   /* 1.1.6 test day: start in AdeeboMeter's own folders (pages, tools, data), not the Windows home folder */
+        public string Cwd = "/", Prev = "/"; public int LastExit, Depth;
         public readonly Dictionary<string, string> Vars = new Dictionary<string, string>(StringComparer.Ordinal);
         public readonly Dictionary<string, List<string>> Arrs = new Dictionary<string, List<string>>(StringComparer.Ordinal);   /* a=(x y z) */
         public readonly Dictionary<string, Node> Funcs = new Dictionary<string, Node>(StringComparer.Ordinal);        /* name() { ...; } */
@@ -27,21 +27,33 @@ public sealed partial class Shell
             lock (Vars) { foreach (var kv in Vars) e.Vars[kv.Key] = kv.Value; foreach (var kv in Arrs) e.Arrs[kv.Key] = kv.Value.ToList(); foreach (var kv in Funcs) e.Funcs[kv.Key] = kv.Value; e.RO.UnionWith(RO); }
             return e;
         }
+        /* a line's copy, taken back when the line ends (the caller holds Vars' lock) */
+        public void Take(ShEnv e)
+        {
+            Cwd = e.Cwd; Prev = e.Prev; LastExit = e.LastExit; Depth = e.Depth;
+            lock (e.Vars)
+            {
+                Vars.Clear(); foreach (var kv in e.Vars) Vars[kv.Key] = kv.Value;
+                Arrs.Clear(); foreach (var kv in e.Arrs) Arrs[kv.Key] = kv.Value.ToList();
+                Funcs.Clear(); foreach (var kv in e.Funcs) Funcs[kv.Key] = kv.Value;
+                RO.Clear(); RO.UnionWith(e.RO);
+            }
+        }
     }
     readonly ShEnv shMain = new ShEnv();
     [ThreadStatic] static ShEnv tEnv;
+    [ThreadStatic] static ShJob tJob;   /* the job this thread works for: VeraXfer's lists are asked for with its Ctrl+C */
     [ThreadStatic] static int loopDepth, substDepth, lastSubstExit, funcDepth;
     ShEnv Env { get { return tEnv ?? shMain; } }
     T InSub<T>(Func<T> f) { var saved = tEnv; tEnv = Env.Clone(); try { return f(); } finally { tEnv = saved; } }
 
-    sealed class ShJob { public int Id; public string Cmd = ""; public DateTime Started = DateTime.UtcNow; public volatile bool Cancel, Done, Abandoned; public bool Bg; public int Exit; public readonly CancellationTokenSource Cts = new CancellationTokenSource(); public void Stop() { if (!Cancel) CancelAt = DateTime.UtcNow; Cancel = true; try { Cts.Cancel(); } catch (ObjectDisposedException) { } } public readonly StringBuilder Saved = new StringBuilder(); public DateTime CancelAt = DateTime.MinValue; }
+    sealed class ShJob { public int Id; public string Cmd = ""; public volatile bool Cancel, Done, Abandoned; public bool Bg; public int Exit; public readonly CancellationTokenSource Cts = new CancellationTokenSource(); public void Stop() { if (!Cancel) CancelAt = DateTime.UtcNow; Cancel = true; try { Cts.Cancel(); } catch (ObjectDisposedException) { } } public readonly StringBuilder Saved = new StringBuilder(); public DateTime CancelAt = DateTime.MinValue; }
     // where output goes: the screen (coloured), or text for the next command in a pipe / a file. Errors have their own way
     // (shell scrutiny #2): dropped (2>/dev/null), kept for a file (2> f), or passed on to where they went before (ErrTo) -
     // never into the data a pipe hands on.
-    sealed class ShOut { public StringBuilder Cap, ErrCap; public bool ErrNull, Tee; public long LastTee;   /* Tee: captured AND shown as it comes (alltools) */
-    public ShOut ErrTo; public ShJob Job; public bool Screen { get { return Cap == null; } } }
+    sealed class ShOut { public StringBuilder Cap, ErrCap; public bool ErrNull; public ShOut ErrTo; public ShJob Job; public bool Screen { get { return Cap == null; } } }
     sealed class ShIn { public string Rest; }   /* hunt-5: one input stream, shared by a function, its caller and $( ) - read takes a line from it for all of them */
-    sealed class ShCtx { public ShJob Job; public ShOut Out; public ShIn In; public string Stdin { get { return In == null ? null : In.Rest; } set { In = value == null ? null : new ShIn { Rest = value }; } } public List<string> Args = new List<string>(); public bool Yes, Script, Sub; public int SkippedLinks; public Dictionary<string, string> Frame; public ShCtx With(ShOut o, string stdin) { return new ShCtx { Job = Job, Out = o, In = ReferenceEquals(stdin, Stdin) ? In : stdin == null ? null : new ShIn { Rest = stdin }, Args = Args, Yes = Yes, Script = Script, Sub = Sub, Frame = Frame }; } }   /* Frame: a function's local variables */
+    sealed class ShCtx { public ShJob Job; public ShOut Out; public ShIn In; public string Stdin { get { return In == null ? null : In.Rest; } set { In = value == null ? null : new ShIn { Rest = value }; } } public List<string> Args = new List<string>(); public bool Script; public int SkippedLinks; public Dictionary<string, string> Frame; public ShCtx With(ShOut o, string stdin) { return new ShCtx { Job = Job, Out = o, In = ReferenceEquals(stdin, Stdin) ? In : stdin == null ? null : new ShIn { Rest = stdin }, Args = Args, Script = Script, Frame = Frame }; } }   /* Frame: a function's local variables */
     // exit / return / break / continue: unwinds to the script, the function of the loop that owns it (#6, #23)
     sealed class ShFlow : Exception { public readonly string Kind; public readonly int Code; public int Level; public ShFlow(string kind, int code, int level) : base(kind) { Kind = kind; Code = code; Level = level; } }
     // hunters11 shell ML-6: Ctrl+C stops the text tools too - the next line they write ends them
@@ -56,17 +68,16 @@ public sealed partial class Shell
     void O(ShCtx c, string s, ShellColor col)
     {
         if (c.Job != null && c.Job.Abandoned) return;   /* let go of with ^C^C: nothing more from it (#34) */
-        if (shTextCmd && c.Job != null && c.Job.Cancel) throw new ShCancel();   /* only inside a text tool - a network tool still prints its summary after ^C */
+        if (shTextCmd && c.Job != null && c.Job.Cancel) throw new ShCancel();   /* only inside a text tool - VeraXfer's own commands still say how far they got after ^C */
         if (c.Out.Screen) { if (c.Job != null && c.Job.Bg) { lock (c.Job.Saved) if (c.Job.Saved.Length < 4 * 1024 * 1024) c.Job.Saved.Append(s); } else SW(s, col); }
         else
         {
             lock (c.Out.Cap)
             {
                 if (c.Out.Cap.Length + s.Length > ShMaxCap) throw new ShTooBig();
-                if ((c.Out.Cap.Length + s.Length) >> 20 != c.Out.Cap.Length >> 20 && GC.GetTotalMemory(false) > ShAllCap) throw new ShTooBig("the commands running together hold over 200 MB - stopped to keep AdeeboMeter light (write to a file, or run fewer at once)");
+                if ((c.Out.Cap.Length + s.Length) >> 20 != c.Out.Cap.Length >> 20 && GC.GetTotalMemory(false) > ShAllCap) throw new ShTooBig("the commands running together hold over 200 MB - stopped to keep VeraXfer light (write to a file, or run fewer at once)");
                 c.Out.Cap.Append(s);
             }
-            if (c.Out.Tee) { c.Out.LastTee = DateTime.UtcNow.Ticks; SW(s, col); }
         }
     }
     void OL(ShCtx c, string s, ShellColor col) { O(c, s + "\n", col); }
@@ -75,14 +86,11 @@ public sealed partial class Shell
     void ErrRaw(ShCtx c, string s, ShellColor col)
     {
         var o = c.Out;
-        for (int guard = 0; guard < 64; guard++) { if (o.ErrNull) return; if (o.ErrCap != null) { lock (o.ErrCap) o.ErrCap.Append(s); if (o.Tee) { o.LastTee = DateTime.UtcNow.Ticks; SW(s, col); } return; } if (o.ErrTo == null) break; o = o.ErrTo; }
+        for (int guard = 0; guard < 64; guard++) { if (o.ErrNull) return; if (o.ErrCap != null) { lock (o.ErrCap) o.ErrCap.Append(s); return; } if (o.ErrTo == null) break; o = o.ErrTo; }
         O(c.With(o, c.Stdin), s, col);
     }
     ShOut ShCapture(ShCtx c) { return new ShOut { Cap = new StringBuilder(), Job = c.Job, ErrTo = c.Out }; }
     static readonly HashSet<string> ShKeywords = new HashSet<string> { "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "time", "!", "{", "}", "[[", "]]" };
-    // the waiting question, taken by whoever answers it first (Enter, Ctrl+C, or the time running out)
-#pragma warning disable 420
-#pragma warning restore 420
 
     static readonly Regex ScrubAuth = new Regex(@"(?i)\b(authorization\s*:\s*(?:bearer|basic|token|digest|negotiate)?\s*|bearer\s+|x-api-key\s*:\s*|api-key\s*:\s*)([^\s""'\\;|&]{4,})", RegexOptions.Compiled);
     static readonly Regex ScrubVar = new Regex(@"(?i)\b([A-Za-z0-9_]*(?:token|secret|passw(?:or)?d|pwd|api_?key|apikey|access_?key|private_?key|auth_?token|authorization|credentials?)[A-Za-z0-9_]*=)(""[^""]*""|'[^']*'|[^\s;|&]+)", RegexOptions.Compiled);
@@ -177,7 +185,7 @@ public sealed partial class Shell
                 l.Add(new Tok { W = rb.ToString(), Q = true }); i = j - 1; continue;
             }
             if (ch == '"' || ch == '\'') { edge(); quote = ch; had = true; q = true; continue; }
-            if (ch == '\\' && sb.Length >= 2 && char.IsLetter(sb[0]) && sb[1] == ':' && (sb.Length == 2 || sb[2] == '/')) { sb.Append('/'); had = true; continue; }   /* hunters17 / Adeeb 1 Dec: a pasted Windows path (C:\Users\me\Documents) keeps its backslashes, as / */
+            if (ch == '\\' && sb.Length >= 2 && char.IsLetter(sb[0]) && sb[1] == ':' && (sb.Length == 2 || sb[2] == '/')) { sb.Append('/'); had = true; continue; }   /* a pasted Windows path (C:\Users\me\Documents) keeps its backslashes, as / */
             if (ch == '\\' && sb.Length > 0 && i + 1 < s.Length && (char.IsLetterOrDigit(s[i + 1]) || "._-(".IndexOf(s[i + 1]) >= 0) && WinPathBefore(l)) { sb.Append('/'); had = true; continue; }   /* Hunt3: the words after a space in a pasted path (C:\Program Files\Common Files) keep theirs too - "Files\Common" became "FilesCommon" */
             if (ch == '\\' && i + 1 < s.Length) { char n2 = s[++i]; if (n2 == '\n') continue; edge(); pad(); lit = true; sb.Append(n2 == '$' ? '\u0001' : n2); had = true; q = true; continue; }
             if (ch == '#' && sb.Length == 0 && !had) { while (i + 1 < s.Length && s[i + 1] != '\n') i++; continue; }   /* a comment: to the end of its line only (#1) */
@@ -421,7 +429,7 @@ public sealed partial class Shell
             if (Env.RO.Contains(f.Var)) { Err(c, "terminal: " + f.Var + ": readonly variable"); return 1; }   /* round 6 D2-6 */
             List<string> items;
             if (f.In.Count == 1 && f.In[0].W == "\u0009@") items = c.Args.ToList();
-            else { try { items = Expand(f.In, c).Select(z => z.StartsWith("\u0008", StringComparison.Ordinal) ? z.Substring(1) : z).ToList(); } catch (Exception e) { if (!(e is FormatException || e is DivideByZeroException)) throw; Err(c, "for: " + e.Message); return 1; } }
+            else { try { items = Expand(f.In, c).Select(z => z.StartsWith("\u0008", StringComparison.Ordinal) ? z.Substring(1) : z).ToList(); } catch (Exception e) when (ExpandError(e)) { Err(c, "for: " + e.Message); return 1; } }
             int r = 0; loopDepth++;
             try
             {
@@ -457,15 +465,15 @@ public sealed partial class Shell
         var cs = n as NCase;
         if (cs != null)
         {
-            string w; try { w = Tilde(Subst(cs.Word.W, c), cs.Word.Q).Replace('\u0001', '$'); } catch (FormatException e) { Err(c, "case: " + e.Message); return 1; }
-            foreach (var arm in cs.Arms) foreach (var pat in arm.Key) { string cp; try { cp = CasePattern(pat, c); } catch (FormatException e) { Err(c, "case: " + e.Message); return 1; } catch (ShTooBig e) { Err(c, "case: " + e.Message); return 1; } if (PatternMatch(cp, w)) return Exec(arm.Value, c); }   /* hunters17 shell L3: a pattern's error is the case's, not the whole script's */
+            string w; try { w = Tilde(Subst(cs.Word.W, c), cs.Word.Q).Replace('\u0001', '$'); } catch (Exception e) when (ExpandError(e)) { Err(c, "case: " + e.Message); return 1; }
+            foreach (var arm in cs.Arms) foreach (var pat in arm.Key) { string cp; try { cp = CasePattern(pat, c); } catch (Exception e) when (ExpandError(e) || e is ShTooBig) { Err(c, "case: " + e.Message); return 1; } if (PatternMatch(cp, w)) return Exec(arm.Value, c); }   /* hunters17 shell L3: a pattern's error is the case's, not the whole script's */
             return 0;
         }
         var fn = n as NFunc; if (fn != null) { lock (Env.Vars) Env.Funcs[fn.Name] = fn.Body; return 0; }
         var gr = n as NGroup; if (gr != null) return Exec(gr.Body, c);
         var sh = n as NSubshell; if (sh != null) return InSub(() => { try { return Exec(sh.Body, c); } catch (ShFlow fl) { if (fl.Kind == "exit") return fl.Code; throw; } });
         var rd = n as NRedir;
-        if (rd != null) { List<string> w; try { w = Expand(rd.Redirs, c); } catch (FormatException e) { Err(c, "terminal: " + e.Message); return 1; } return ApplyRedirs(w, c, cc => Exec(rd.Inner, cc)); }
+        if (rd != null) { List<string> w; try { w = Expand(rd.Redirs, c); } catch (Exception e) when (ExpandError(e)) { Err(c, "terminal: " + e.Message); return 1; } return ApplyRedirs(w, c, cc => Exec(rd.Inner, cc)); }
         var p = n as NPipe; if (p == null) return 0;
         if (p.Bg) return ShBackground(p, c);
         if (p.Cmds.Count == 1) return Stage(p.Cmds[0], c);
@@ -473,24 +481,28 @@ public sealed partial class Shell
         string stdin = c.Stdin; int ex = 0;
         for (int k = 0; k < p.Cmds.Count; k++)
         {
-            bool last = k == p.Cmds.Count - 1; var o = last ? c.Out : ShCapture(c); var node = p.Cmds[k]; var cc = c.With(o, stdin); cc.Sub = true;   /* hunt-5: an exit in a stage ends the stage, never switches the page */
+            bool last = k == p.Cmds.Count - 1; var o = last ? c.Out : ShCapture(c); var node = p.Cmds[k]; var cc = c.With(o, stdin);
             ex = InSub(() => { try { return Stage(node, cc); } catch (ShFlow fl) { if (fl.Kind == "exit") return fl.Code; throw; } }); if (!last) stdin = o.Cap.ToString();   /* RG-4: exit in a stage ends that stage, like bash's subshell */
             if (c.Job.Cancel) return 130;
         }
         return ex;
     }
     int Stage(Node n, ShCtx c) { var cmd = n as NCmd; return cmd != null ? RunCmd(cmd, c) : Exec(n, c); }
+    // what a word's expansion may fail with: that command's (or loop's) error, never the line's - a sum too big, a division by
+    // 0, a pattern that took too long
+    static bool ExpandError(Exception e) { return e is FormatException || e is DivideByZeroException || e is OverflowException || e is RegexMatchTimeoutException; }
     int ShBackground(NPipe p, ShCtx c)
     {
         if (AgentRun) { Err(c, "terminal: background jobs (&) aren't for this shell with no window - run it in the foreground, or several at once with parallel"); return 1; }
-        var job = new ShJob { Id = Interlocked.Increment(ref shJobN), Bg = true, Cmd = ShMasked(p.Text ?? "(job)") };   /* hunters11 shell ML-1: started, done and jobs show it masked */ lock (shJobs) shJobs.Add(job);
+        var job = new ShJob { Id = Interlocked.Increment(ref shJobN), Bg = true, Cmd = Mask(p.Text ?? "(job)") };   /* hunters11 shell ML-1: started, done and jobs show it masked */ lock (shJobs) shJobs.Add(job);
         Node body = p.Cmds.Count == 1 ? p.Cmds[0] : new NPipe { Cmds = p.Cmds, Text = p.Text };
-        var env = Env.Clone(); var args = c.Args; bool yes = c.Yes;
+        var env = Env.Clone(); var args = c.Args;
         OL(c, "[" + job.Id + "] started  " + job.Cmd, ShDim);
         new Thread(() =>
         {
-            tEnv = env; int ex = 0;
-            try { ex = Exec(body, new ShCtx { Job = job, Out = new ShOut { Job = job }, Args = args, Yes = yes, Script = true }); }
+            tEnv = env; tJob = job; int ex = 0;
+            /* Stage: a single command is run as one (Exec knows only the shapes around commands) */
+            try { ex = Stage(body, new ShCtx { Job = job, Out = new ShOut { Job = job }, Args = args, Script = true }); }
             catch (ShFlow fl) { ex = fl.Code; }
             catch (OutOfMemoryException) { GC.Collect(); lock (job.Saved) job.Saved.Append("ran out of memory - stopped\n"); ex = 2; }
             catch (ShCancel) { ex = 130; }
@@ -498,6 +510,7 @@ public sealed partial class Shell
             job.Exit = ex; job.Done = true;
             lock (shJobs) { shJobs.Remove(job); shDone[job.Id] = ex; if (shDone.Count > 64) shDone.Remove(shDone.Keys.Min()); shRecent.Add(job); if (shRecent.Count > 20) shRecent.RemoveAt(0); }   /* #55: finished jobs leave the list */
             string outp; lock (job.Saved) outp = job.Saved.ToString();
+            job.Cts.Dispose();
             if (job.Abandoned) return;
             /* the job's output, kept while it ran, goes on the screen once it is done (not between the lines of what you run now) */
             SW("[" + job.Id + "] done (exit " + ex + ")  " + job.Cmd + "\n", ex == 0 ? ShGreen : ShAmber);
@@ -619,17 +632,17 @@ public sealed partial class Shell
     static string Tilde(string s, bool quoted)
     {
         if (quoted) return s;
-        if (s == "~" || s.StartsWith("~/", StringComparison.Ordinal)) return "/home" + s.Substring(1);
-        // round 6 D2-8: ~user is that user's home (here every user's home is /home - one PC, one person); a:~ mid-word stays
+        if (s == "~" || s.StartsWith("~/", StringComparison.Ordinal)) return "/downloads" + s.Substring(1);
+        // round 6 D2-8: ~user is that user's home (here the home is /downloads - one PC, one person); a:~ mid-word stays
         // as typed, as bash does outside an assignment (assignments go through AssignTilde)
-        var um = Regex.Match(s, "^~([A-Za-z_][A-Za-z0-9_.-]*)(/.*)?$"); if (um.Success) return string.Equals(um.Groups[1].Value, Environment.UserName, StringComparison.OrdinalIgnoreCase) ? "/home" + um.Groups[2].Value : s;
+        var um = Regex.Match(s, "^~([A-Za-z_][A-Za-z0-9_.-]*)(/.*)?$"); if (um.Success) return string.Equals(um.Groups[1].Value, Environment.UserName, StringComparison.OrdinalIgnoreCase) ? "/downloads" + um.Groups[2].Value : s;
         return s;
     }
     static string AssignTilde(string s, bool quoted)
     {
         if (quoted) return s;
-        if (s == "~" || s.StartsWith("~/", StringComparison.Ordinal)) return "/home" + s.Substring(1);
-        return Regex.Replace(s, "(^|:)~(?=/|:|$)", "$1/home");   /* PATH-style a:~/b - in an assignment's value only */
+        if (s == "~" || s.StartsWith("~/", StringComparison.Ordinal)) return "/downloads" + s.Substring(1);
+        return Regex.Replace(s, "(^|:)~(?=/|:|$)", "$1/downloads");   /* PATH-style a:~/b - in an assignment's value only */
     }
     static readonly Regex VarRx = new Regex(@"\$(\{(?:[^{}]|\{[^{}]*\})*\}|\?|#|@|\*|\$|\d|[A-Za-z_][A-Za-z0-9_]*)");   /* round 6 D2-4: ${x:-${y}} - one level of nesting */
     // $VARS in the plain parts, $(command) run and its output put in (trailing newlines off), $((math)) worked out
@@ -659,7 +672,7 @@ public sealed partial class Shell
                 substDepth++; int saveLoop = loopDepth; loopDepth = 0;
                 try
                 {
-                    var cap = ShCapture(c); var cc = new ShCtx { Job = c.Job, Out = cap, In = c.In, Sub = true, Args = c.Args, Yes = c.Yes, Script = true, Frame = c.Frame != null ? new Dictionary<string, string>(c.Frame, StringComparer.Ordinal) : null };   /* review NH-4: local works inside $( ) in a function */
+                    var cap = ShCapture(c); var cc = new ShCtx { Job = c.Job, Out = cap, In = c.In, Args = c.Args, Script = true, Frame = c.Frame != null ? new Dictionary<string, string>(c.Frame, StringComparer.Ordinal) : null };   /* review NH-4: local works inside $( ) in a function */
                     int ex = InSub(() => ShRunText(inner, cc)); Env.LastExit = ex; lastSubstExit = ex;
                     sb.Append(cap.Cap.ToString().Replace("\r", "").TrimEnd('\n'));
                 }
@@ -707,12 +720,15 @@ public sealed partial class Shell
         var cut = Regex.Match(rest, @"^(##|#|%%|%)(.*)$", RegexOptions.Singleline);
         if (cut.Success)
         {
-            var rx = new Regex("^" + GlobRx(word(cut.Groups[2].Value)) + "$", RegexOptions.Singleline, TimeSpan.FromSeconds(2)); string how = cut.Groups[1].Value;
-            if (how == "#") { for (int k = 0; k <= val.Length; k++) if (rx.IsMatch(val.Substring(0, k))) return val.Substring(k); }
-            else if (how == "##") { for (int k = val.Length; k >= 0; k--) if (rx.IsMatch(val.Substring(0, k))) return val.Substring(k); }
-            else if (how == "%") { for (int k = val.Length; k >= 0; k--) if (rx.IsMatch(val.Substring(k))) return val.Substring(0, k); }
-            else { for (int k = 0; k <= val.Length; k++) if (rx.IsMatch(val.Substring(k))) return val.Substring(0, k); }
-            return val;
+            // one anchored match per form: # shortest and ## longest from the start, % shortest and %% longest from the end
+            // (matched right to left) - never a match tried at every length
+            string how = cut.Groups[1].Value; bool suffix = how[0] == '%', longest = how.Length == 2;
+            string pat = GlobRx(word(cut.Groups[2].Value), !longest);
+            if (c.Job.Cancel) throw new ShCancel();
+            var rx = new Regex(suffix ? "(?:" + pat + ")\\z" : "\\A(?:" + pat + ")", RegexOptions.Singleline | (suffix ? RegexOptions.RightToLeft : RegexOptions.None), TimeSpan.FromSeconds(2));
+            var cm = rx.Match(val);
+            if (!cm.Success) return val;
+            return suffix ? val.Substring(0, cm.Index) : val.Substring(cm.Length);
         }
         // round 6 D2-18: \/ in the pattern is a slash; & in the replacement is what matched (\& a plain &), as bash 5.2
         var rep = Regex.Match(rest, @"^(//?)((?:\\.|[^/\\])*)(?:/(.*))?$", RegexOptions.Singleline);
@@ -736,13 +752,15 @@ public sealed partial class Shell
     }
     // round 6 D2-5: * ? and [abc] [a-z] [!x] classes, the same in file names, find -name, case and ${v#pat}; \u0011 \u0012 \u0013
     // are a * ? [ that was quoted - a plain character, never a wildcard (D2-2)
-    static string GlobRx(string p)
+    static string GlobRx(string p) { return GlobRx(p, false); }
+    // lazy: * matches as little as it can (${x#pat} and ${x%pat})
+    static string GlobRx(string p, bool lazy)
     {
         var sb = new StringBuilder();
         for (int i = 0; i < p.Length; i++)
         {
             char ch = p[i];
-            if (ch == '*') sb.Append(".*"); else if (ch == '?') sb.Append('.');
+            if (ch == '*') sb.Append(lazy ? ".*?" : ".*"); else if (ch == '?') sb.Append('.');
             else if (ch == '\u0011') sb.Append("\\*"); else if (ch == '\u0012') sb.Append("\\?"); else if (ch == '\u0013') sb.Append("\\[");
             else if (ch == '[')
             {
@@ -862,8 +880,8 @@ public sealed partial class Shell
                 switch (op)
                 {
                     case "+": l += r; break; case "-": l -= r; break; case "*": l *= r; break;
-                    case "/": if (r == 0) { if (skip > 0) { l = 0; break; } throw new DivideByZeroException("$((" + e + ")): division by 0"); } l /= r; break;
-                    case "%": if (r == 0) { if (skip > 0) { l = 0; break; } throw new DivideByZeroException("$((" + e + ")): division by 0"); } l %= r; break;
+                    case "/": if (r == 0) { if (skip > 0) { l = 0; break; } throw new DivideByZeroException("$((" + e + ")): division by 0"); } l = Quot(l, r, false, e); break;
+                    case "%": if (r == 0) { if (skip > 0) { l = 0; break; } throw new DivideByZeroException("$((" + e + ")): division by 0"); } l = Quot(l, r, true, e); break;
                     case "**": { long p0 = 1; for (long q = 0; q < r && q < 64; q++) p0 *= l; l = p0; break; }
                     case "==": l = l == r ? 1 : 0; break; case "!=": l = l != r ? 1 : 0; break;
                     case "<": l = l < r ? 1 : 0; break; case "<=": l = l <= r ? 1 : 0; break; case ">": l = l > r ? 1 : 0; break; case ">=": l = l >= r ? 1 : 0; break;
@@ -883,7 +901,7 @@ public sealed partial class Shell
                 switch (op)
                 {
                     case "=": v = r; break; case "+=": v = l + r; break; case "-=": v = l - r; break; case "*=": v = l * r; break;
-                    case "/=": case "%=": if (r == 0) { if (skip > 0) { v = 0; break; } throw new DivideByZeroException("$((" + e + ")): division by 0"); } v = op == "/=" ? l / r : l % r; break;
+                    case "/=": case "%=": if (r == 0) { if (skip > 0) { v = 0; break; } throw new DivideByZeroException("$((" + e + ")): division by 0"); } v = Quot(l, r, op == "%=", e); break;
                     case "<<=": v = l << (int)(r & 63); break; case ">>=": v = l >> (int)(r & 63); break; case "&=": v = l & r; break; case "|=": v = l | r; break; default: v = l ^ r; break;
                 }
                 setv(nm, v); return v;
@@ -900,6 +918,12 @@ public sealed partial class Shell
         if (toks.Count == 0) return 0;
         long res = expr(); if (k != toks.Count) throw new FormatException("$((" + e + ")): unexpected " + toks[k]);
         return res;
+    }
+    // the smallest number over -1 is past the largest (.NET throws OverflowException, which would end the line): an error of the sum
+    static long Quot(long l, long r, bool rem, string e)
+    {
+        if (l == long.MinValue && r == -1) throw new FormatException("$((" + e + ")): the result is too big");
+        return rem ? l % r : l / r;
     }
     static readonly Random shRnd = new Random();
 }

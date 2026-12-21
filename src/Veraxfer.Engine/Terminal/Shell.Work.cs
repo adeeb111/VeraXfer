@@ -1,4 +1,4 @@
-// VeraXfer Terminal: ported from AdeeboMeter's Terminal (FullView.ShellWork.cs), at work: copied prompts and placeholders, peek, redact, where, close names.
+// VeraXfer Terminal: at work: copied prompts and placeholders, peek, redact, where, close names.
 #nullable disable
 using System.Globalization;
 using System.Runtime.InteropServices;

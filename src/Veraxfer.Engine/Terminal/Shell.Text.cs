@@ -1,4 +1,4 @@
-// VeraXfer Terminal: ported from AdeeboMeter's Terminal (FullView.ShellSys.cs and ShellAwk.cs), the text tools (cut tr sed awk xargs base64 the hash sums nl rev shuf yes watch df du).
+// VeraXfer Terminal: the text tools (cut tr sed awk xargs base64 the hash sums nl rev shuf yes watch df du).
 #nullable disable
 // CA5394: Random here shuffles text (sort -R, shuf), gives $RANDOM and awk's rand(): never a key, a token or anything secret.
 #pragma warning disable CA5394
@@ -34,7 +34,7 @@ public sealed partial class Shell
             case "base64": return B64(a, c);
             case "md5sum": case "sha1sum": case "sha256sum": case "sha512sum": return HashSum(cmd, a, c);
         }
-        return MoreCmd(cmd, a, c);   /* 29 Nov: the deeper commands (FullView.ShellMore.cs) */
+        return MoreCmd(cmd, a, c);   /* the other commands (Shell.More.cs) */
     }
     static string Human(double bytes)
     {
@@ -153,7 +153,7 @@ public sealed partial class Shell
         while (!c.Job.Cancel)
         {
             var start = DateTime.UtcNow; var cap = new ShOut { Cap = new StringBuilder(), Job = c.Job }; cap.ErrCap = cap.Cap;
-            var saved = tEnv; tEnv = env.Clone(); try { ShRunText(line, new ShCtx { Job = c.Job, Out = cap, Args = c.Args, Yes = c.Yes, Script = true }); } finally { tEnv = saved; }
+            var saved = tEnv; tEnv = env.Clone(); try { ShRunText(line, new ShCtx { Job = c.Job, Out = cap, Args = c.Args, Script = true }); } finally { tEnv = saved; }
             /* no live area on this screen: each round clears it and writes the frame, as Linux watch does */
             var fr = new StringBuilder("Every " + every.ToString("0.#", CultureInfo.InvariantCulture) + "s: " + line + "    " + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + " · Ctrl+C to leave\n\n");
             foreach (var l in SplitLines(cap.Cap.ToString()).Take(60)) fr.Append(l).Append('\n');
@@ -402,7 +402,7 @@ public sealed partial class Shell
             if (c.Job.Cancel) return 130;
             var line = repl != null ? string.Join(" ", cmd.Select(w => ShQuote(w.Replace(repl, chunk[0])))) : string.Join(" ", cmd.Concat(chunk).Select(ShQuote));
             if (trace) Err(c, line);
-            int rc = (InSub(() => { try { return ShRunText(line, new ShCtx { Job = c.Job, Out = c.Out, Args = c.Args, Yes = c.Yes, Script = c.Script, Sub = true }); } catch (ShFlow fl) { if (fl.Kind == "exit") return fl.Code; throw; } })); worst = rc == 0 ? worst : rc == 255 ? 124 : rc >= 126 ? Math.Max(worst, rc) : Math.Max(worst, 123);   /* round 6: GNU's 123 for a failed command; hunt-5: the command runs in its own copy - echo /data | xargs cd moves nothing */
+            int rc = (InSub(() => { try { return ShRunText(line, new ShCtx { Job = c.Job, Out = c.Out, Args = c.Args, Script = c.Script }); } catch (ShFlow fl) { if (fl.Kind == "exit") return fl.Code; throw; } })); worst = rc == 0 ? worst : rc == 255 ? 124 : rc >= 126 ? Math.Max(worst, rc) : Math.Max(worst, 123);   /* round 6: GNU's 123 for a failed command; hunt-5: the command runs in its own copy - echo /data | xargs cd moves nothing */
         }
         return worst;
     }

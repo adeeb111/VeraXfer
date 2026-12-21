@@ -1,6 +1,6 @@
 // VeraXfer Terminal: the folders. / holds downloads and data (two real folders, read and write) and transfers, servers and
-// history (VeraXfer's own, read only, through the Call delegate). Ported from AdeeboMeter's Abs / Real / InData / VirtualList,
-// with its checks: no way out by .., a Windows path, a name Windows trims, a device name or a link.
+// history (VeraXfer's own, read only, through the Call delegate). Checked on every path: no way out by .., a Windows path,
+// a name Windows trims, a device name or a link.
 #nullable disable
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -38,16 +38,26 @@ public sealed partial class Shell
             p = v;
         }
         var parts = new List<string>(p.StartsWith("/", StringComparison.Ordinal) ? Array.Empty<string>() : Env.Cwd.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries));
-        foreach (var seg in p.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries)) { if (seg == ".") continue; if (seg == "..") { if (parts.Count > 0) parts.RemoveAt(parts.Count - 1); continue; } parts.Add(seg); }
+        foreach (var seg in p.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (seg == ".") continue;
+            if (seg == "..") { if (parts.Count > 0) parts.RemoveAt(parts.Count - 1); continue; }
+            /* a name Windows trims (".. ", "x.", "...") would be another name on the disk than the one checked: outside */
+            if (Trimmed(seg)) return Outside;
+            parts.Add(seg);
+        }
         if (parts.Count > 0) { var root = ShRoots.FirstOrDefault(z => string.Equals(z[0], parts[0], StringComparison.OrdinalIgnoreCase)); if (root != null) parts[0] = root[0]; }   /* review F3/F4: /DATA, /Downloads are the same folders */
         return "/" + string.Join("/", parts);
     }
+
+    // a name ending in a dot or a space: Windows takes them off, so ".. " is ".." and "x." is "x" on the disk
+    static bool Trimmed(string seg) => seg != "." && seg != ".." && (seg.EndsWith('.') || seg.EndsWith(' '));
 
     // C:/Users/me/Downloads/x -> /downloads/x when the download folder is C:\Users\me\Downloads; null when it is anywhere else
     string FromWindows(string p)
     {
         if (!OperatingSystem.IsWindows() || p.StartsWith("//", StringComparison.Ordinal) || !Regex.IsMatch(p, "^[A-Za-z]:/")) return null;
-        foreach (var (name, folder) in new[] { ("downloads", host.DownloadFolder), ("data", host.ScratchFolder) })
+        foreach (var (name, folder) in new[] { ("downloads", DlFolder), ("data", host.ScratchFolder) })
         {
             string root = RootOf(folder); if (root == null) continue;
             string w = p.Replace('/', '\\').TrimEnd('\\');
@@ -73,7 +83,7 @@ public sealed partial class Shell
         string root;
         switch (seg[0].ToLowerInvariant())
         {
-            case "downloads": root = RootOf(host.DownloadFolder); break;
+            case "downloads": root = RootOf(DlFolder); break;
             case "data": root = RootOf(host.ScratchFolder); break;
             default: return null;
         }
@@ -82,7 +92,7 @@ public sealed partial class Shell
         for (int k = 1; k < seg.Length; k++)
         {
             string s = seg[k];
-            if (s.Contains(':', StringComparison.Ordinal) || s.Contains('\\', StringComparison.Ordinal) || s.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return null;
+            if (s.Contains(':', StringComparison.Ordinal) || s.Contains('\\', StringComparison.Ordinal) || s.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || Trimmed(s) || s == "..") return null;
             r = Path.Combine(r, s);
             /* a link inside the folder is never followed (it may point anywhere) */
             if (IsLinkTo(r)) return null;
@@ -93,27 +103,30 @@ public sealed partial class Shell
             if (!string.Equals(full, root, StringComparison.OrdinalIgnoreCase) && !full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return null;
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
-        return Fix(r);
+        return r;
     }
 
-    // a symbolic link or a junction (a cloud file is neither)
-    static bool IsLinkTo(string path)
+    // the folder behind /downloads or /data itself (or a whole drive): never removed or moved, however it was written
+    bool IsTop(string real)
     {
         try
         {
-            if (Directory.Exists(path)) return new DirectoryInfo(path).LinkTarget != null;
-            if (File.Exists(path)) return new FileInfo(path).LinkTarget != null;
-            return false;
+            string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(real));
+            if (full.Length <= 3) return true;
+            return string.Equals(full, RootOf(DlFolder), StringComparison.OrdinalIgnoreCase) || string.Equals(full, RootOf(host.ScratchFolder), StringComparison.OrdinalIgnoreCase);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return true; }
     }
+
+    // a symbolic link or a junction (a cloud file is neither); a name that isn't there yet is none
+    static bool IsLinkTo(string path) => LinkAt(path);
 
     // 1.1.6: the Terminal changes files only inside its two folders, never through a link out of them, never a name ending in a
     // dot or space, never a device name, never a hard link (writing it changes the same file under its other name, maybe outside)
     bool InWritable(string real)
     {
         if (!AgentMayWrite) return false;
-        return Within(host.DownloadFolder, real) || Within(host.ScratchFolder, real);
+        return Within(DlFolder, real) || Within(host.ScratchFolder, real);
     }
     const string ReadOnlyNote = ": read-only - the Terminal changes files only inside /downloads and /data, never through a link out of them and never names ending in a dot or space. where shows it";
 
@@ -121,7 +134,7 @@ public sealed partial class Shell
     string ShName(string real)
     {
         string r = Path.TrimEndingDirectorySeparator(real ?? "");
-        foreach (var (name, folder) in new[] { ("/downloads", host.DownloadFolder), ("/data", host.ScratchFolder) })
+        foreach (var (name, folder) in new[] { ("/downloads", DlFolder), ("/data", host.ScratchFolder) })
         {
             string root = RootOf(folder); if (root == null) continue;
             if (string.Equals(r, root, StringComparison.OrdinalIgnoreCase)) return name;
@@ -129,11 +142,6 @@ public sealed partial class Shell
         }
         return r;
     }
-
-    static string ShShort(string v) => v;
-
-    // /proc isn't here (VeraXfer's Terminal shows no PC as files)
-    static bool ProcExists(string v) => false;
 
     // ---------- the virtual folders, from VeraXfer's tools
     [ThreadStatic] static string virtErr;
@@ -172,7 +180,11 @@ public sealed partial class Shell
 
     List<JsonNode> VxArray(string tool, JsonObject args)
     {
-        var res = VxCall(tool, args, CancellationToken.None);
+        /* Ctrl+C stops it: the token of the job this thread works for */
+        CancellationToken ct;
+        try { ct = tJob?.Cts.Token ?? CancellationToken.None; }
+        catch (ObjectDisposedException) { ct = new CancellationToken(true); }
+        var res = VxCall(tool, args, ct);
         if (!res.Ok) { virtErr = res.Text; return new List<JsonNode>(); }
         try { return (JsonNode.Parse(res.Text) as JsonArray)?.ToList() ?? new List<JsonNode>(); }
         catch (JsonException) { virtErr = "VeraXfer's answer wasn't JSON"; return new List<JsonNode>(); }
@@ -210,7 +222,7 @@ public sealed partial class Shell
         OL(c, "Terminal · VeraXfer - a Linux-like shell: every command is VeraXfer's own code; no cmd, PowerShell, WSL or other program runs, and it never goes on the network itself", ShBlue);
         string cwd = Env.Cwd, real = Real(cwd);
         OL(c, "  here       " + cwd + (real != null ? "   =  " + real + (InWritable(real) ? "   writable" : "   read-only") : "   (VeraXfer's own, read only)"), ShFg);
-        OL(c, "  /downloads " + RootOf(host.DownloadFolder) + "   read and write", ShGreen);
+        OL(c, "  /downloads " + RootOf(DlFolder) + "   read and write", ShGreen);
         OL(c, "  /data      " + RootOf(host.ScratchFolder) + "   read and write (scripts, results)", ShGreen);
         OL(c, "  /transfers /servers /history   VeraXfer's list, servers and history - read only", ShFg);
         OL(c, "  a Windows path inside those two folders works as it is (paste C:\\...\\x); anything else is outside and isn't read", ShDim);

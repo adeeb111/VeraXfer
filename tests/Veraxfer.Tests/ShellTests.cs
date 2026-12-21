@@ -51,8 +51,19 @@ public sealed class ShellTests : IDisposable
         public readonly List<(string Text, ShellColor Color)> Parts = new();
         public string? Answer;
         public int Asked, Cleared;
+        public bool AskCancelled;
         public void Write(string text, ShellColor color) { lock (_all) { _all.Append(text); Parts.Add((text, color)); } }
-        public string? Ask(string question, bool secret) { Asked++; Write(question, ShellColor.Amber); return Answer; }
+        /* -1: answers at once; otherwise waits this long for Answer (or until ct, as the window does) */
+        public int AnswerAfterMs = -1;
+        public string? Ask(string question, bool secret, CancellationToken ct)
+        {
+            Asked++;
+            Write(question, ShellColor.Amber);
+            if (AnswerAfterMs < 0) return Answer;
+            if (!ct.WaitHandle.WaitOne(AnswerAfterMs)) return Answer;
+            AskCancelled = true;
+            return null;
+        }
         public void Clear() => Cleared++;
         public string Text { get { lock (_all) return _all.ToString().Replace("\r", "", StringComparison.Ordinal); } }
         public void Reset() { lock (_all) { _all.Clear(); Parts.Clear(); } }
@@ -66,7 +77,7 @@ public sealed class ShellTests : IDisposable
         var d = desk ?? Desk();
         return new Shell(new ShellHost
         {
-            DownloadFolder = _downloads, ScratchFolder = _scratch, Call = d.CallAsync, Headless = headless, MayAct = mayAct, TimeLimit = limit ?? TimeSpan.FromMinutes(5),
+            DownloadFolder = () => _downloads, ScratchFolder = _scratch, Call = d.CallAsync, Headless = headless, MayAct = mayAct, TimeLimit = limit ?? TimeSpan.FromMinutes(5),
         });
     }
 
@@ -95,9 +106,9 @@ public sealed class ShellTests : IDisposable
     [Fact]
     public void Sort_V_and_h_order()
     {
-        Assert.True(Shell.VersionCmp("v1.2", "v1.10") < 0);
-        Assert.True(Shell.VersionCmp("1.10.0", "1.9.9") > 0);
-        Assert.Equal(0, Shell.VersionCmp("a2", "a2"));
+        var sh = NewShell();
+        Assert.Equal("v1.2,v1.10", Lines(sh.TestShell("printf 'v1.10\\nv1.2\\n' | sort -V", out _)));
+        Assert.Equal("1.9.9,1.10.0", Lines(sh.TestShell("printf '1.10.0\\n1.9.9\\n' | sort -V", out _)));
         Assert.True(Shell.HumanNum("10K") < Shell.HumanNum("2M") && Shell.HumanNum("2M") < Shell.HumanNum("1G"));
     }
 
@@ -370,6 +381,170 @@ public sealed class ShellTests : IDisposable
     }
 
     [Fact]
+    public void A_single_command_in_the_background_really_runs()
+    {
+        var sh = NewShell();
+        var s = new Screen();
+        Assert.Equal(0, sh.Run("echo made > /data/bg.txt &", s, default));
+        Assert.Equal(0, sh.Run("echo jobout &", s, default));
+        Assert.Equal(0, sh.Run("wait", s, default));
+        Assert.Equal("made\n", File.ReadAllText(Path.Combine(_scratch, "bg.txt")).Replace("\r", "", StringComparison.Ordinal));
+        var sw = Stopwatch.StartNew();
+        while (!s.Text.Contains("jobout", StringComparison.Ordinal) && sw.Elapsed < TimeSpan.FromSeconds(10)) Thread.Sleep(20);
+        Assert.Contains("jobout", s.Text, StringComparison.Ordinal);
+        var fresh = NewShell();
+        Assert.Equal(1, fresh.Run("false & wait %1", new Screen(), default));
+    }
+
+    [Fact]
+    public void Closing_the_Terminal_stops_its_background_jobs_and_they_say_nothing_after()
+    {
+        var sh = NewShell();
+        var s = new Screen();
+        Assert.Equal(0, sh.Run("sleep 30 &", s, default));
+        sh.Dispose();
+        var sw = Stopwatch.StartNew();
+        while (!sh.Jobs.Any(j => j.Done) && sw.Elapsed < TimeSpan.FromSeconds(10)) Thread.Sleep(20);
+        Assert.Contains(sh.Jobs, j => j.Id == 1 && j.Done && j.Exit == 130);
+        Thread.Sleep(200);
+        Assert.DoesNotContain("done (exit", s.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_sum_too_big_is_that_command_s_error_never_the_app_s()
+    {
+        var sh = NewShell();
+        foreach (var line in new[]
+        {
+            "echo $(( 0x8000000000000000 / -1 ))", "echo $(( 0x8000000000000000 % -1 ))", "x=-9223372036854775808; echo $((x / -1))",
+            "x=-9223372036854775808; echo $((x /= -1))", "for i in $(( 0x8000000000000000 / -1 )); do echo $i; done",
+            "case $(( 0x8000000000000000 / -1 )) in *) echo in;; esac", "{ echo hi; } > /data/$(( 0x8000000000000000 % -1 ))",
+        })
+        {
+            var (ex, o) = Run(sh, line);
+            Assert.True(ex is 1 or 2, line + " -> " + ex);
+            Assert.Contains("too big", o, StringComparison.Ordinal);
+        }
+        Assert.Equal("ok\n", Run(sh, "echo ok").Out);
+        Assert.Equal("-4\n", Run(sh, "echo $(( -9 / 2 ))").Out);
+    }
+
+    [Fact]
+    public void Prefix_and_suffix_cuts_take_the_shortest_or_longest_match_at_once()
+    {
+        var sh = NewShell();
+        Assert.Equal("b.c.d|d|a.b.c|a|a.b.c.d|a.b.c.d\n", Run(sh, "x=a.b.c.d; echo \"${x#*.}|${x##*.}|${x%.*}|${x%%.*}|${x#z*}|${x%z}\"").Out);
+        Assert.Equal("dir/sub|file.tar.gz|file|tar.gz\n", Run(sh, "p=dir/sub/file.tar.gz; f=${p##*/}; echo \"${p%/*}|$f|${f%%.*}|${f#*.}\"").Out);
+        var sw = Stopwatch.StartNew();
+        Assert.Equal("200000 0\n", Run(sh, "x=$(printf '%200000s' ''); y=${x%%a*}; z=${x##* }; echo ${#y} ${#z}").Out);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(15), sw.Elapsed.ToString());
+    }
+
+    [Fact]
+    public void Tilde_is_downloads_clear_and_less_work_and_printf_star_takes_negatives()
+    {
+        var sh = NewShell();
+        File.WriteAllText(Path.Combine(_downloads, "t.txt"), "tilde\n");
+        Assert.Equal("/downloads /downloads/t.txt\n", Run(sh, "echo ~ ~/t.txt").Out);
+        Assert.Equal("tilde\n", Run(sh, "cd /data; cat ~/t.txt").Out);
+        Assert.Equal("/downloads\n", Run(sh, "cd /data; cd ~; pwd -L").Out);
+        Assert.Equal("/downloads/x\n", Run(sh, "p=~/x; echo $p").Out);
+        Assert.Contains("HOME=/downloads", Run(sh, "env").Out, StringComparison.Ordinal);
+        var s = new Screen();
+        Assert.Equal(0, sh.Run("clear; cls", s, default));
+        Assert.Equal(2, s.Cleared);
+        Assert.Equal("tilde\ntilde\n", Run(sh, "less t.txt; more t.txt").Out);
+        Assert.Equal("[ab   ]|1.000000|[  ab]\n", Run(sh, "printf '[%*s]|%.*f|[%*s]\\n' -5 ab -5 1 4 ab").Out);
+    }
+
+    [Fact]
+    public void Read_t_lets_the_question_go_when_the_time_is_up()
+    {
+        var sh = NewShell();
+        var s = new Screen { Answer = "late", AnswerAfterMs = 20000 };
+        var sw = Stopwatch.StartNew();
+        Assert.Equal(0, sh.Run("read -t 0.3 x; echo \"rc=$? x=[$x]\"", s, default));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), sw.Elapsed.ToString());
+        Assert.True(s.AskCancelled);
+        Assert.Contains("rc=142 x=[]", s.Text, StringComparison.Ordinal);
+        var quick = new Screen { Answer = "now", AnswerAfterMs = 0 };
+        Assert.Equal(0, sh.Run("read -t 5 x; echo \"x=$x\"", quick, default));
+        Assert.Contains("x=now", quick.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Split_b_cuts_by_bytes()
+    {
+        var sh = NewShell();
+        File.WriteAllText(Path.Combine(_scratch, "sp.bin"), "abcdefghij");
+        var (ex, o) = Run(sh, "cd /data; split -b 4 sp.bin part");
+        Assert.True(ex == 0, o);
+        Assert.Equal("abcd", File.ReadAllText(Path.Combine(_scratch, "partaa")));
+        Assert.Equal("efgh", File.ReadAllText(Path.Combine(_scratch, "partab")));
+        Assert.Equal("ij", File.ReadAllText(Path.Combine(_scratch, "partac")));
+        Assert.Equal(0, Run(sh, "cd /data; split -b 1K sp.bin k").Exit);
+        Assert.Equal("abcdefghij", File.ReadAllText(Path.Combine(_scratch, "kaa")));
+        Assert.Equal(2, Run(sh, "cd /data; split -b 0 sp.bin z").Exit);
+        Assert.Equal(2, Run(sh, "cd /data; split -b 4X sp.bin z").Exit);
+    }
+
+    [Fact]
+    public void The_download_folder_is_followed_when_VeraXfer_s_setting_changes()
+    {
+        var folder = _downloads;
+        var other = Path.Combine(_dir, "Other");
+        Directory.CreateDirectory(other);
+        File.WriteAllText(Path.Combine(other, "moved.txt"), "new place\n");
+        var d = Desk();
+        var sh = new Shell(new ShellHost { DownloadFolder = () => folder, ScratchFolder = _scratch, Call = d.CallAsync });
+        Assert.NotEqual(0, Run(sh, "cat /downloads/moved.txt").Exit);
+        folder = other;
+        Assert.Equal("new place\n", Run(sh, "cat /downloads/moved.txt").Out);
+        Assert.Contains(other, Run(sh, "where").Out, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Ctrl_C_stops_parallel_xargs_find_exec_watch_and_a_slow_VeraXfer_list()
+    {
+        var sh = NewShell();
+        foreach (var line in new[] { "parallel sleep {} ::: 30 30 30", "seq 1 5 | xargs -n 1 sleep", "cd /data; find . -maxdepth 0 -exec sleep 30 \\;", "watch -n 1 echo hi" })
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
+            var sw = Stopwatch.StartNew();
+            var (ex, o) = Run(sh, line, cts.Token);
+            Assert.True(ex == 130, line + " -> " + ex + ": " + o);
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), line + " took " + sw.Elapsed);
+        }
+        var slow = new Shell(new ShellHost
+        {
+            DownloadFolder = () => _downloads, ScratchFolder = _scratch,
+            Call = async (_, _, ct) => { await Task.Delay(TimeSpan.FromSeconds(60), ct); return AgentResult.Fail("late"); },
+        });
+        using (var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(400)))
+        {
+            var sw = Stopwatch.StartNew();
+            Assert.NotEqual(0, Run(slow, "ls /transfers", cts.Token).Exit);
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), "ls /transfers took " + sw.Elapsed);
+        }
+    }
+
+    [Fact]
+    public void Redirects_in_order_here_documents_with_tabs_and_here_strings_with_variables()
+    {
+        var sh = NewShell();
+        var (_, o) = Run(sh, "ls /data/nothere 2>&1 > /data/order1.txt");
+        Assert.Contains("nothere", o, StringComparison.Ordinal);
+        var f1 = Path.Combine(_scratch, "order1.txt");
+        Assert.True(!File.Exists(f1) || !File.ReadAllText(f1).Contains("nothere", StringComparison.Ordinal));
+        (_, o) = Run(sh, "ls /data/nothere > /data/order2.txt 2>&1");
+        Assert.DoesNotContain("nothere", o, StringComparison.Ordinal);
+        Assert.Contains("nothere", File.ReadAllText(Path.Combine(_scratch, "order2.txt")), StringComparison.Ordinal);
+        Assert.Equal("one\ntwo\n  three\n", Run(sh, "cat <<-EOF\n\tone\n\t\ttwo\n\t  three\n\tEOF").Out);
+        Assert.Equal("hello world 3\n", Run(sh, "x=world; cat <<< \"hello $x $((1+2))\"").Out);
+        Assert.Equal("$x\n", Run(sh, "x=world; cat <<< '$x'").Out);
+    }
+
+    [Fact]
     public void Awk_sed_jq_basics()
     {
         var sh = NewShell();
@@ -482,6 +657,12 @@ public sealed class ShellTests : IDisposable
         Assert.Equal(new[] { "secret.txt" }, Directory.GetFiles(_outside).Select(Path.GetFileName).ToArray());
         Assert.False(File.Exists(Path.Combine(_dir, "x.txt")));
         Assert.False(File.Exists(Path.Combine(_dir, "w.txt")));
+        /* a name Windows trims (".. ", "x.") is never a way to the top folder itself */
+        File.WriteAllText(Path.Combine(_downloads, "stay.txt"), "stay\n");
+        foreach (var line in new[] { "mv \"/downloads/.. \" /data/dl", "mv \"/downloads/. \" /data/dl2", "rmdir \"/data/.. \"", "rm -r \"/data/. \"", "cat \"/downloads/stay.txt.\"", "mv /downloads /data/dl3", "rmdir /data", "cd /data; mv ../downloads /data/dl4" })
+            Assert.True(Run(sh, line).Exit != 0, line);
+        Assert.True(File.Exists(Path.Combine(_downloads, "stay.txt")));
+        Assert.True(Directory.Exists(_scratch));
         /* a Windows path inside the download folder is that folder */
         if (OperatingSystem.IsWindows()) Assert.Equal("inside\n", Run(sh, "cat '" + Path.Combine(_downloads, "in.txt") + "'").Out);
     }
@@ -504,6 +685,42 @@ public sealed class ShellTests : IDisposable
         Assert.NotEqual(0, Run(sh, "rm -rf way-out/secret.txt").Exit);
         Assert.False(File.Exists(Path.Combine(_outside, "new.txt")));
         Assert.True(File.Exists(Path.Combine(_outside, "secret.txt")));
+    }
+
+    [Fact]
+    public void Cp_r_never_copies_through_a_file_link()
+    {
+        var sh = NewShell();
+        var src = Path.Combine(_scratch, "src");
+        Directory.CreateDirectory(src);
+        File.WriteAllText(Path.Combine(src, "plain.txt"), "plain\n");
+        try { File.CreateSymbolicLink(Path.Combine(src, "leak.txt"), Path.Combine(_outside, "secret.txt")); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
+        var (ex, o) = Run(sh, "cp -r /data/src /data/dst");
+        Assert.True(ex == 0, o);
+        Assert.Contains("skipped 1 link", o, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(_scratch, "dst", "plain.txt")));
+        Assert.False(File.Exists(Path.Combine(_scratch, "dst", "leak.txt")));
+        Assert.DoesNotContain(Directory.GetFiles(Path.Combine(_scratch, "dst")), f => File.ReadAllText(f).Contains("TOPSECRET", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Upload_and_verify_take_only_files_in_downloads_and_cd_keeps_the_disk_s_case()
+    {
+        var sh = NewShell();
+        File.WriteAllText(Path.Combine(_scratch, "here.txt"), "x");
+        var (ex, o) = Run(sh, "verify /data/here.txt");
+        Assert.Equal(VxCommands.Failed, ex);
+        Assert.Contains("only files in /downloads", o, StringComparison.Ordinal);
+        (ex, o) = Run(sh, "upload /data/here.txt --server box");
+        Assert.Equal(VxCommands.Failed, ex);
+        Assert.Contains("only files in /downloads", o, StringComparison.Ordinal);
+        Assert.Empty(_manager.Jobs);
+        Directory.CreateDirectory(Path.Combine(_scratch, "Docs"));
+        Assert.Equal("/data/Docs\n", Run(sh, "cd /data/docs; pwd -L").Out);
+        File.WriteAllText(Path.Combine(_scratch, "Mixed.TXT"), "m");
+        Run(sh, "mkdir -p /data/into; cp /data/mixed.txt /data/into/");
+        Assert.Equal(new[] { "Mixed.TXT" }, Directory.GetFiles(Path.Combine(_scratch, "into")).Select(Path.GetFileName).ToArray());
     }
 
     [Fact]
@@ -537,6 +754,21 @@ public sealed class ShellTests : IDisposable
     [InlineData("x=$(rm a)", ShellNeed.Act)]
     [InlineData("./script.sh", ShellNeed.Act)]
     [InlineData("sleep 1 &", ShellNeed.Act)]
+    [InlineData("sed -ni s/a/b/ f", ShellNeed.Act)]
+    [InlineData("sed -Ei s/a/b/ f", ShellNeed.Act)]
+    [InlineData("sed -i.orig.bak s/a/b/ f", ShellNeed.Act)]
+    [InlineData("sed -n p f", ShellNeed.Look)]
+    [InlineData("find . -exec rm -f {} \\;", ShellNeed.Act)]
+    [InlineData("find . -execdir rm {} +", ShellNeed.Act)]
+    [InlineData("find . -name '*.log' -delete", ShellNeed.Act)]
+    [InlineData("find . -name '*.log' -exec wc -l {} +", ShellNeed.Look)]
+    [InlineData("ls | xargs -I {} rm {}", ShellNeed.Act)]
+    [InlineData("echo a,b | xargs -d , rm", ShellNeed.Act)]
+    [InlineData("ls | xargs -n 1 echo", ShellNeed.Look)]
+    [InlineData("$(echo rm) -f /data/x", ShellNeed.Act)]
+    [InlineData("alias z='rm f'; z", ShellNeed.Act)]
+    [InlineData("alias l='ls -l'; l", ShellNeed.Look)]
+    [InlineData("eval ls", ShellNeed.Act)]
     public void Needs_of_a_line(string line, ShellNeed want) => Assert.Equal(want, Shell.NeedsOf(line));
 
     // ================================================================ VeraXfer's commands, against a real AgentDesk
@@ -555,6 +787,7 @@ public sealed class ShellTests : IDisposable
             Assert.True(ex2 != 127 && !o2.Contains("command not found", StringComparison.Ordinal), "vxcli " + key + ": " + o2);
         }
         Assert.Contains("queue", Shell.Help(null), StringComparison.Ordinal);
+        Assert.DoesNotContain("may ask you first", Shell.Help(null), StringComparison.Ordinal);
         Assert.Equal(0, Run(sh, "help grep").Exit);
         Assert.Equal(0, Run(sh, "man awk").Exit);
     }
@@ -607,6 +840,11 @@ public sealed class ShellTests : IDisposable
         var sh = NewShell();
         Assert.Equal(2, Run(sh, "deliver https://example.com/a.zip").Exit);
         Assert.Equal(2, Run(sh, "vxcli deliver https://example.com/a.zip").Exit);
+        /* delivering needs the SHA-256 (AgentDesk refuses it otherwise): a usage error before anything is asked */
+        var (dx, dout) = Run(sh, "deliver https://example.com/a.zip --server box");
+        Assert.Equal(2, dx);
+        Assert.Contains("--sha256", dout, StringComparison.Ordinal);
+        Assert.Equal(2, Run(sh, "download https://example.com/a.zip --server box").Exit);
         Assert.Equal(2, Run(sh, "download").Exit);
         Assert.Equal(2, Run(sh, "limit fast").Exit);
         Assert.Equal(2, Run(sh, "retry").Exit);

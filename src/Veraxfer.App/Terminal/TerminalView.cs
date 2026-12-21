@@ -8,7 +8,7 @@ using VxShell = Veraxfer.Engine.Terminal.Shell;
 namespace Veraxfer.App.Terminal;
 
 /// <summary>
-/// The Terminal section, as in AdeeboMeter: VeraXfer's own commands (queue, download, deliver, wait...) and the usual text tools,
+/// The Terminal section: VeraXfer's own commands (queue, download, deliver, wait...) and the usual text tools,
 /// in /downloads and /data. It never starts another program. Commands go through the same actions as vxcli and agents
 /// (<see cref="AgentDesk"/>), with your own rights: you typed the line, so nothing asks again unless the command itself asks.
 /// The shell runs on its own thread; the screen is written in batches on the window's thread.
@@ -39,6 +39,7 @@ internal sealed class TerminalView : Panel, IShellScreen
     public TerminalView(JobManager manager, Func<Func<object?>, Task<object?>> onWindow)
     {
         Dock = DockStyle.Fill;
+        /* TermView owns the font from here and disposes it with itself. */
         _term = new TermView(new Font(Theme.Mono.FontFamily, 10.5f)) { Dock = DockStyle.Fill };
         BackColor = _term.Bg;
         /* You typed the line: your own rights, and no second yes. A command that needs one asks here, [y/N]. */
@@ -47,7 +48,8 @@ internal sealed class TerminalView : Panel, IShellScreen
         Directory.CreateDirectory(scratch);
         _shell = new VxShell(new ShellHost
         {
-            DownloadFolder = manager.Settings.DefaultFolder,
+            /* Asked each time: a download folder changed in Settings is /downloads at once. */
+            DownloadFolder = () => manager.Settings.DefaultFolder,
             ScratchFolder = scratch,
             Call = desk.CallAsync,
             User = Environment.UserName.ToLowerInvariant(),
@@ -74,11 +76,15 @@ internal sealed class TerminalView : Panel, IShellScreen
     {
         if (disposing)
         {
-            /* Every command is told to stop, and a question waiting on the screen lets go. */
+            /* Every command and background job is told to stop, and a question waiting on the screen lets go. */
             _quit.Set();
-            _fg?.Cancel();
-            _askWait?.Set();
+            try { _fg?.Cancel(); }
+            catch (ObjectDisposedException) { }
+            try { TakeAsk()?.Set(); }
+            catch (ObjectDisposedException) { }
+            _shell.Dispose();
             _status.Dispose();
+            _quit.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -154,9 +160,9 @@ internal sealed class TerminalView : Panel, IShellScreen
 
     void IShellScreen.Clear() => Ui(() => _term.ClearScreen());
 
-    string? IShellScreen.Ask(string question, bool secret)
+    string? IShellScreen.Ask(string question, bool secret, CancellationToken ct)
     {
-        var w = new ManualResetEventSlim(false);
+        using var w = new ManualResetEventSlim(false);
         _askAnswer = null;
         _askWait = w;
         Ui(() =>
@@ -171,7 +177,26 @@ internal sealed class TerminalView : Panel, IShellScreen
             _term.Caret = 0;
             _term.Invalidate();
         });
-        WaitHandle.WaitAny(new[] { w.WaitHandle, _quit.WaitHandle });
+        try { WaitHandle.WaitAny(new[] { w.WaitHandle, _quit.WaitHandle, ct.WaitHandle }); }
+        catch (ObjectDisposedException) { return null; }
+        /* Time up (read -t) or stopped: the question is taken back, so the next line typed is a command again, not its answer. */
+        if (Interlocked.CompareExchange(ref _askWait, null, w) == w)
+        {
+            Ui(() =>
+            {
+                _term.Write((_term.Secret ? new string('*', _term.Input.Length) : VxShell.Mask(_term.Input)) + "\n", ColorOf(ShellColor.Dim));
+                _term.Input = "";
+                _term.Caret = 0;
+                _term.Secret = false;
+                _term.ShowInput = _fg == null;
+                _term.PromptSegs = PromptSegs();
+                _term.Invalidate();
+            });
+            return null;
+        }
+        /* Answered (or Ctrl+C) at the same moment: Submit or Interrupt set it. */
+        try { w.Wait(1000, CancellationToken.None); }
+        catch (ObjectDisposedException) { return null; }
         Ui(() => { _term.Secret = false; _term.ShowInput = _fg == null; _term.PromptSegs = PromptSegs(); _term.Invalidate(); });
         return _askAnswer;
     }
@@ -183,7 +208,7 @@ internal sealed class TerminalView : Panel, IShellScreen
     private List<TermView.Seg> PromptSegs()
     {
         var p = _shell.PromptText;
-        /* user@veraxfer:/downloads$ : the name in green, the folder in blue, as in AdeeboMeter. */
+        /* user@veraxfer:/downloads$ : the name in green, the folder in blue. */
         var at = p.IndexOf(':', StringComparison.Ordinal);
         var end = p.LastIndexOf('$');
         if (at <= 0 || end <= at) return new() { new(p, _term.Fg) };
@@ -253,7 +278,7 @@ internal sealed class TerminalView : Panel, IShellScreen
         switch (k)
         {
             case Keys.PageUp or Keys.PageDown: Done(); _term.ScrollPage(k == Keys.PageUp ? 1 : -1); return;
-            case Keys.Enter: Done(); Enter(); return;
+            case Keys.Enter: Done(); EnterLine(); return;
             case Keys.Back: Done(); if (c > 0) { _term.Input = inp.Remove(c - 1, 1); _term.Caret--; } return;
             case Keys.Delete: Done(); if (c < inp.Length) _term.Input = inp.Remove(c, 1); return;
             case Keys.Left:
@@ -336,7 +361,8 @@ internal sealed class TerminalView : Panel, IShellScreen
                 _term.Write("^C again: still stopping; it may finish out of sight.\n", Amber);
                 return;
             }
-            fg.Cancel();
+            try { fg.Cancel(); }
+            catch (ObjectDisposedException) { return; }
             _fgCancelAt = DateTime.UtcNow;
             _term.Write("^C\n", Amber);
             return;
@@ -379,7 +405,7 @@ internal sealed class TerminalView : Panel, IShellScreen
         Prompt();
     }
 
-    private void Enter()
+    private void EnterLine()
     {
         var line = _term.Input;
         _term.Input = "";
@@ -459,11 +485,17 @@ internal sealed class TerminalView : Panel, IShellScreen
         _term.Invalidate();
         var t = new Thread(() =>
         {
-            int ex;
+            var ex = 2;
             try { ex = _shell.Run(line, this, cts.Token); }
             catch (OperationCanceledException) { ex = 130; }
-            catch (OutOfMemoryException) { GC.Collect(); Sw("Out of memory: that command was stopped. VeraXfer carries on.\n", Red); ex = 2; }
-            Ui(() => Finish(cts, ex));
+            catch (OutOfMemoryException) { GC.Collect(); Sw("Out of memory: that command was stopped. VeraXfer carries on.\n", Red); }
+            finally
+            {
+                /* This thread owns the token's lifetime, so it is let go of even when the Terminal closed while the line ran. */
+                var done = ex;
+                Ui(() => Finish(cts, done));
+                cts.Dispose();
+            }
         }, 16 * 1024 * 1024) { IsBackground = true, Name = "VeraXfer Terminal" };
         t.Start();
     }
@@ -471,7 +503,6 @@ internal sealed class TerminalView : Panel, IShellScreen
     private void Finish(CancellationTokenSource cts, int exit)
     {
         if (_fg == cts) _fg = null;
-        cts.Dispose();
         _term.EndLive();
         if (!_term.AtLineStart) _term.Write("\n", _term.Fg);
         if (exit == 130) _term.Write("stopped\n", ColorOf(ShellColor.Dim));

@@ -1,4 +1,4 @@
-// VeraXfer Terminal: ported from AdeeboMeter's Terminal (ShellAwk.cs), whole.
+// VeraXfer Terminal: awk, whole.
 #nullable disable
 // CA5394: Random here shuffles text (sort -R, shuf), gives $RANDOM and awk's rand(): never a key, a token or anything secret.
 #pragma warning disable CA5394
@@ -70,7 +70,7 @@ sealed class ShellAwk
     void Watch(long n)
     {
         if (Cancelled != null && Cancelled()) throw new Exit { Code = 130 };
-        if ((n & 0xFFFF) == 0 && GC.GetTotalMemory(false) > 200L * 1048576) throw new FormatException("the arrays hold over 200 MB - stopped to keep AdeeboMeter light (count fewer keys, or narrow the input with grep first)");
+        if ((n & 0xFFFF) == 0 && GC.GetTotalMemory(false) > 200L * 1048576) throw new FormatException("the arrays hold over 200 MB - stopped to keep VeraXfer light (count fewer keys, or narrow the input with grep first)");
     }
     // QA 29 Nov: the parser nests at most 100 deep - ( ! - $ if while for ?: and a=b=c (a StackOverflowException can't be caught)
     int depth;

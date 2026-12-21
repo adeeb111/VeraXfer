@@ -1,4 +1,4 @@
-// VeraXfer Terminal: ported from AdeeboMeter's Terminal (FullView.ShellMore.cs), more text and shell tools (tac paste column fold comm diff split strings expr bc numfmt xxd od jq [[ alias cal file date).
+// VeraXfer Terminal: more text and shell tools (tac paste column fold comm diff split strings expr bc numfmt xxd od jq [[ alias cal file date).
 #nullable disable
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -32,12 +32,11 @@ public sealed partial class Shell
             case "unalias": { if (a.Contains("-a")) { lock (shAliases) shAliases.Clear(); return 0; } int ex = 0; foreach (var n in a) lock (shAliases) if (!shAliases.Remove(n)) { Err(c, "unalias: " + n + ": not found"); ex = 1; } return ex; }
             case "cal": return Cal(a, c);
             case "file": return FileType(a, c);
-            // ping host N [ms] (no flags, a count after the host) is the Toolbox's sustained ping, as before - scripts use it; flags or a host alone: Linux's ping
         }
         return int.MinValue;
     }
 
-    // ================================================================== sort's helpers (FullView.Shell.cs)
+    // ================================================================== sort's helpers
     // 10K < 2M < 1G (powers of 1024, as GNU sort -h); a plain number stays itself
     internal static double HumanNum(string s)
     {
@@ -46,7 +45,6 @@ public sealed partial class Shell
         return v * Math.Pow(1024, p);
     }
     // v1.2 < v1.10: runs of digits compare as numbers
-    internal static int VersionCmp(string a, string b) { return VersionCmp(VersionParts(a), VersionParts(b)); }
     static List<string> VersionParts(string s) { return Regex.Matches(s ?? "", @"\d+|\D+").Cast<Match>().Select(m => m.Value).ToList(); }
     static int VersionCmp(List<string> pa, List<string> pb)
     {
@@ -180,17 +178,45 @@ public sealed partial class Shell
         }
         return 1;
     }
+    // -l N lines a piece, or -b N[K|M] bytes a piece (as GNU: K is 1024, M 1048576)
     int SplitCmd(List<string> a, ShCtx c)
     {
-        a = new List<string>(a); int lines; if (!int.TryParse(OptVal(a, "-l", "1000"), out lines) || lines < 1) { Err(c, "split: -l needs a number of lines"); return 2; }
-        var files = Files(a); string src = files.Count > 0 ? files[0] : "-", prefix = files.Count > 1 ? files[1] : "x";
-        var l = InLines(new List<string> { src }, c); if (l == null) return 1;
-        int parts = (l.Count + lines - 1) / lines; if (parts > 676) { Err(c, "split: that's over 676 pieces - use a bigger -l"); return 1; }
-        for (int p = 0; p < parts; p++)
+        a = new List<string>(a); int lines; long bytes = 0;
+        string bv = OptVal(a, "-b", null);
+        if (bv != null)
         {
-            string name = prefix + (char)('a' + p / 26) + (char)('a' + p % 26); string r = Real(Abs(name)); if (r == null) { Err(c, "split: " + name + ": can't write there"); return 1; }
-            if (!Writable(r, name, "split", c)) return 1;
-            File.WriteAllText(r, string.Join("\n", l.Skip(p * lines).Take(lines)) + "\n");
+            var bm = Regex.Match(bv, @"^(\d{1,12})([KkMm]?)$");
+            if (!bm.Success || (bytes = long.Parse(bm.Groups[1].Value, CultureInfo.InvariantCulture) * (bm.Groups[2].Value == "" ? 1 : char.ToUpperInvariant(bm.Groups[2].Value[0]) == 'K' ? 1024 : 1048576)) < 1) { Err(c, "split: -b needs a number of bytes (e.g. 500, 64K, 10M)"); return 2; }
+        }
+        if (!int.TryParse(OptVal(a, "-l", "1000"), out lines) || lines < 1) { Err(c, "split: -l needs a number of lines"); return 2; }
+        var files = Files(a); string src = files.Count > 0 ? files[0] : "-", prefix = files.Count > 1 ? files[1] : "x";
+        Func<int, string> nameOf = p => prefix + (char)('a' + p / 26) + (char)('a' + p % 26);
+        int parts;
+        if (bytes > 0)
+        {
+            var b = InBytes(new List<string> { src }, c); if (b == null) return 1;
+            long np = (b.LongLength + bytes - 1) / bytes; if (np > 676) { Err(c, "split: that's over 676 pieces - use a bigger -b"); return 1; }
+            parts = (int)np;
+            for (int p = 0; p < parts; p++)
+            {
+                if (c.Job.Cancel) return 130;
+                string name = nameOf(p); string r = Real(Abs(name)); if (r == null) { Err(c, "split: " + name + ": can't write there"); return 1; }
+                if (!Writable(r, name, "split", c)) return 1;
+                long from = p * bytes; int len = (int)Math.Min(bytes, b.LongLength - from);
+                using (var fs = new FileStream(r, FileMode.Create, FileAccess.Write, FileShare.None)) fs.Write(b, (int)from, len);
+            }
+        }
+        else
+        {
+            var l = InLines(new List<string> { src }, c); if (l == null) return 1;
+            parts = (l.Count + lines - 1) / lines; if (parts > 676) { Err(c, "split: that's over 676 pieces - use a bigger -l"); return 1; }
+            for (int p = 0; p < parts; p++)
+            {
+                if (c.Job.Cancel) return 130;
+                string name = nameOf(p); string r = Real(Abs(name)); if (r == null) { Err(c, "split: " + name + ": can't write there"); return 1; }
+                if (!Writable(r, name, "split", c)) return 1;
+                File.WriteAllText(r, string.Join("\n", l.Skip(p * lines).Take(lines)) + "\n");
+            }
         }
         if (c.Out.Screen) OL(c, parts + " piece" + (parts == 1 ? "" : "s") + ": " + prefix + "aa" + (parts > 1 ? " ... " + prefix + (char)('a' + (parts - 1) / 26) + (char)('a' + (parts - 1) % 26) : ""), ShDim);
         return 0;
@@ -504,7 +530,7 @@ public sealed partial class Shell
 
     // ================================================================== the shell: [[ ]], alias
     [ThreadStatic] static HashSet<string> aliasBusy;
-    static readonly Dictionary<string, string> shAliases = new Dictionary<string, string>(StringComparer.Ordinal);   /* this session only */
+    readonly Dictionary<string, string> shAliases = new Dictionary<string, string>(StringComparer.Ordinal);   /* this shell only: an agent's alias never changes the Terminal's */
     int Alias(List<string> a, ShCtx c)
     {
         if (a.Count == 0) { List<KeyValuePair<string, string>> all; lock (shAliases) all = shAliases.OrderBy(k => k.Key, StringComparer.Ordinal).ToList(); foreach (var kv in all) OL(c, "alias " + kv.Key + "='" + kv.Value.Replace("'", "'\\''") + "'"); return 0; }
