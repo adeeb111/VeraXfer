@@ -50,6 +50,8 @@ internal sealed partial class MainForm : Form
     private readonly HistoryView _history;
     private readonly CertificatesView _certificates;
     private readonly RemoteView _remote;
+    /* The Terminal is made the first time it is opened: nothing of it runs before. */
+    private readonly Panel _terminalHost = new();
     private readonly Veraxfer.Engine.Remote.RemoteLink _deskLink = new();
     private readonly System.Windows.Forms.Timer _politeTimer = new() { Interval = 1000 };
     /* Config backups that are due run in the background; checked every 10 minutes and once soon after start. */
@@ -225,7 +227,7 @@ internal sealed partial class MainForm : Form
     {
         ("Transfers", "Transfers", Glyph.Download), ("Explorer", "Explorer", Glyph.Folder), ("Network", "Network", Glyph.Globe),
         ("Destinations", "Servers", Glyph.Cloud), ("History", "History", Glyph.History), ("Certificates", "Certs", Glyph.Certificate),
-        ("Remote", "Remote", Glyph.Remote),
+        ("Remote", "Remote", Glyph.Remote), ("Terminal", "Terminal", Glyph.Terminal),
     };
 
     private void BuildNav()
@@ -453,6 +455,7 @@ internal sealed partial class MainForm : Form
         _sections["History"] = _history;
         _sections["Certificates"] = _certificates;
         _sections["Remote"] = _remote;
+        _sections["Terminal"] = _terminalHost;
         foreach (var c in _sections.Values) { c.Dock = DockStyle.Fill; c.Visible = false; _content.Controls.Add(c); }
     }
 
@@ -461,6 +464,7 @@ internal sealed partial class MainForm : Form
         _section = section;
         _title.Text = section switch { "Destinations" => "Servers", "Remote" => "Remote control", _ => section };
         foreach (var (name, b) in _navButtons) b.Selected = name == section;
+        if (section == "Terminal" && _terminalHost.Controls.Count == 0) _terminalHost.Controls.Add(new Terminal.TerminalView(_manager, OnWindowAsync));
         foreach (var (name, c) in _sections) c.Visible = name == section; /* instant switch, no animation */
         if (section == "Destinations") _destinations.Reload();
         if (section == "History") _history.Reload();
