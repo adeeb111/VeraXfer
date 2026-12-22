@@ -61,7 +61,7 @@ function Click($name) {
   Start-Sleep -Seconds 2
 }
 
-foreach ($s in 'Explorer', 'Network', 'Servers (destinations)', 'History', 'Certificates', 'Remote', 'Transfers') {
+foreach ($s in 'Explorer', 'Network', 'Servers (destinations)', 'Flows', 'History', 'Certificates', 'Remote', 'Transfers') {
   Click $s
   Alive $p
   Shot $s.ToLower()

@@ -235,4 +235,9 @@ internal static class Glyph
     public const string Chat = "\uE8BD";
     public const string Certificate = "\uEB95";
     public const string Remote = "\uE8AF";
+    public const string Flow = "\uE9D5";
+    public const string Zip = "\uF012";
+    public const string Unzip = "\uE838";
+    public const string Question = "\uE9CE";
+    public const string Tag = "\uE8EC";
 }

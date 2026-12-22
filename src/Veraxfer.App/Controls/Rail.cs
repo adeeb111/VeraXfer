@@ -13,6 +13,10 @@ internal sealed class RailItem : PillButton
     public string Glyph { get; set; } = "";
     public bool Selected { get => _selected; set { if (_selected == value) return; _selected = value; Invalidate(); } }
 
+    /// <summary>A dot beside the icon: something in this section waits for you.</summary>
+    public bool Waiting { get => _waiting; set { if (_waiting == value) return; _waiting = value; AccessibleDescription = value ? "Waiting for your answer" : ""; Invalidate(); } }
+    private bool _waiting;
+
     public RailItem()
     {
         Size = new Size(68, 58);
@@ -46,6 +50,12 @@ internal sealed class RailItem : PillButton
         }
         var iconColor = _selected ? Color.FromArgb(165, 165, 255) : Theme.SidebarText;
         var textColor = _selected ? Color.White : Color.FromArgb(148, 163, 184);
+        if (_waiting)
+        {
+            var d = Width * 8 / 68f;
+            using var dot = new SolidBrush(Color.FromArgb(165, 165, 255));
+            g.FillEllipse(dot, Width * 44 / 68f, Height * 10 / 58f, d, d);
+        }
         /* Icon in the upper part, label in the lower: proportions, so it stays right at any display scale. */
         TextRenderer.DrawText(g, Glyph, Theme.IconRail, new Rectangle(0, Height * 9 / 58, Width, Height * 24 / 58), iconColor,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);

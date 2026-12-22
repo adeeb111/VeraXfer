@@ -81,6 +81,8 @@ public static class Receipts
            that data and must match the page exactly; any other page is reported as its data only. */
         if (inner.Contains("\"Kind\": \"Deployment\"", StringComparison.Ordinal) || inner.Contains("\"Kind\":\"Deployment\"", StringComparison.Ordinal))
             return check with { Message = check.Message + " Only the signed data is checked: trust the file, hash and devices veraxfer shows, not the page around them." };
+        if (inner.Contains("\"Kind\": \"Flow\"", StringComparison.Ordinal) || inner.Contains("\"Kind\":\"Flow\"", StringComparison.Ordinal))
+            return check with { Message = check.Message + " Only the signed data is checked: trust what veraxfer shows, not the page around it." };
         string rebuilt;
         try { rebuilt = PassportHtml(inner); }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException) { rebuilt = ""; }

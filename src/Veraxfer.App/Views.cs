@@ -928,6 +928,9 @@ internal sealed class HistoryView : Panel
     private readonly ListView _list = Ui.List(("Finished", 150), ("File", 220), ("Size", 110), ("Result", 110), ("Check", 150), ("Delivered to", 220), ("Source", 260));
     private readonly Label _count = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, Padding = new Padding(8, 10, 0, 0) };
 
+    /// <summary>The person wants this transfer as a flow.</summary>
+    public event EventHandler<TransferRecord>? SaveAsFlowRequested;
+
     public HistoryView(JobManager manager)
     {
         _manager = manager;
@@ -966,12 +969,15 @@ internal sealed class HistoryView : Panel
         var delete = Ui.Button("Delete", width: 96, icon: Glyph.Delete);
         Ui.Tip(delete, "Delete the selected records from History. Downloaded files are not touched.");
         delete.Click += (_, _) => DeleteSelected();
+        var flow = Ui.Button("Save as flow", width: 130, icon: Glyph.Flow);
+        Ui.Tip(flow, "Make a flow that does this transfer again.");
+        flow.Click += (_, _) => { if (Selected() is { } f) SaveAsFlowRequested?.Invoke(this, f); };
         var menu = new ContextMenuStrip();
         menu.Items.Add("Delete from History", null, (_, _) => DeleteSelected());
         menu.Items.Add("Clear History…", null, (_, _) => ClearAll());
         _list.ContextMenuStrip = menu;
         _list.KeyDown += (_, e) => { if (e.KeyCode == Keys.Delete) { DeleteSelected(); e.Handled = true; } };
-        buttons.Controls.AddRange(new Control[] { receipt, timeline, check, online, copy, open, report, delete, _count });
+        buttons.Controls.AddRange(new Control[] { receipt, timeline, check, online, copy, open, report, flow, delete, _count });
         /* Buttons work on the selected row: off until one is chosen. */
         void Enable()
         {
@@ -983,6 +989,7 @@ internal sealed class HistoryView : Panel
             copy.Enabled = r?.Sha256 != null;
             open.Enabled = r?.LocalPath is { } lp && File.Exists(lp);
             delete.Enabled = r != null;
+            flow.Enabled = r != null && Engine.Flows.FlowTemplates.FromTransfer(r) != null;
             report.Enabled = r is { Deliveries.Count: > 0 };
         }
         _list.SelectedIndexChanged += (_, _) => Enable();

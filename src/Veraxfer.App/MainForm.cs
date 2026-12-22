@@ -50,6 +50,7 @@ internal sealed partial class MainForm : Form
     private readonly HistoryView _history;
     private readonly CertificatesView _certificates;
     private readonly RemoteView _remote;
+    private readonly FlowsView _flows;
     /* The Terminal is made the first time it is opened: nothing of it runs before. */
     private readonly Panel _terminalHost = new();
     private readonly Veraxfer.Engine.Remote.RemoteLink _deskLink = new();
@@ -112,6 +113,9 @@ internal sealed partial class MainForm : Form
         _history = new HistoryView(_manager);
         _certificates = new CertificatesView(_manager);
         _remote = new RemoteView(_manager, _deskLink);
+        _flows = new FlowsView(_manager);
+        _flows.WaitingChanged += (_, _) => _navButtons["Flows"].Waiting = _flows.Waiting;
+        _history.SaveAsFlowRequested += (_, record) => { if (_flows.AddFrom(record)) ShowSection("Flows"); };
         _remote.BrowseRequested += (_, p) =>
         {
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
@@ -226,7 +230,7 @@ internal sealed partial class MainForm : Form
     private static readonly (string Name, string Label, string Glyph)[] NavSections =
     {
         ("Transfers", "Transfers", Glyph.Download), ("Explorer", "Explorer", Glyph.Folder), ("Network", "Network", Glyph.Globe),
-        ("Destinations", "Servers", Glyph.Cloud), ("History", "History", Glyph.History), ("Certificates", "Certs", Glyph.Certificate),
+        ("Destinations", "Servers", Glyph.Cloud), ("Flows", "Flows", Glyph.Flow), ("History", "History", Glyph.History), ("Certificates", "Certs", Glyph.Certificate),
         ("Remote", "Remote", Glyph.Remote), ("Terminal", "Terminal", Glyph.Terminal),
     };
 
@@ -264,7 +268,8 @@ internal sealed partial class MainForm : Form
         void Lay()
         {
             var top = Px(62);
-            var room = Math.Max(0, ask.Top - 10 - top);
+            /* Down to whichever of Ask and Settings is higher, so neither is ever covered. */
+            var room = Math.Max(0, Math.Min(ask.Top, settings.Top) - 10 - top);
             var step = Math.Clamp(room / NavSections.Length, Px(34), Px(60));
             var height = Math.Min(Px(58), step - Px(2));
             var at = top;
@@ -458,6 +463,7 @@ internal sealed partial class MainForm : Form
         _sections["Certificates"] = _certificates;
         _sections["Remote"] = _remote;
         _sections["Terminal"] = _terminalHost;
+        _sections["Flows"] = _flows;
         foreach (var c in _sections.Values) { c.Dock = DockStyle.Fill; c.Visible = false; _content.Controls.Add(c); }
     }
 
@@ -1193,8 +1199,9 @@ internal sealed partial class MainForm : Form
         var busy = _manager.Jobs.Count(j => j.State is JobState.Delivering);
         var downloading = _manager.Jobs.Count(j => j.State is JobState.Running);
         var unsent = RemoteEdit.Unsent();
-        if ((busy > 0 || downloading > 0 || unsent.Count > 0) && MessageBox.Show(this,
+        if ((busy > 0 || downloading > 0 || unsent.Count > 0 || _flows.Running > 0) && MessageBox.Show(this,
                 (busy > 0 ? $"{busy} delivery still running: closing stops it (the destination keeps its current file).\n" : "") +
+                (_flows.Running > 0 ? "A flow is running: it stops here, and Go on continues it next time.\n" : "") +
                 (downloading > 0 ? $"{downloading} download{(downloading == 1 ? "" : "s")} running: paused, Resume continues next time.\n" : "") +
                 (unsent.Count > 0 ? $"Your last save of {string.Join(", ", unsent)} hasn't been sent to the server yet.\n" : "") +
                 "\nClose anyway?",
@@ -1215,6 +1222,7 @@ internal sealed partial class MainForm : Form
         foreach (var t in new[] { _timer, _politeTimer, _backupTimer, _certTimer }) { t.Stop(); t.Dispose(); }
         /* The lab server stops with the app, whichever bottom tab was showing. */
         _lab.Dispose();
+        _flows.StopAll();
         /* So does remote control: nobody stays connected to a PC whose VeraXfer is closed. */
         _remote.Dispose();
         foreach (var w in _folderWatches) w.Dispose();
