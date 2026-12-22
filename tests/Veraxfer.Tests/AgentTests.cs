@@ -42,7 +42,11 @@ public sealed class AgentTests : IDisposable
 
     public void Dispose()
     {
+        /* Its transfers end before the next test starts: a late one would write into that test's History. */
+        var running = _manager.Jobs.Select(j => j.Running).OfType<Task>().ToArray();
+        foreach (var j in _manager.Jobs.ToList()) _manager.Pause(j);
         _manager.Dispose();
+        Task.WhenAll(running).ContinueWith(t => t.Exception, TaskScheduler.Default).Wait(TimeSpan.FromSeconds(10));
         try { Directory.Delete(_dir, true); } catch (IOException) { }
     }
 
