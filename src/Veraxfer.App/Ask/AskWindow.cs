@@ -30,6 +30,8 @@ internal sealed class AskWindow : Form
     {
         if (_open is { IsDisposed: false } w)
         {
+            /* open already, hidden, for AI agents: now it shows */
+            if (!w.Visible) { w.Show(owner); AskLog.Write("shown"); return w; }
             if (w.WindowState == FormWindowState.Minimized) w.WindowState = FormWindowState.Normal;
             w.Activate();
             return w;
@@ -38,6 +40,34 @@ internal sealed class AskWindow : Form
         _open.Show(owner);
         AskLog.Write("opened");
         return _open;
+    }
+
+    /// <summary>
+    /// A message for the page from AppDoor (an agent's question, or "make the abilities"). Ask opens hidden when it isn't open,
+    /// and closes again after <see cref="RestAfterMs"/> with nothing to do. On the window's thread.
+    /// </summary>
+    public static void ForAgents(JobManager manager, JsonObject m)
+    {
+        var w = _open is { IsDisposed: false } open ? open : null;
+        if (w == null)
+        {
+            w = _open = new AskWindow(manager);
+            /* never shown: the page runs in it all the same */
+            _ = w.Handle;
+            AskLog.Write("opened hidden, for AI agents");
+            w.Begin();
+            w._idle.Start();
+        }
+        w.Agent(m);
+    }
+
+    private readonly Queue<JsonObject> _forPage = new();
+    private bool _pageReady;
+
+    private void Agent(JsonObject m)
+    {
+        if (_resting) Wake();
+        if (_pageReady) Post(m); else _forPage.Enqueue(m);
     }
 
     private AskWindow(JobManager manager)
@@ -100,9 +130,13 @@ internal sealed class AskWindow : Form
         return site;
     }
 
+    /// <summary>Shown to you at least once (not only opened hidden for agents).</summary>
+    private bool _shown;
+
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        _shown = true;
         /* Its size settles once it has a handle (scaling, frame): keep the whole window, title bar included, on the screen. */
         var area = Screen.FromControl(this).WorkingArea;
         if (WindowState == FormWindowState.Normal && !area.Contains(Bounds))
@@ -111,6 +145,15 @@ internal sealed class AskWindow : Form
             var h = Math.Min(Height, area.Height);
             Bounds = new Rectangle(Math.Clamp(Left, area.Left, area.Right - w), Math.Clamp(Top, area.Top, area.Bottom - h), w, h);
         }
+        Begin();
+    }
+
+    private bool _begun;
+
+    private void Begin()
+    {
+        if (_begun) return;
+        _begun = true;
         _ = Task.Run(() =>
         {
             PageSite? f = null;
@@ -152,9 +195,13 @@ internal sealed class AskWindow : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         AskLog.Write("closed (" + e.CloseReason + ")");
-        var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-        _manager.Settings.AskWindow = new[] { b.X, b.Y, b.Width, b.Height };
-        _manager.SaveSettings();
+        /* where you left it; a window opened only for agents was never yours to place */
+        if (_shown)
+        {
+            var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            _manager.Settings.AskWindow = new[] { b.X, b.Y, b.Width, b.Height };
+            _manager.SaveSettings();
+        }
         _closing.Cancel();
         base.OnFormClosed(e);
         if (_open == this) _open = null;
@@ -172,6 +219,8 @@ internal sealed class AskWindow : Form
 
     private void CloseView()
     {
+        _pageReady = false;
+        AppDoorHost.PageGone("Ask closed before it answered.");
         /* other apps Ask started end with its page */
         foreach (var l in _links.Values) l.Dispose();
         _links.Clear();
@@ -203,7 +252,9 @@ internal sealed class AskWindow : Form
     {
         if (_view == null || _resting || IsDisposed) return;
         /* never while a call is answered or a start waits for Run */
-        if (_working > 0 || _showing != null || _phoneOn) { _idle.Start(); return; }
+        if (_working > 0 || _showing != null || _phoneOn || _forPage.Count > 0) { _idle.Start(); return; }
+        /* opened only for agents, and nothing to do: it closes */
+        if (!_shown) { Close(); return; }
         _trim.Stop();
         CloseView();
         _resting = true;
@@ -235,7 +286,10 @@ internal sealed class AskWindow : Form
         /* a line to another app (a tool call) is short; its answers come the other way */
         if (raw.StartsWith("{\"t\":\"appLine\"", StringComparison.Ordinal) && raw.Length > 1_048_576) return;
         /* a model call carries what is sent to the model (the question and the parts of files found for it); everything else is short */
-        if (raw.Length > (raw.Contains("\"name\":\"model\"", StringComparison.Ordinal) ? 2_200_000 : raw.StartsWith("{\"t\":\"appLine\"", StringComparison.Ordinal) ? 1_048_576 : raw.Contains("\"name\":\"tg\"", StringComparison.Ordinal) ? 70000 : 20000)) return;
+        /* the abilities agents get, made once per catalog; an answer to an agent's question */
+        if (raw.StartsWith("{\"t\":\"agents-manifest\"", StringComparison.Ordinal)) { if (raw.Length > 4_000_000) return; }
+        else if (raw.StartsWith("{\"t\":\"agent-answer\"", StringComparison.Ordinal)) { if (raw.Length > 1_048_576) return; }
+        else if (raw.Length > (raw.Contains("\"name\":\"model\"", StringComparison.Ordinal) ? 2_200_000 : raw.StartsWith("{\"t\":\"appLine\"", StringComparison.Ordinal) ? 1_048_576 : raw.Contains("\"name\":\"tg\"", StringComparison.Ordinal) ? 70000 : 20000)) return;
         JsonObject? m;
         try { m = JsonNode.Parse(raw) as JsonObject; }
         catch (JsonException) { return; }
@@ -246,6 +300,18 @@ internal sealed class AskWindow : Form
         if (t == "appClose") { if (_links.Remove(S(m, "id"), out var gone)) gone.Dispose(); return; }
         if (t == "voice") { VoiceSwitch(m["on"] is JsonValue on && on.TryGetValue<bool>(out var b) && b); return; }
         if (t == "error") { AskLog.Write("page: " + new string(S(m, "text").Where(c => !char.IsControl(c)).Take(300).ToArray())); return; }
+        if (t == "agents-ready")
+        {
+            _pageReady = true;
+            while (_forPage.Count > 0) Post(_forPage.Dequeue());
+        }
+        if (t == "agents-manifest") { AskLog.Write($"appdoor: abilities made ({S(m, "json").Length:N0} chars)"); AppDoorHost.Manifest(S(m, "json")); return; }
+        if (t == "agent-answer")
+        {
+            if (m["id"] is JsonValue iv && iv.TryGetValue<long>(out var aid)) AppDoorHost.Answered(aid, m["ok"] is JsonValue okv && okv.TryGetValue<bool>(out var aok) && aok, S(m, "result"));
+            if (!_shown) { _idle.Stop(); _idle.Start(); }
+            return;
+        }
         if (t == "phone") { _phoneOn = m["on"] is JsonValue pv && pv.TryGetValue<bool>(out var pb) && pb; AskLog.Write(_phoneOn ? "phone: answering" : "phone: off"); return; }
         if (t != "call") return;
         /* the phone's long wait for messages is not work in progress: it is always there while the phone is on */
@@ -256,6 +322,7 @@ internal sealed class AskWindow : Form
         switch (S(m, "name"))
         {
             case "registry": Reply(id, true, Registry()); return;
+            case "agentCatalog": Reply(id, true, AppDoorHost.CatalogForPage()); return;
             case "status": Reply(id, true, Status()); return;
             case "run": _ = RunAsync(id, args); return;
             case "measure": Reply(id, true, Measure()); return;
@@ -602,8 +669,11 @@ internal sealed class AskWindow : Form
     }
 
     // ---- the approval strip: VeraXfer's own controls, outside the page ---------------------------------------------------
-    // One start at a time. Run counts only once this window has been the one in front for AgentApproval.ArmDelay (a key or
+    // One start at a time. Run counts only once this window has been the one in front for ArmDelay (a key or
     // click meant for something else can't land on it); Esc or 60 s is Not now.
+
+    /// <summary>How long the window must have been in front before Run counts.</summary>
+    private static readonly TimeSpan ArmDelay = TimeSpan.FromSeconds(1.5);
 
     private sealed record Waiting(AgentAction Action, TaskCompletionSource<bool> Answer);
     private readonly Queue<Waiting> _waitingOk = new();
@@ -703,7 +773,7 @@ internal sealed class AskWindow : Form
         {
             var front = IsHandleCreated && GetForegroundWindow() == Handle;
             _frontSince = front ? _frontSince ?? DateTime.UtcNow : null;
-            _armed = _frontSince is { } since && DateTime.UtcNow - since >= AgentApproval.ArmDelay;
+            _armed = _frontSince is { } since && DateTime.UtcNow - since >= ArmDelay;
             if (_stripRun.Enabled != _armed) _stripRun.Enabled = _armed;
             /* nobody answered: no */
             if ((DateTime.UtcNow - _showingAt).TotalSeconds >= 60) Answer(false);

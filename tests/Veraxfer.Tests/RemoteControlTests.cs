@@ -76,6 +76,7 @@ internal sealed class InTheMiddle(Identity own, int to)
     }, ct);
 }
 
+[Collection(AppDataCollection.Name)]
 public sealed class RemoteControlTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("vx-remote-").FullName;

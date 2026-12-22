@@ -256,6 +256,7 @@ internal sealed partial class MainForm : Form
         {
             using var dlg = new SettingsDialog(_manager, _store);
             dlg.ShowDialog(this);
+            AppDoorHost.Sync();
             ApplyUnits();
             if (dlg.WatchFoldersChanged) StartWatchFolders();
         };
@@ -1233,6 +1234,7 @@ internal sealed partial class MainForm : Form
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         SystemEvents.SessionSwitch -= OnSessionSwitch;
         _pipeCts.Cancel();
+        AppDoorHost.Close();
         _clipboard?.Dispose();
         // Pausing flushes and checkpoints, so everything resumes next time. Give it up to 3 s.
         var running = _manager.Jobs.Select(j => j.Running).OfType<Task>().ToArray();

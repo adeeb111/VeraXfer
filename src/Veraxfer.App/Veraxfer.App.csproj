@@ -25,6 +25,11 @@
     <None Include="assets\fonts\OFL-Barlow.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
+    <!-- AppDoor (MindBot appdoor/native, Apache-2.0), pinned in AppDoor\APPDOOR-PIN.txt: beside VeraXfer.exe, never packed inside it -->
+    <None Include="AppDoor\appdoor.dll" Link="appdoor.dll" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <None Include="AppDoor\LICENSE-AppDoor.txt" Link="LICENSE-AppDoor.txt" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Veraxfer.Delivery\Veraxfer.Delivery.csproj" />
     <ProjectReference Include="..\Veraxfer.Cli\Veraxfer.Cli.csproj" />
     <ProjectReference Include="..\Veraxfer.Remote\Veraxfer.Remote.csproj" />

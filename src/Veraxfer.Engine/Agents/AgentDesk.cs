@@ -162,7 +162,7 @@ public sealed class AgentDesk
         catch (AgentRefusedException ex) { return AgentResult.Fail(ex.Message); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return AgentResult.Fail("stopped"); }
         /* Never throws for the caller: an error after the yes (a path refused by the engine, a store that couldn't be written)
-           comes back as text, so the pipe, MCP and Ask always get an answer. */
+           comes back as text, so AppDoor, the Terminal and Ask always get an answer. */
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or NotSupportedException or FormatException or JsonException)
         {
             return AgentResult.Fail("VeraXfer couldn't do it: " + ex.Message);

@@ -1,2 +1,4 @@
 # The Ask page is pinned by a hash of its bytes (tools/ask/build.mjs --check): never change its line endings.
 src/Veraxfer.App/assets/ask/** -text
+# AppDoor is pinned by a hash of its bytes (AppDoor/APPDOOR-PIN.txt): never change its line endings.
+src/Veraxfer.App/AppDoor/** -text

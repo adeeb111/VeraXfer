@@ -127,12 +127,53 @@ async function fromPhone(text: string, bot: any): Promise<string> {
   return t || 'I have nothing to say to that.';
 }
 
+/* ---------------------------------------------------------------- AI agents, through AppDoor
+   AppDoor (appdoor.dll in VeraXfer) carries the agents: the connection, the settings, its one yes card and the record. This
+   page makes what agents may do from VeraXfer's commands (MindBot's abilitiesOf: 'agents-manifest') and answers ask and
+   status ('agent-call' -> agentCalls -> 'agent-answer'). VeraXfer's own commands are run by VeraXfer, after AppDoor's yes.
+   The card in VeraXfer's look: its name, icon, indigo and font, and Allow counting only after 1.5 s. */
+const BRAND = { name: 'VeraXfer', accent: '#5B5BF7', icon: 'exe', theme: 'light', font: 'Barlow SemiBold', arm_ms: 1500 };
+async function agentsManifest() {
+  const c = await call('agentCatalog', {}, 30000);
+  if (!c.ok || !c.data || !Array.isArray(c.data.commands)) return;
+  const { abilitiesOf } = await import('../mindbot/agents.js');
+  const manifest = abilitiesOf({ app: 'veraxfer', version: String(c.data.version || '1'), title: 'VeraXfer', catalog: c.data.commands, ask: true, status: true, from: 'VeraXfer\'s transfers, servers and history', dataClass: 'general', brand: BRAND });
+  tell({ t: 'agents-manifest', json: JSON.stringify(manifest) });
+}
+/* an agent's question, answered as the phone's are: looking only; anything that would start a transfer is the agent's to call */
+function agentsListen(bot: any, registry: Msg) {
+  if (!wv) return;
+  wv.addEventListener('message', async (e: MessageEvent) => {
+    let m: Msg; try { m = JSON.parse(e.data); } catch { return; }
+    if (m.t !== 'agent-call') return;
+    let out: { ok: boolean; result: unknown };
+    try {
+      const { agentCalls } = await import('../mindbot/agents.js');
+      const calls = agentCalls({
+        title: 'VeraXfer',
+        ask: async (q: string) => {
+          const r = await bot.respond(q, {});
+          if (r?.kind === 'plan' || r?.kind === 'shell' || r?.kind === 'written') return { kind: 'none', text: 'That would start something. Use the download, send or fetch ability: VeraXfer asks the person there.' } as any;
+          return r;
+        },
+        status: async () => ({ ready: true, note: `${(registry.servers || []).length} servers, ${(registry.transfers || []).length} transfers` }),
+      });
+      out = await calls({ tool: String(m.tool || ''), args: m.args && typeof m.args === 'object' ? m.args : {} });
+    } catch (x) { out = { ok: false, result: String((x as Error)?.message ?? x).slice(0, 300) }; }
+    tell({ t: 'agent-answer', id: m.id, ok: out.ok, result: typeof out.result === 'string' ? out.result : JSON.stringify(out.result) });
+  });
+}
+
 /* ---------------------------------------------------------------- the window */
 (async () => {
   const reg = await call('registry', {}, 30000);
   const registry: Msg = reg.ok ? reg.data : { servers: [], files: [], transfers: [] };
   let files: string[] = registry.files || [];
   const ab = askBot({ mindbot, registry, bridge, docs: (q: string) => docsFor(q, files) });
+  /* agents first: a page opened hidden for them never draws, so what follows may wait for a frame that never comes */
+  agentsListen(ab.bot, registry);
+  tell({ t: 'agents-ready' });
+  void agentsManifest().catch(oops);
   /* models: offline until one is picked in the list; VeraXfer holds the keys and makes the calls */
   const models = new Models({ call: async ({ provider, base, path, body }: Msg) => {
     const r = await call('model', { provider, base: base ?? '', path, body: body ?? null }, 310000);

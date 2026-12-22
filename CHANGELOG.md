@@ -26,10 +26,11 @@
 
 **AI apps and agents** (off by default)
 - AI apps on this PC (Claude, VS Code and others that use MCP) can list transfers, servers and history, and download, send, fetch, pause and resume. Settings › AI apps and agents: Off, Look only, or Look and act.
-- Each download or transfer they start waits for your yes. The question opens without taking the keyboard, and Allow works only after it has been in front of you for 1.5 seconds, so a key meant for another window never says yes.
+- Agents come in through AppDoor, MindBot's door for agents (appdoor.dll, beside VeraXfer.exe). Each download or transfer they start waits for your yes on AppDoor's card, in VeraXfer's colours and font. The card opens without taking the keyboard, and Allow counts only after it has been in front of you for 1.5 seconds, so a key meant for another window never says yes. AppDoor keeps a record of each call.
+- Agents can ask Ask a question and see its status. Ask opens out of sight for that and closes again after 3 quiet minutes.
 - Downloads go to your default folder. Files are sent only from there, and only to servers you added. On this PC only: no port, nothing over the network.
 - Settings › Copy setup for an AI app gives the lines to paste. The app runs `VeraXfer.exe --mcp`.
-- One program for people and agents: VeraXfer.exe opens the window, and the same file runs commands in a terminal (`VeraXfer queue`, `VeraXfer get <url>`, `VeraXfer --help`) with the same tools and the same yes as agents. There is no `vxcli.exe` or `VeraXferRemote.exe` any more; remote control runs as a second VeraXfer.exe process, still with no reach into your passwords or transfers.
+- One program for people and agents: VeraXfer.exe opens the window, and the same file runs commands in a terminal (`VeraXfer queue`, `VeraXfer get <url>`, `VeraXfer --help`) through AppDoor, with the same tools and the same yes as agents. Exit codes are as before: 12 when you didn't allow it. There is no `vxcli.exe` or `VeraXferRemote.exe` any more; remote control runs as a second VeraXfer.exe process, still with no reach into your passwords or transfers.
 - `VeraXfer deliver <url> --server <name> --sha256 <hash>`: download, check the SHA-256, deliver to your servers, check it there, and keep the copy it replaces. Nothing reaches a server unless the download matched. Agents can do the same with the download tool's `servers`.
 
 **Terminal**

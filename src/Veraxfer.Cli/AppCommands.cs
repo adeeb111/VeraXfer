@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -6,10 +5,10 @@ using Veraxfer.Engine.Agents;
 using Veraxfer.Engine.Terminal;
 
 /// <summary>
-/// veraxfer's commands that work on the running VeraXfer: its list, history, servers and speed limit. Each is one of the tools
-/// AI agents use over MCP (AgentDesk), sent over the same pipe, which only this Windows user can open. So the terminal gets
-/// exactly what agents get, under the same rules: off until allowed in VeraXfer, and anything that starts or ends a transfer
-/// waits for a yes on VeraXfer's own screen unless "ask first" was turned off there.
+/// veraxfer's commands that work on the running VeraXfer: its list, history, servers and speed limit. Each is one of the
+/// abilities AI agents use, called through AppDoor the way an agent calls it (<see cref="AppDoorClient"/>). So the terminal
+/// gets exactly what agents get, under the same rules: off until allowed in VeraXfer, and anything that starts or ends a
+/// transfer waits for the person's yes on AppDoor's card.
 /// </summary>
 internal static class AppCommands
 {
@@ -38,19 +37,11 @@ internal static class AppCommands
         TimeSpan? age = null;
         if (One("--last") is { } last && (age = VxCommands.ParseAge(last)) == null) return Wrong("--last is like 24h, 7d or 30m.");
 
-        var pipe = AgentPipe.Name(Process.GetCurrentProcess().SessionId);
-        var probe = await AgentPipe.SendAsync(pipe, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(10), CancellationToken.None);
-        switch (probe.Outcome)
-        {
-            case PipeOutcome.Busy:
-                return Say(json, VxCommands.Busy, BusyText);
-            case PipeOutcome.NotRunning when !flags.Contains("--start"):
-                return Say(json, VxCommands.NotRunning, "VeraXfer isn't running. Open it, or add --start.");
-            case PipeOutcome.NotRunning:
-                if (!await StartAsync(pipe)) return Say(json, VxCommands.NotRunning, "VeraXfer didn't start.");
-                probe = await AgentPipe.SendAsync(pipe, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(10), CancellationToken.None);
-                break;
-        }
+        /* AppDoor's helper opens VeraXfer when it isn't running; a script asks for that with --start */
+        var starting = !Running();
+        if (starting && !flags.Contains("--start")) return Say(json, VxCommands.NotRunning, "VeraXfer isn't running. Open it, or add --start.");
+        using var door = await AppDoorClient.OpenAsync();
+        if (door == null) return Say(json, VxCommands.NotRunning, "VeraXfer didn't answer.");
 
         async Task<Reply> Call(string tool, JsonObject a, bool stoppable = true)
         {
@@ -59,15 +50,17 @@ internal static class AppCommands
             if (stoppable) Console.CancelKeyPress += h;
             try
             {
-                var r = await AgentPipe.SendAsync(pipe, new JsonObject { ["call"] = tool, ["args"] = a }, CallLimit, stop.Token);
-                return r.Outcome switch
+                /* AppDoor takes a list as one line, its parts separated by commas */
+                foreach (var (k, v) in a.ToList())
+                    if (v is JsonArray list) a[k] = string.Join(",", list.Select(x => x?.GetValue<string>()));
+                /* VeraXfer's door opens some seconds after its window (longer when its abilities are made anew) */
+                var until = DateTime.UtcNow + StartWait;
+                while (true)
                 {
-                    PipeOutcome.Busy => new Reply(false, BusyText, VxCommands.Busy),
-                    PipeOutcome.NotRunning => new Reply(false, "VeraXfer isn't running any more.", VxCommands.NotRunning),
-                    PipeOutcome.NoAnswer => new Reply(false, "VeraXfer didn't answer."),
-                    _ => new Reply(r.Answer!["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var b) && b,
-                        r.Answer["text"] is JsonValue t && t.TryGetValue<string>(out var text) ? text : ""),
-                };
+                    var r = await door.CallAsync(tool, a, CallLimit, stop.Token);
+                    if (r.Exit != VxCommands.NotRunning || DateTime.UtcNow > until) return new Reply(r.Ok, r.Exit == VxCommands.NotRunning ? "VeraXfer isn't open." : r.Text, r.Exit, r.Stopped);
+                    await Task.Delay(500, stop.Token);
+                }
             }
             catch (OperationCanceledException) { return new Reply(false, "stopped", VxCommands.Paused, Stopped: true); }
             finally { if (stoppable) Console.CancelKeyPress -= h; }
@@ -115,12 +108,20 @@ internal static class AppCommands
         {
             case "tools":
             {
-                if (probe.Answer == null) return Say(json, VxCommands.Failed, "VeraXfer didn't answer.");
-                var tools = probe.Answer["tools"] as JsonArray ?? new JsonArray();
-                /* off is "not allowed", as for every other command */
+                var listed = await door.ToolsAsync();
+                /* none listed: off, or VeraXfer's door not open yet (AppDoor's own control tool tells which) */
+                for (var until = DateTime.UtcNow + StartWait; listed != null && !listed.Any(x => AgentDesk.Tools.Any(t => t.Name == x?["name"]?.GetValue<string>())) && DateTime.UtcNow < until;)
+                {
+                    if ((await door.CallAsync("appdoor_control", new JsonObject { ["action"] = "jobs" }, TimeSpan.FromSeconds(10), CancellationToken.None)).Exit != VxCommands.NotRunning) break;
+                    await Task.Delay(500);
+                    listed = await door.ToolsAsync();
+                }
+                if (listed == null) return Say(json, VxCommands.Failed, "VeraXfer didn't answer.");
+                /* only VeraXfer's own, as AppDoor lists them for an agent now; off is "not allowed", as for every other command */
+                var tools = AgentDesk.Tools.Where(t => listed.Any(x => x?["name"]?.GetValue<string>() == t.Name)).ToList();
                 if (tools.Count == 0) return Say(json, VxCommands.NotAllowed, "AI apps are turned off in VeraXfer. Turn them on in Settings, under AI apps and agents.");
-                if (json) { Console.WriteLine(tools.ToJsonString()); return Ok; }
-                foreach (var t in tools) Console.WriteLine($"{t!["name"]}\t{(t["acts"] is JsonValue a && a.TryGetValue<bool>(out var acts) && acts ? "acts" : "looks")}\t{t["description"]}");
+                if (json) { Console.WriteLine(new JsonArray(tools.Select(t => (JsonNode?)new JsonObject { ["name"] = t.Name, ["acts"] = t.Needs == AgentLevel.Act, ["description"] = t.Description }).ToArray()).ToJsonString()); return Ok; }
+                foreach (var t in tools) Console.WriteLine($"{t.Name}\t{(t.Needs == AgentLevel.Act ? "acts" : "looks")}\t{t.Description}");
                 return Ok;
             }
             case "queue":
@@ -197,7 +198,8 @@ internal static class AppCommands
         return Wrong($"Unknown command '{command}'.");
     }
 
-    private const string BusyText = "VeraXfer is busy with other calls (4 at once). Try again in a moment.";
+    /// <summary>How long a call keeps trying while a VeraXfer that is starting opens its door.</summary>
+    private static readonly TimeSpan StartWait = TimeSpan.FromSeconds(30);
 
     private static JsonNode? Parsed(string text)
     {
@@ -218,17 +220,11 @@ internal static class AppCommands
         return Usage;
     }
 
-    /// <summary>Opens VeraXfer's window (this same program), minimized, and waits up to 20 s for it to answer.</summary>
-    private static async Task<bool> StartAsync(string pipe)
+    /// <summary>Whether VeraXfer's window runs in this Windows session (its single-instance lock is held).</summary>
+    private static bool Running()
     {
-        if (Environment.ProcessPath is not { } exe) return false;
-        try { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Minimized, WorkingDirectory = AppContext.BaseDirectory })?.Dispose(); }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }
-        for (var i = 0; i < 40; i++)
-        {
-            await Task.Delay(500);
-            if ((await AgentPipe.SendAsync(pipe, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(5), CancellationToken.None)).Outcome != PipeOutcome.NotRunning) return true;
-        }
-        return false;
+        if (!Mutex.TryOpenExisting("Local\\VeraXfer.SingleInstance", out var m)) return false;
+        m.Dispose();
+        return true;
     }
 }

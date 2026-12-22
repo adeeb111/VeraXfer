@@ -1,0 +1,5 @@
+AppDoor, from MindBot (github.com/adeeb111/MindBot): appdoor.dll built from appdoor/native, and appdoor/native/csharp/AppDoor.cs. Apache-2.0.
+commit 01211ab
+88003bf15651b6a954c8b9ebd255f8ad346651897179932e04fc6efb79e2803b  appdoor.dll
+9a792db71eab3c6a65a4b34f767121c46131a6dd51ca46fb71f9e86140a21dbe  AppDoor.cs
+To update: build appdoor.dll in that checkout (cargo build --release in appdoor/native), copy both files here, and write the new commit and hashes above.

@@ -5,7 +5,7 @@ using Veraxfer.Engine.Jobs;
 namespace Veraxfer.Engine.Terminal;
 
 /// <summary>
-/// The commands on the running VeraXfer, one list for veraxfer (AppCommands, over the pipe) and the Terminal (Shell, through
+/// The commands on the running VeraXfer, one list for veraxfer (AppCommands, through AppDoor) and the Terminal (Shell, through
 /// AgentDesk): each is one of the tools AI agents use, under the same rules. Their help, exit codes and the plain-text forms
 /// of the tools' answers live here so both say the same.
 /// </summary>

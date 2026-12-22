@@ -5,6 +5,7 @@ using Veraxfer.Engine.Agents;
 using Veraxfer.Engine.Delivery;
 using Veraxfer.Engine.Jobs;
 using Veraxfer.Engine.Store;
+using Veraxfer.Engine.Terminal;
 using Xunit;
 
 namespace Veraxfer.Tests;
@@ -348,135 +349,95 @@ public sealed class AgentTests : IDisposable
             Assert.False((await desk.CallAsync(tool, args, default)).Ok, tool);
     }
 
-    // ---- MCP -------------------------------------------------------------------------------------------------------------
+    // ---- AppDoor: what agents are given, and what veraxfer makes of AppDoor's answers ---------------------------------------
 
-    private static Task<List<JsonObject>> Mcp(string input, Func<JsonObject, CancellationToken, Task<JsonObject?>> ask) =>
-        Mcp(input, async (r, ct) => await ask(r, ct) is { } a ? new PipeReply(PipeOutcome.Answered, a) : new PipeReply(PipeOutcome.NotRunning), null);
-
-    private static async Task<List<JsonObject>> Mcp(string input, Func<JsonObject, CancellationToken, Task<PipeReply>> ask, Func<CancellationToken, Task<bool>>? open)
+    [Fact]
+    public void Appdoor_is_the_pinned_build()
     {
-        var output = new StringWriter();
-        await new McpServer(ask, "test", open).RunAsync(new MemoryStream(Encoding.UTF8.GetBytes(input)), output, default);
-        return output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => (JsonObject)JsonNode.Parse(l)!).ToList();
+        var root = InputBoundsTests.FindRepoRoot();
+        Assert.NotNull(root);
+        var dir = Path.Combine(root!, "src", "Veraxfer.App", "AppDoor");
+        var pins = File.ReadAllLines(Path.Combine(dir, "APPDOOR-PIN.txt")).Select(l => l.Split("  ")).Where(p => p.Length == 2 && p[0].Length == 64).ToList();
+        Assert.Equal(new[] { "appdoor.dll", "AppDoor.cs" }, pins.Select(p => p[1]));
+        foreach (var p in pins)
+            Assert.Equal(p[0], Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(dir, p[1])))).ToLowerInvariant());
     }
 
     [Fact]
-    public async Task Speaks_mcp_and_a_bad_message_does_not_end_it()
+    public void The_catalog_is_every_tool_with_its_level_and_plain_inputs()
     {
-        var huge = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\",\"pad\":\"" + new string('x', McpServer.MaxMessage + 10) + "\"}";
-        var input = string.Join("\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}",
-            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
-            "not json",
-            huge,
-            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}",
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_servers\",\"arguments\":{}}}",
-            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"list_servers\",\"arguments\":[1]}}",
-            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"what\"}") + "\n";
-        var replies = await Mcp(input, (req, _) => Task.FromResult<JsonObject?>(req["list"] != null
-            ? new JsonObject { ["tools"] = new JsonArray(new JsonObject { ["name"] = "list_servers", ["description"] = "d", ["acts"] = false, ["inputSchema"] = new JsonObject { ["type"] = "object" } }) }
-            : new JsonObject { ["ok"] = true, ["text"] = "[]" }));
-        JsonObject Id(int n) => replies.Single(r => r["id"]?.GetValue<int>() == n);
-        Assert.Equal("2025-03-26", Id(1)["result"]!["protocolVersion"]!.GetValue<string>());
-        Assert.Equal(-32700, replies.Single(r => r["error"]?["code"]?.GetValue<int>() == -32700)["error"]!["code"]!.GetValue<int>());
-        Assert.Contains(replies, r => r["error"]?["code"]?.GetValue<int>() == -32600);
-        Assert.Equal("list_servers", Id(2)["result"]!["tools"]![0]!["name"]!.GetValue<string>());
-        Assert.True(Id(2)["result"]!["tools"]![0]!["annotations"]!["readOnlyHint"]!.GetValue<bool>());
-        Assert.False(Id(3)["result"]!["isError"]!.GetValue<bool>());
-        Assert.Equal(-32602, Id(4)["error"]!["code"]!.GetValue<int>());
-        Assert.Equal(-32601, Id(5)["error"]!["code"]!.GetValue<int>());
-        Assert.DoesNotContain(replies, r => r["id"]?.GetValue<int>() == 9);
-        Assert.Equal(7, replies.Count);
-    }
-
-    [Fact]
-    public async Task When_VeraXfer_is_not_open_the_agent_is_told()
-    {
-        var replies = await Mcp("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"list_servers\"}}\n",
-            (_, _) => Task.FromResult<JsonObject?>(null));
-        var result = replies.Single()["result"]!;
-        Assert.True(result["isError"]!.GetValue<bool>());
-        Assert.Contains("isn't open", result["content"]![0]!["text"]!.GetValue<string>());
-    }
-
-    [Fact]
-    public async Task The_pipe_carries_a_call_to_the_desk_and_back()
-    {
-        var desk = Desk(AgentLevel.Look);
-        var name = "VeraXfer.Agents.test." + Guid.NewGuid().ToString("N");
-        using var stop = new CancellationTokenSource();
-        var serving = AgentPipe.ServeAsync(name, desk, stop.Token);
-        var tools = (await AgentPipe.SendAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(10), default)).Answer;
-        Assert.Equal(desk.Allowed().Count, tools!["tools"]!.AsArray().Count);
-        var call = (await AgentPipe.SendAsync(name, new JsonObject { ["call"] = "list_servers", ["args"] = new JsonObject() }, TimeSpan.FromSeconds(10), default)).Answer;
-        Assert.True(call!["ok"]!.GetValue<bool>());
-        Assert.Contains("box", call["text"]!.GetValue<string>());
-        var bad = await AgentPipe.AnswerAsync("[1,2", desk, default);
-        Assert.False(bad["ok"]!.GetValue<bool>());
-        stop.Cancel();
-        await serving;
-        Assert.Equal(PipeOutcome.NotRunning, (await AgentPipe.SendAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(2), default)).Outcome);
-    }
-
-    [Fact]
-    public async Task A_call_that_was_sent_is_never_sent_again_and_busy_opens_nothing()
-    {
-        const string call = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"download\",\"arguments\":{}}}\n";
-        foreach (var (outcome, says) in new[] { (PipeOutcome.NoAnswer, "may still have done it"), (PipeOutcome.Busy, "busy") })
+        var commands = AgentCatalog.Commands();
+        Assert.Equal(AgentDesk.Tools.Select(t => t.Name), commands.Select(c => c!["name"]!.GetValue<string>()));
+        foreach (var c in commands)
         {
-            var sent = 0;
-            var opened = 0;
-            var replies = await Mcp(call, (_, _) => { sent++; return Task.FromResult(new PipeReply(outcome)); }, _ => { opened++; return Task.FromResult(true); });
-            Assert.Equal(1, sent);
-            Assert.Equal(0, opened);
-            Assert.Contains(says, replies.Single()["result"]!["content"]![0]!["text"]!.GetValue<string>());
+            var t = AgentDesk.Tools.Single(x => x.Name == c!["name"]!.GetValue<string>());
+            Assert.Equal(t.Needs == AgentLevel.Act ? "act" : "look", c!["needs"]!.GetValue<string>());
+            Assert.DoesNotContain("ACTS:", c["what"]!.GetValue<string>());
+            Assert.True(char.IsUpper(c["what"]!.GetValue<string>()[0]));
+            /* MindBot's ability ids keep only a-z, 0-9, _ and -: the tool's name must already be one */
+            Assert.Matches("^[a-z0-9_-]+$", t.Name);
+            foreach (var i in c["inputs"]!.AsArray())
+                Assert.Contains(i!["type"]!.GetValue<string>(), new[] { "text", "number", "file" });
         }
-        /* not running: opened, then sent (it never got there the first time) */
-        var tries = 0;
-        var opens = 0;
-        var ok = await Mcp(call, (_, _) => Task.FromResult(++tries == 1 ? new PipeReply(PipeOutcome.NotRunning) : new PipeReply(PipeOutcome.Answered, new JsonObject { ["ok"] = true, ["text"] = "done" })),
-            _ => { opens++; return Task.FromResult(true); });
-        Assert.Equal((2, 1), (tries, opens));
-        Assert.False(ok.Single()["result"]!["isError"]!.GetValue<bool>());
+        var download = commands.Single(c => c!["name"]!.GetValue<string>() == "download")!;
+        Assert.Equal("new_file", download["changes"]!.GetValue<string>());
+        Assert.Equal("uri", download["inputs"]!.AsArray().Single(i => i!["name"]!.GetValue<string>() == "url")!["format"]!.GetValue<string>());
     }
 
     [Fact]
-    public async Task A_caller_that_goes_away_closes_its_question()
+    public void Arguments_from_appdoor_are_the_tools_own_and_lists_come_from_commas()
     {
-        _manager.Settings.Agents = new AgentAccess { Level = AgentLevel.Act, AskFirst = true };
-        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var desk = new AgentDesk(_manager, step => Task.FromResult(step()), async (_, ct) =>
-        {
-            asked.TrySetResult();
-            try { await Task.Delay(Timeout.Infinite, ct); }
-            catch (OperationCanceledException) { closed.TrySetResult(); }
-            return false;
-        });
-        var name = "VeraXfer.Agents.test." + Guid.NewGuid().ToString("N");
-        using var stop = new CancellationTokenSource();
-        var serving = AgentPipe.ServeAsync(name, desk, stop.Token);
-        using var gone = new CancellationTokenSource();
-        var calling = AgentPipe.SendAsync(name, new JsonObject { ["call"] = "download", ["args"] = new JsonObject { ["url"] = "https://example.com/files/c.zip" } }, TimeSpan.FromMinutes(1), gone.Token);
-        await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        gone.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => calling);
-        await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Empty(_manager.Jobs);
-        stop.Cancel();
-        await serving;
+        var a = AgentCatalog.ArgsFor("download", "{\"url\":\"https://example.com/a.zip\",\"servers\":\"box, cloud\",\"_meta\":1,\"what\":2}")!.Value;
+        Assert.Equal("https://example.com/a.zip", a.GetProperty("url").GetString());
+        Assert.Equal(new[] { "box", "cloud" }, a.GetProperty("servers").EnumerateArray().Select(x => x.GetString()));
+        Assert.False(a.TryGetProperty("_meta", out _));
+        Assert.False(a.TryGetProperty("what", out _));
+        Assert.Null(AgentCatalog.ArgsFor("ask", "{}"));
+        Assert.Null(AgentCatalog.ArgsFor("nothing", "{}"));
     }
 
-    [WindowsFact]
-    public async Task A_window_that_closed_is_not_running_rather_than_silent()
+    [Theory]
+    [InlineData("APPROVAL_DENIED", VxCommands.Declined)]
+    [InlineData("APPROVAL_TIMEOUT", VxCommands.Declined)]
+    [InlineData("ASKING_PAUSED", VxCommands.Declined)]
+    [InlineData("ACCESS_DISABLED", VxCommands.NotAllowed)]
+    [InlineData("CAPABILITY_UNAVAILABLE", VxCommands.NotAllowed)]
+    [InlineData("DESTINATION_DENIED", VxCommands.NotAllowed)]
+    [InlineData("RATE_LIMITED", VxCommands.Busy)]
+    [InlineData("HOST_DISPOSED", VxCommands.NotRunning)]
+    public void Appdoor_refusals_keep_veraxfers_exit_codes(string code, int exit)
     {
-        var name = "VeraXfer.Agents.test." + Guid.NewGuid().ToString("N");
-        using var stop = new CancellationTokenSource();
-        var serving = AgentPipe.ServeAsync(name, Desk(AgentLevel.Look), stop.Token);
-        Assert.Equal(PipeOutcome.Answered, (await AgentPipe.SendAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(5), default)).Outcome);
-        stop.Cancel();
-        await serving;
-        Assert.Equal(PipeOutcome.NotRunning, (await AgentPipe.SendAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(2), default)).Outcome);
+        var r = AppDoorClient.Read((JsonObject)JsonNode.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"no\",\"data\":{\"appdoor_code\":\"" + code + "\"}}}")!);
+        Assert.False(r.Ok);
+        Assert.Equal(exit, r.Exit);
+    }
+
+    [Fact]
+    public void A_call_waiting_for_the_card_is_followed_as_a_job_to_its_end()
+    {
+        static JsonObject J(string s) => (JsonObject)JsonNode.Parse(s)!;
+        Assert.Equal("j1", AppDoorClient.JobOf(J("{\"id\":1,\"result\":{\"structuredContent\":{\"status\":\"waiting_for_yes\",\"job_id\":\"j1\"},\"isError\":false}}")));
+        Assert.Null(AppDoorClient.JobOf(J("{\"id\":1,\"result\":{\"structuredContent\":{\"result\":{\"id\":\"x\"}},\"isError\":false}}")));
+        var no = AppDoorClient.Ended(J("{\"state\":\"cancelled\",\"error\":{\"code\":\"APPROVAL_TIMEOUT\",\"message\":\"Nobody at the PC answered.\"}}"));
+        Assert.Equal((false, VxCommands.Declined), (no.Ok, no.Exit));
+        var done = AppDoorClient.Ended(J("{\"state\":\"completed\",\"answer\":{\"result\":{\"id\":\"t1\",\"state\":\"Queued\"}}}"));
+        Assert.True(done.Ok);
+        Assert.Equal("t1", JsonNode.Parse(done.Text)!["id"]!.GetValue<string>());
+        var failed = AppDoorClient.Ended(J("{\"state\":\"failed\",\"answer\":{\"error\":\"" + VxCommands.DeclinedText + "\"}}"));
+        Assert.Equal((false, VxCommands.Declined), (failed.Ok, failed.Exit));
+        var stopped = AppDoorClient.Ended(J("{\"state\":\"completed\",\"withheld\":{\"code\":\"STOPPED\",\"message\":\"stopped\"}}"));
+        Assert.Equal(VxCommands.NotAllowed, stopped.Exit);
+    }
+
+    [Fact]
+    public void An_answer_is_its_result_and_veraxfers_own_failure_keeps_its_text()
+    {
+        var ok = AppDoorClient.Read((JsonObject)JsonNode.Parse("{\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"[]\"}],\"isError\":false}}")!);
+        Assert.True(ok.Ok);
+        Assert.Equal("[]", ok.Text);
+        var no = AppDoorClient.Read((JsonObject)JsonNode.Parse("{\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"" + VxCommands.DeclinedText + "\"}],\"isError\":true}}")!);
+        Assert.False(no.Ok);
+        Assert.Equal(VxCommands.Declined, no.Exit);
     }
 
     [Fact]
@@ -487,11 +448,6 @@ public sealed class AgentTests : IDisposable
         var r = await refused.CallAsync("list_servers", None, default);
         Assert.False(r.Ok);
         Assert.Contains("the list changed", r.Text);
-        /* even an error the desk doesn't expect is answered on the pipe */
-        var odd = new AgentDesk(_manager, _ => throw new NullReferenceException("odd"), (_, _) => Task.FromResult(true));
-        var a = await AgentPipe.AnswerAsync("{\"call\":\"list_servers\",\"args\":{}}", odd, default);
-        Assert.False(a["ok"]!.GetValue<bool>());
-        Assert.Contains("odd", a["text"]!.GetValue<string>());
     }
 
     [Fact]
@@ -540,33 +496,5 @@ public sealed class AgentTests : IDisposable
         Assert.DoesNotContain("systemctl", r.Text);
         Assert.Equal(20, JsonNode.Parse((await desk.CallAsync("history", None, default)).Text)!.AsArray().Count);
         Assert.False((await desk.CallAsync("history", Args(new { since = "yesterday" }), default)).Ok);
-    }
-
-    [WindowsFact]
-    public async Task Every_place_taken_is_busy_not_closed()
-    {
-        var desk = Desk(AgentLevel.Look);
-        var name = "VeraXfer.Agents.test." + Guid.NewGuid().ToString("N");
-        using var stop = new CancellationTokenSource();
-        var serving = AgentPipe.ServeAsync(name, desk, stop.Token);
-        var held = new List<System.IO.Pipes.NamedPipeClientStream>();
-        try
-        {
-            for (var i = 0; i < AgentPipe.AtOnce; i++)
-            {
-                var c = new System.IO.Pipes.NamedPipeClientStream(".", name, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
-                await c.ConnectAsync(5000);
-                held.Add(c);
-            }
-            var r = await AgentPipe.SendAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(5), default);
-            Assert.Equal(PipeOutcome.Busy, r.Outcome);
-            Assert.False(r.Sent);
-        }
-        finally
-        {
-            foreach (var c in held) await c.DisposeAsync();
-            stop.Cancel();
-            await serving;
-        }
     }
 }

@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Veraxfer.Engine\Veraxfer.Engine.csproj" />
+    <InternalsVisibleTo Include="Veraxfer.Tests" />
   </ItemGroup>
 </Project>

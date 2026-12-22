@@ -39,8 +39,8 @@ internal static class Program
         if (args.Length > 0 && (args[0].StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)
                                 || (args.Length > 1 && args[1] == NativeHost.FirefoxId)))
             return NativeHost.Run(args);
-        /* Started by an AI app: VeraXfer's tools over stdin and stdout, passed to the open window. No window of its own. */
-        if (args.Length > 0 && args[0] == "--mcp") return McpHost.Run();
+        /* Started by an AI app: AppDoor's helper, which passes its messages to AppDoor in the open VeraXfer. No window of its own. */
+        if (args.Length > 0 && args[0] == "--mcp") return AppDoorHost.Helper();
 
         if (LeaveTheConsole(args)) return 0;
 
@@ -104,6 +104,14 @@ internal static class Program
         }
         FreeConsole();
         return false;
+    }
+
+    /// <summary>Whether VeraXfer's window runs in this Windows session.</summary>
+    public static bool IsRunning()
+    {
+        if (!Mutex.TryOpenExisting(MutexName, out var m)) return false;
+        m.Dispose();
+        return true;
     }
 
     /// <summary>Opens VeraXfer's window from this same program, as if from the Start menu: no console, no inherited handles.</summary>
