@@ -705,7 +705,7 @@ public sealed class ShellTests : IDisposable
     }
 
     [Fact]
-    public void Upload_and_verify_take_only_files_in_downloads_and_cd_keeps_the_disk_s_case()
+    public void Upload_and_verify_take_only_files_in_downloads()
     {
         var sh = NewShell();
         File.WriteAllText(Path.Combine(_scratch, "here.txt"), "x");
@@ -716,6 +716,12 @@ public sealed class ShellTests : IDisposable
         Assert.Equal(VxCommands.Failed, ex);
         Assert.Contains("only files in /downloads", o, StringComparison.Ordinal);
         Assert.Empty(_manager.Jobs);
+    }
+
+    [WindowsFact]
+    public void A_name_typed_in_another_case_is_found_and_keeps_the_disk_s_case()
+    {
+        var sh = NewShell();
         Directory.CreateDirectory(Path.Combine(_scratch, "Docs"));
         Assert.Equal("/data/Docs\n", Run(sh, "cd /data/docs; pwd -L").Out);
         File.WriteAllText(Path.Combine(_scratch, "Mixed.TXT"), "m");

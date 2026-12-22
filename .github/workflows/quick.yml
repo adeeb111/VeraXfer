@@ -52,5 +52,5 @@ jobs:
         run: |
           dotnet build src/Veraxfer.App/Veraxfer.App.csproj -c Release
           ./tests/smoke/smoke.ps1 -App "$PWD/src/Veraxfer.App/bin/Release/net10.0-windows/VeraXfer.exe" -Data "$env:RUNNER_TEMP/vxdata" -StartOnly
-      - name: Remote control and Web Capture tests
-        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --filter "FullyQualifiedName~RemoteControlTests|FullyQualifiedName~WebCaptureTests" --blame-hang-timeout 3m --logger "console;verbosity=normal"
+      - name: Tests of what only Windows does, remote control, Web Capture and flows
+        run: dotnet test tests/Veraxfer.Tests/Veraxfer.Tests.csproj -c Release --filter "FullyQualifiedName~RemoteControlTests|FullyQualifiedName~WebCaptureTests|FullyQualifiedName~FlowTests|FullyQualifiedName~AgentTests|FullyQualifiedName~ShellTests" --blame-hang-timeout 3m --logger "console;verbosity=normal"

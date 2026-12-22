@@ -461,6 +461,17 @@ public sealed class AgentTests : IDisposable
         Assert.Empty(_manager.Jobs);
         stop.Cancel();
         await serving;
+    }
+
+    [WindowsFact]
+    public async Task A_window_that_closed_is_not_running_rather_than_silent()
+    {
+        var name = "VeraXfer.Agents.test." + Guid.NewGuid().ToString("N");
+        using var stop = new CancellationTokenSource();
+        var serving = AgentPipe.ServeAsync(name, Desk(AgentLevel.Look), stop.Token);
+        Assert.Equal(PipeOutcome.Answered, (await AgentPipe.SendAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(5), default)).Outcome);
+        stop.Cancel();
+        await serving;
         Assert.Equal(PipeOutcome.NotRunning, (await AgentPipe.SendAsync(name, new JsonObject { ["list"] = true }, TimeSpan.FromSeconds(2), default)).Outcome);
     }
 
@@ -527,7 +538,7 @@ public sealed class AgentTests : IDisposable
         Assert.False((await desk.CallAsync("history", Args(new { since = "yesterday" }), default)).Ok);
     }
 
-    [Fact]
+    [WindowsFact]
     public async Task Every_place_taken_is_busy_not_closed()
     {
         var desk = Desk(AgentLevel.Look);
