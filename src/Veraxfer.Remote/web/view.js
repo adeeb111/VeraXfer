@@ -1,5 +1,6 @@
 'use strict';
 /* One remote screen inside a box: its picture, mouse, touch, keys and clipboard. The window shows several. */
+const SHAPES = new Set(['text', 'pointer', 'wait', 'progress', 'crosshair', 'nwse-resize', 'nesw-resize', 'ew-resize', 'ns-resize', 'move', 'not-allowed']);
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
 class RemoteScreen {
@@ -16,6 +17,9 @@ class RemoteScreen {
     this.pointer = { x: 0, y: 0 };
     this.pace = 33;
     this.acted = -Infinity;
+    this.heard = 0;
+    this.screens = 1;
+    this.showing = 0;
     this.canvas = box.appendChild(document.createElement('canvas'));
     this.canvas.tabIndex = 0;
     this.canvas.setAttribute('aria-label', 'The PC\'s screen');
@@ -25,7 +29,14 @@ class RemoteScreen {
     this.note = box.appendChild(document.createElement('p'));
     this.note.className = 'note';
     this.note.hidden = true;
+    this.strip = box.appendChild(document.createElement('p'));
+    this.strip.className = 'strip';
+    this.strip.setAttribute('role', 'status');
+    this.strip.textContent = 'A program running as administrator is in front there. Windows lets only that PC\'s own keyboard and mouse use it.';
+    this.strip.hidden = true;
     new ResizeObserver(() => this.place()).observe(box);
+    /* The PC says something at least every 3 seconds. Silence means the line is gone, though nobody said so: Wi-Fi lost, or this PC slept. */
+    setInterval(() => { if (this.live && this.live.readyState === 1 && performance.now() - this.heard > 12000) this.lost(); }, 2000);
     this.mouse();
     this.keys();
   }
@@ -36,14 +47,24 @@ class RemoteScreen {
     let opened = false, drawing = Promise.resolve();
     this.live = ws;
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => { opened = true; this.setPace(this.pace); };
+    ws.onopen = () => { opened = true; this.heard = performance.now(); this.setPace(this.pace); };
     ws.onmessage = e => {
+      this.heard = performance.now();
       if (typeof e.data === 'string') this.told(JSON.parse(e.data));
       else drawing = drawing.then(() => this.draw(e.data)).catch(() => ws.close());
     };
     ws.onclose = e => { if (this.live === ws) this.live = null; this.hooks.closed(opened, e.reason); };
   }
   close() { if (this.live) this.live.close(); }
+  /* A goodbye would wait for an answer that isn't coming. */
+  lost() {
+    const ws = this.live;
+    this.live = null;
+    ws.onmessage = ws.onclose = null;
+    ws.close();
+    this.hooks.closed(true, '');
+  }
+  nextScreen() { this.send({ t: 'screen', n: (this.showing + 1) % this.screens }); }
   send(m) { if (this.live && this.live.readyState === 1) this.live.send(JSON.stringify(m)); }
   act(m) {
     if (this.mode !== 'control') return;
@@ -58,7 +79,11 @@ class RemoteScreen {
     if (m.t === 'pointer') { this.pointer = m; this.place(); }
     else if (m.t === 'copied') this.hooks.copied(m.text, performance.now() - this.acted < 5000);
     else if (m.t === 'files') this.hooks.files(m.files);
+    else if (m.t === 'shape') this.canvas.style.cursor = SHAPES.has(m.shape) ? m.shape : 'default';
     else if (m.t === 'state') {
+      this.screens = m.screens || 1;
+      this.showing = m.showing || 0;
+      this.strip.hidden = !m.blocked;
       const hidden = m.state === 'hidden';
       if (!hidden) this.mode = m.state;
       this.may = m;
@@ -73,15 +98,23 @@ class RemoteScreen {
   async draw(data) {
     const v = new DataView(data), n = v.getUint32(0, true), w = v.getUint16(4, true), h = v.getUint16(6, true), count = v.getUint32(8, true);
     const at = [], making = [];
+    let moved = false;
     for (let i = 0, o = 12; i < count; i++) {
       const size = v.getUint32(o + 8, true);
       at.push([v.getUint16(o, true), v.getUint16(o + 2, true)]);
       making.push(createImageBitmap(new Blob([new Uint8Array(data, o + 12, size)], { type: 'image/jpeg' })));
       o += 12 + size;
+      moved = data.byteLength - o === 10;
     }
+    if (!count) moved = data.byteLength === 22;
     /* All pieces first, then all at once, so the picture never shows half an update. */
-    const ready = await Promise.all(making);
+    const ready = await Promise.all(making), o = data.byteLength - 10;
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; this.place(); }
+    /* What scrolled: a part of this picture moves first, then the new pieces go over it. */
+    if (moved) {
+      const [x, y, W, H, from] = [0, 2, 4, 6, 8].map(k => v.getUint16(o + k, true));
+      this.pen.drawImage(this.canvas, x, from, W, H, x, y, W, H);
+    }
     ready.forEach((b, i) => { this.pen.drawImage(b, at[i][0], at[i][1]); b.close(); });
     this.send({ t: 'shown', n });
   }
@@ -92,6 +125,7 @@ class RemoteScreen {
     this.x = w <= W ? (W - w) / 2 : Math.min(0, Math.max(W - w, this.x));
     this.y = h <= H ? (H - h) / 2 : Math.min(0, Math.max(H - h, this.y));
     c.style.transform = `translate(${this.x}px, ${this.y}px) scale(${s})`;
+    this.dot.hidden = this.pointer.x < 0;
     this.dot.style.left = this.x + this.pointer.x * w + 'px';
     this.dot.style.top = this.y + this.pointer.y * h + 'px';
   }

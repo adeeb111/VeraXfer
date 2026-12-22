@@ -36,6 +36,7 @@ h1 { font-size: 16px; font-weight: 600; }
 .dot { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border: 2px solid #fff; border-radius: 50%; background: rgba(91, 91, 247, .7); pointer-events: none; }
 .mouse .dot { display: none; }
 .note { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; text-align: center; background: rgba(11, 18, 32, .92); }
+.strip { position: absolute; left: 8px; right: 8px; bottom: 8px; width: fit-content; max-width: calc(100% - 16px); margin: 0 auto; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); pointer-events: none; }
 .drop::after { content: "Drop to send here"; position: absolute; inset: 8px; display: grid; place-items: center; border: 2px dashed #a5a5ff; border-radius: 8px; background: rgba(11, 18, 32, .8); font-size: 16px; }
 .offer { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-top: 1px solid var(--line); }
 .offer span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

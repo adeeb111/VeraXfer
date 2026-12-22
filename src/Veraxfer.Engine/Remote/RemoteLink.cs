@@ -4,8 +4,8 @@ using System.Text.Json;
 
 namespace Veraxfer.Engine.Remote;
 
-/// <summary>What a PC may do here. Files: "none", "folder" (downloads only) or "all". Network: "none", "devices" or "any".</summary>
-public sealed record RemoteRights(bool Control, bool Paste, bool Copy, string Files, bool Unwatched, string Network)
+/// <summary>What a PC may do here. Screens: all of them, not just the main one. Files: "none", "folder" (downloads only) or "all". Network: "none", "devices" or "any".</summary>
+public sealed record RemoteRights(bool Control, bool Paste, bool Copy, string Files, bool Unwatched, string Network, bool Screens = false)
 {
     /// <summary>What the question starts with: enough to work, and nothing beyond this PC.</summary>
     public static readonly RemoteRights Usual = new(true, true, true, "folder", true, "none");
@@ -13,7 +13,7 @@ public sealed record RemoteRights(bool Control, bool Paste, bool Copy, string Fi
 
     public string InWords => string.Join(", ", new[]
     {
-        "screen", Control ? "control" : "", Paste && Copy ? "clipboard" : Paste ? "paste in" : Copy ? "copy out" : "",
+        Screens ? "all screens" : "screen", Control ? "control" : "", Paste && Copy ? "clipboard" : Paste ? "paste in" : Copy ? "copy out" : "",
         Files switch { "all" => "all files", "folder" => "downloads folder", _ => "" }, Network switch { "any" => "whole network", "devices" => "routers", _ => "" },
     }.Where(w => w.Length > 0));
 }

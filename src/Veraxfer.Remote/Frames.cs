@@ -9,6 +9,14 @@ internal interface IScreen
     bool Grab(ref byte[] pixels, out int width, out int height);
     /// <summary>Where the pointer is, as parts of the width and height.</summary>
     (double X, double Y) Pointer { get; }
+    /// <summary>The screens this PC has, the main one first. Empty: only one.</summary>
+    IReadOnlyList<Area> Monitors => Array.Empty<Area>();
+    /// <summary>Which of them is shown.</summary>
+    int Showing { get => 0; set { } }
+    /// <summary>A place on the shown screen, as parts of all screens together.</summary>
+    (double X, double Y) OnDesk(double x, double y) => (x, y);
+    /// <summary>The pointer's shape, by the name a web page has for it.</summary>
+    string Shape => "default";
 }
 
 internal readonly record struct Area(int X, int Y, int W, int H);
@@ -42,6 +50,7 @@ internal sealed class FrameMaker
         int across = (w + Tile - 1) / Tile, down = (h + Tile - 1) / Tile;
         var dirty = new bool[across * down];
         var any = false;
+        Move? moved = null;
         if (w != _w || h != _h)
         {
             (_w, _h) = (w, h);
@@ -52,6 +61,7 @@ internal sealed class FrameMaker
         }
         else
         {
+            moved = Slide(w, h);
             for (var y = 0; y < h; y++)
             {
                 var at = y * w * 4;
@@ -65,6 +75,12 @@ internal sealed class FrameMaker
                     if (!_now.AsSpan(from, n).SequenceEqual(_sent.AsSpan(from, n))) dirty[i] = any = true;
                 }
             }
+        }
+        if (moved is { } m)
+        {
+            /* What moved there keeps the quality it had: it gets sharp with the rest, once things are still. */
+            any = true;
+            for (var t = m.Y / Tile; t <= (m.Y + m.H - 1) / Tile; t++) Array.Fill(_rough, true, t * across + m.X / Tile, (m.X + m.W - 1) / Tile - m.X / Tile + 1);
         }
         var sharp = false;
         if (any)
@@ -89,7 +105,7 @@ internal sealed class FrameMaker
         Parallel.For(0, areas.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 4) },
             i => pictures[i] = jpeg.Encode(_sent, w * 4, areas[i].X, areas[i].Y, areas[i].W, areas[i].H));
 
-        message = new byte[12 + pictures.Sum(p => p.Length + 12)];
+        message = new byte[12 + pictures.Sum(p => p.Length + 12) + (moved != null ? 10 : 0)];
         BinaryPrimitives.WriteUInt32LittleEndian(message, number);
         BinaryPrimitives.WriteUInt16LittleEndian(message.AsSpan(4), (ushort)w);
         BinaryPrimitives.WriteUInt16LittleEndian(message.AsSpan(6), (ushort)h);
@@ -103,7 +119,93 @@ internal sealed class FrameMaker
             pictures[i].CopyTo(message, o + 4);
             o += 4 + pictures[i].Length;
         }
+        /* At the end, and done first by the viewer: this part of the picture it already has, from another height. */
+        if (moved is { } s) foreach (var v in new[] { s.X, s.Y, s.W, s.H, s.From }) { BinaryPrimitives.WriteUInt16LittleEndian(message.AsSpan(o), (ushort)v); o += 2; }
         return Result.Update;
+    }
+
+    private readonly record struct Move(int X, int Y, int W, int H, int From);
+    private ulong[] _rowsNow = Array.Empty<ulong>(), _rowsSent = Array.Empty<ulong>();
+
+    /// <summary>
+    /// A page that scrolled is the picture the viewer has, at another height. Found by rows that are the same somewhere else;
+    /// then only what came into view has to be sent. A wrong guess costs time, never a wrong picture: what is compared
+    /// afterwards is the viewer's picture as it is after the move.
+    /// </summary>
+    private Move? Slide(int w, int h)
+    {
+        /* The columns that changed much; a clock somewhere else doesn't count. */
+        var across = (w + Tile - 1) / Tile;
+        var changed = new int[across];
+        for (var y = 2; y < h; y += 5)
+        {
+            var at = y * w * 4;
+            if (_now.AsSpan(at, w * 4).SequenceEqual(_sent.AsSpan(at, w * 4))) continue;
+            for (var t = 0; t < across; t++)
+            {
+                int from = at + t * Tile * 4, n = Math.Min(Tile, w - t * Tile) * 4;
+                if (!_now.AsSpan(from, n).SequenceEqual(_sent.AsSpan(from, n))) changed[t]++;
+            }
+        }
+        var most = changed.Max();
+        if (most * 5 < 100) return null;
+        int first = Array.FindIndex(changed, c => c * 4 >= most), last = Array.FindLastIndex(changed, c => c * 4 >= most);
+        int x = first * Tile, edge = Math.Min(w, (last + 1) * Tile);
+        /* A window's edge is hardly ever a tile's edge: to the pixel, or the still border beside it hides the move. */
+        int left = edge, right = x;
+        for (var y = 2; y < h; y += 5)
+        {
+            var pixelsNow = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(_now.AsSpan((y * w + x) * 4, (edge - x) * 4));
+            var pixelsSent = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(_sent.AsSpan((y * w + x) * 4, (edge - x) * 4));
+            var same = pixelsNow.CommonPrefixLength(pixelsSent);
+            if (same == pixelsNow.Length) continue;
+            left = Math.Min(left, x + same);
+            var k = pixelsNow.Length;
+            while (k > right - x && pixelsNow[k - 1] == pixelsSent[k - 1]) k--;
+            right = Math.Max(right, x + k);
+        }
+        if (right - left < 32) return null;
+        x = left;
+        var wide = right - left;
+        if (_rowsNow.Length != h) (_rowsNow, _rowsSent) = (new ulong[h], new ulong[h]);
+        var where = new Dictionary<ulong, int>(h);
+        for (var y = 0; y < h; y++)
+        {
+            var at = (y * w + x) * 4;
+            _rowsNow[y] = Mark(_now.AsSpan(at, wide * 4));
+            _rowsSent[y] = Mark(_sent.AsSpan(at, wide * 4));
+            /* A row that is there twice (blank paper) says nothing about where it came from. */
+            where[_rowsSent[y]] = where.ContainsKey(_rowsSent[y]) ? -1 : y;
+        }
+        var votes = new Dictionary<int, int>();
+        for (var y = 0; y < h; y++)
+            if (_rowsNow[y] != _rowsSent[y] && where.TryGetValue(_rowsNow[y], out var from) && from >= 0)
+                votes[from - y] = votes.GetValueOrDefault(from - y) + 1;
+        if (votes.Count == 0) return null;
+        var (by, count) = votes.MaxBy(v => v.Value);
+        if (count < 16 || by == 0) return null;
+        int best = 0, end = 0, run = 0;
+        for (var y = Math.Max(0, -by); y < Math.Min(h, h - by); y++)
+        {
+            run = _rowsNow[y] == _rowsSent[y + by] ? run + 1 : 0;
+            if (run > best) (best, end) = (run, y + 1);
+        }
+        if (best < 64) return null;
+        var m = new Move(x, end - best, wide, best, end - best + by);
+        /* The same move in our own copy of what the viewer has, in the order that never reads a row already written over. */
+        for (var i = 0; i < m.H; i++)
+        {
+            var row = by > 0 ? i : m.H - 1 - i;
+            Buffer.BlockCopy(_sent, ((m.From + row) * w + x) * 4, _sent, ((m.Y + row) * w + x) * 4, wide * 4);
+        }
+        return m;
+    }
+
+    private static ulong Mark(ReadOnlySpan<byte> row)
+    {
+        ulong h = 0x9E3779B97F4A7C15;
+        foreach (var v in System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(row)) h = (System.Numerics.BitOperations.RotateLeft(h, 23) ^ v) * 0xFF51AFD7ED558CCD;
+        return h;
     }
 
     /// <summary>Neighbouring tiles become one picture: along the row first, then rows of the same shape, up to 256 pixels high.</summary>

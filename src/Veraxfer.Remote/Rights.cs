@@ -11,10 +11,11 @@ namespace Veraxfer.Remote;
 /// <param name="Files">"none", "folder" (the downloads folder and nothing outside it) or "all".</param>
 /// <param name="Unwatched">Transfers go on when its window with the screen is closed.</param>
 /// <param name="Network">"none", "devices" (SSH, Telnet, FTP on private addresses) or "any".</param>
-internal sealed record Rights(bool Control, bool Paste, bool Copy, string Files, bool Unwatched, string Network)
+/// <param name="Screens">Every screen of this PC, not just the main one. A PC allowed before this existed doesn't have it.</param>
+internal sealed record Rights(bool Control, bool Paste, bool Copy, string Files, bool Unwatched, string Network, bool Screens = false)
 {
     public static readonly Rights Look = new(false, false, false, "none", false, "none");
-    public static readonly Rights Everything = new(true, true, true, "all", true, "any");
+    public static readonly Rights Everything = new(true, true, true, "all", true, "any", true);
 
     /// <summary>Anything unknown means no.</summary>
     public Rights Strict() => this with { Files = Files is "folder" or "all" ? Files : "none", Network = Network is "devices" or "any" ? Network : "none" };

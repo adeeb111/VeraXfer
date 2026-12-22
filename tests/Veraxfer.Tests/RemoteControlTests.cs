@@ -19,6 +19,8 @@ internal sealed class TestScreen(int w, int h) : IScreen
     public int SquareX { get; set; } = 10;
     public bool Hidden { get; set; }
     public (double X, double Y) Pointer { get; set; }
+    public IReadOnlyList<Area> Monitors { get; set; } = Array.Empty<Area>();
+    public int Showing { get; set; }
 
     public bool Grab(ref byte[] pixels, out int width, out int height)
     {
@@ -439,6 +441,86 @@ public sealed class RemoteControlTests : IDisposable
         Assert.Equal(WebSocketState.Open, first.State);
         _host.Disconnect();
         while ((await HearAsync(first)).Type != WebSocketMessageType.Close) { }
+    }
+
+    private static async Task<string> EndOfAsync(WebSocket ws)
+    {
+        while ((await HearAsync(ws)).Type != WebSocketMessageType.Close) { }
+        return ws.CloseStatusDescription ?? "";
+    }
+
+    [Fact]
+    public async Task Stop_says_so_and_a_window_that_tries_by_itself_stays_out_until_you_connect_again()
+    {
+        var (_, key) = _devices.Add("Desk", Rights.Everything);
+        using var first = (await LiveAsync(key))!;
+        await SayAsync(first, new { t = "key", code = "KeyA", down = true });
+        await UntilAsync(() => _input.Did.Contains("key KeyA down"));
+        _host.Disconnect();
+        /* Typed after Stop: never reaches the PC, though the line is still saying goodbye. */
+        await SayAsync(first, new { t = "key", code = "KeyB", down = true });
+        Assert.Equal("stopped", await EndOfAsync(first));
+        await UntilAsync(() => _input.Did.Contains("key KeyA up"));
+        Assert.DoesNotContain("key KeyB down", _input.Did);
+        using var again = (await OpenAsync("/live?again=1", key))!;
+        Assert.Equal("stopped", await EndOfAsync(again));
+        using var asked = (await LiveAsync(key))!;
+        await PictureAsync(asked);
+        /* Other rights: it may come back by itself, with those. */
+        _host.Change(_devices.All[0].Id, Rights.Look);
+        Assert.Equal("changed", await EndOfAsync(asked));
+        using var back = (await OpenAsync("/live?again=1", key))!;
+        await PictureAsync(back);
+    }
+
+    [Fact]
+    public async Task A_line_that_went_silent_lets_go_of_the_keys_and_of_its_place()
+    {
+        var was = Host.Alive;
+        Host.Alive = TimeSpan.FromMilliseconds(300);
+        try
+        {
+            var (_, key) = _devices.Add("Desk", Rights.Everything);
+            using var ws = (await LiveAsync(key))!;
+            await SayAsync(ws, new { t = "key", code = "ControlLeft", down = true });
+            await UntilAsync(() => _input.Did.Contains("key ControlLeft down"));
+            /* The network is gone: nothing more is read or answered here, and nobody says goodbye. */
+            await UntilAsync(() => _input.Did.Contains("key ControlLeft up"));
+            using var back = (await OpenAsync("/live?again=1", key))!;
+            await PictureAsync(back);
+        }
+        finally { Host.Alive = was; }
+    }
+
+    [Fact]
+    public async Task Other_screens_are_shown_only_to_a_PC_that_may_see_them()
+    {
+        _screen.Monitors = new[] { new Area(0, 0, 300, 200), new Area(300, 0, 300, 200) };
+        var (_, some) = _devices.Add("Some", Rights.Everything with { Screens = false });
+        using (var ws = (await LiveAsync(some))!)
+        {
+            await SayAsync(ws, new { t = "screen", n = 1 });
+            await SayAsync(ws, new { t = "key", code = "KeyA", down = true });
+            await UntilAsync(() => _input.Did.Contains("key KeyA down"));
+            Assert.Equal(0, _screen.Showing);
+        }
+        await UntilAsync(() => _input.Did.Contains("key KeyA up"));
+        var (_, all) = _devices.Add("All", Rights.Everything);
+        using (var ws = (await LiveAsync(all))!)
+        {
+            await PictureAsync(ws);
+            await SayAsync(ws, new { t = "screen", n = 7 });
+            await SayAsync(ws, new { t = "screen", n = 1 });
+            await UntilAsync(() => _screen.Showing == 1);
+            _host.Disconnect();
+            await EndOfAsync(ws);
+        }
+        /* A list from before this right existed doesn't give it. */
+        Assert.False(JsonSerializer.Deserialize<Rights>("{\"Control\":true,\"Paste\":true,\"Copy\":true,\"Files\":\"all\",\"Unwatched\":true,\"Network\":\"any\"}")!.Screens);
+        /* The next one starts at the main screen. */
+        using var next = (await LiveAsync(some))!;
+        await PictureAsync(next);
+        Assert.Equal(0, _screen.Showing);
     }
 
     [Fact]
@@ -1318,6 +1400,64 @@ public sealed class RemoteControlTests : IDisposable
         Assert.Equal(FrameMaker.Result.Nothing, f.Next(screen, 7, t.AddSeconds(23), out _));
         screen.Hidden = true;
         Assert.Equal(FrameMaker.Result.Hidden, f.Next(screen, 8, t.AddSeconds(24), out _));
+    }
+
+    /// <summary>A page of many different lines between a still side and a clock, at any height.</summary>
+    private sealed class Page : IScreen
+    {
+        public const int W = 500, H = 420;
+        private static readonly byte[] Lines = System.Security.Cryptography.RandomNumberGenerator.GetBytes(4000 * 40);
+        public int At { get; set; } = 1000;
+        public byte Clock { get; set; }
+        public byte[] Now { get; private set; } = Array.Empty<byte>();
+        public (double X, double Y) Pointer => (0, 0);
+        public bool Grab(ref byte[] pixels, out int width, out int height)
+        {
+            (width, height) = (W, H);
+            if (pixels.Length != W * H * 4) pixels = new byte[W * H * 4];
+            for (var y = 0; y < H; y++)
+                for (var x = 0; x < W; x++)
+                {
+                    var v = x < 100 ? (byte)(y % 7 * 20) : x > 470 && y < 20 ? Clock : (y + At) % 12 < 4 ? (byte)255 : Lines[(y + At) * 40 + x % 40];
+                    pixels.AsSpan((y * W + x) * 4, 4).Fill(v);
+                }
+            Now = pixels.ToArray();
+            return true;
+        }
+    }
+
+    [Fact]
+    public void A_page_that_scrolls_is_moved_and_the_picture_stays_exactly_right()
+    {
+        var page = new Page();
+        var f = new FrameMaker();
+        var t = DateTime.UtcNow;
+        f.Next(page, 0, t, out var whole);
+        var seen = page.Now;
+        var moves = 0;
+        for (var i = 1; i < 60; i++)
+        {
+            page.At = Math.Clamp(page.At + System.Security.Cryptography.RandomNumberGenerator.GetInt32(-160, 161), 0, 3500);
+            page.Clock++;
+            Assert.Equal(FrameMaker.Result.Update, f.Next(page, (uint)i, t.AddMilliseconds(i * 33), out var m));
+            /* As the window does it: the move first, then the pieces. */
+            int count = BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(8)), o = 12;
+            var pieces = new List<Area>();
+            int U() { var v = BinaryPrimitives.ReadUInt16LittleEndian(m.AsSpan(o)); o += 2; return v; }
+            for (var k = 0; k < count; k++) { pieces.Add(new Area(U(), U(), U(), U())); o += 4 + BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(o)); }
+            var next = seen.ToArray();
+            if (o < m.Length)
+            {
+                Assert.Equal(10, m.Length - o);
+                moves++;
+                int x = U(), y = U(), w = U(), h = U(), from = U();
+                for (var r = 0; r < h; r++) Buffer.BlockCopy(seen, ((from + r) * Page.W + x) * 4, next, ((y + r) * Page.W + x) * 4, w * 4);
+            }
+            foreach (var a in pieces) for (var r = a.Y; r < a.Y + a.H; r++) Buffer.BlockCopy(page.Now, (r * Page.W + a.X) * 4, next, (r * Page.W + a.X) * 4, a.W * 4);
+            Assert.True(next.AsSpan().SequenceEqual(page.Now), $"Different after step {i}");
+            seen = page.Now;
+        }
+        Assert.True(moves > 40, $"Only {moves} moves");
     }
 
     [Fact]

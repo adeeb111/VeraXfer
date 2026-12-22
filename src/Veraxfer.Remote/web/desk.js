@@ -49,18 +49,23 @@ class Tile {
     this.net = button('Router or switch behind it', '<rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 16.5h.01M10.5 16.5h.01M12 13V8M8.5 6.5a5 5 0 0 1 7 0"/>', () => { choose(this); openRouting(this.id); });
     this.give = button('Send files', '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>', () => { choose(this); openSending(this); });
     this.look = button('Browse its files', '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/>', () => { choose(this); want({ what: 'browse', pcs: [this.id] }); });
+    this.which = button('Next screen', '', () => { choose(this); if (this.screen.may.allScreens) this.screen.nextScreen(); else toast(`${this.short} shows only its main screen to this PC. Change it there, under Remote.`); });
     this.task = button('Task Manager', '', () => { choose(this); this.screen.chord('ControlLeft', 'ShiftLeft', 'Escape'); });
     this.task.textContent = 'Tasks';
-    this.leave = button('Disconnect', '<path d="M6 6l12 12M18 6L6 18"/>', () => { this.left = true; this.screen.close(); });
+    this.leave = button('Disconnect', '<path d="M6 6l12 12M18 6L6 18"/>', () => { this.left = true; if (this.screen.live) this.screen.close(); else this.off('Disconnected.'); });
     const box = el.appendChild(document.createElement('div'));
     box.className = 'screen';
     this.wake = box.appendChild(Object.assign(document.createElement('div'), { className: 'wake', hidden: true }));
-    this.wake.appendChild(Object.assign(document.createElement('button'), { className: 'main', textContent: 'Connect' })).onclick = () => this.connect();
+    this.wake.appendChild(Object.assign(document.createElement('button'), { className: 'main', textContent: 'Connect' })).onclick = () => { this.since = 0; this.connect(); };
     this.wake.appendChild(Object.assign(document.createElement('button'), { textContent: 'Remove' })).onclick = () => this.remove();
     el.addEventListener('pointerdown', () => choose(this), true);
     this.screen = new RemoteScreen(box, {
       state: (mode, hidden) => {
         this.on = true;
+        this.tries = 0;
+        this.since = 0;
+        this.which.hidden = this.screen.screens < 2;
+        this.which.textContent = `Screen ${this.screen.showing + 1} of ${this.screen.screens}`;
         this.wake.hidden = true;
         this.state.textContent = hidden ? 'Locked' : mode === 'control' ? '' : 'View only';
         this.leave.hidden = false;
@@ -71,7 +76,10 @@ class Tile {
       },
       closed: (opened, reason) => {
         if (reason === 'again') { this.drop(); openAdding(this.short, `${this.short} no longer allows this PC. Add it again.`); return; }
-        this.off(this.left ? 'Disconnected.' : reason === 'busy' ? 'Somebody else is connected to it.' : reason || 'The connection ended.');
+        const words = { busy: 'Somebody else is connected to it.', stopped: 'Stopped on that PC.', off: 'Remote control was turned off there.' }[reason];
+        /* A line that was working and broke is tried again by itself. Not when somebody there ended it, nor when you did. */
+        if (!this.left && reason !== 'stopped' && reason !== 'off' && (this.on || this.since)) return this.retry();
+        this.off(this.left ? 'Disconnected.' : words || reason || 'The connection ended.');
       },
       /* Straight into this PC's clipboard only just after you acted in this view; otherwise only when you say so. */
       copied: (text, yours) => {
@@ -87,15 +95,30 @@ class Tile {
   }
 
   connect() {
+    clearTimeout(this.waiting);
     this.left = false;
     this.wake.hidden = true;
-    this.screen.say('Connecting…');
-    this.screen.open(line('live', { pc: this.id }));
+    this.screen.say(this.since ? 'Connection lost. Trying again…' : 'Connecting…');
+    this.screen.open(line('live', this.since ? { pc: this.id, again: 1 } : { pc: this.id }));
+  }
+  /* After 1, 2, 4, 8 and then every 15 seconds, for ten minutes. */
+  retry() {
+    this.since = this.since || performance.now();
+    if (performance.now() - this.since > 600000) return this.off('The connection was lost.');
+    const since = this.since;
+    this.off('Connection lost. Trying again…');
+    this.since = since;
+    this.state.textContent = 'Trying again';
+    this.leave.hidden = false;
+    this.tries = (this.tries || 0) + 1;
+    this.waiting = setTimeout(() => this.connect(), Math.min(15000, 500 * 2 ** this.tries));
   }
   off(why) {
+    clearTimeout(this.waiting);
+    this.since = 0;
     this.on = false;
     this.state.textContent = 'Not connected';
-    this.net.hidden = this.give.hidden = this.look.hidden = this.task.hidden = this.leave.hidden = true;
+    this.net.hidden = this.give.hidden = this.look.hidden = this.task.hidden = this.which.hidden = this.leave.hidden = true;
     this.screen.say(why || ' ');
     this.wake.hidden = !why;
     aim();
@@ -116,6 +139,7 @@ class Tile {
     arrange();
   }
   async remove() {
+    clearTimeout(this.waiting);
     this.screen.hooks.closed = () => {};
     this.screen.close();
     this.drop();

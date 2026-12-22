@@ -247,7 +247,7 @@ internal sealed class Desk(Pcs pcs, string dropped, Terminals here, Func<Cancell
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 limit.CancelAfter(TimeSpan.FromSeconds(20));
                 line = await LineAsync(p, limit.Token).ConfigureAwait(false);
-                await AskAsync(line, "GET", r.Path + (r.Path == "/term" ? "?" + r.Query : ""), p.Key, Upgrade(), limit.Token).ConfigureAwait(false);
+                await AskAsync(line, "GET", r.Path + (r.Path == "/term" ? "?" + r.Query : r.Asked("again") == "1" ? "?again=1" : ""), p.Key, Upgrade(), limit.Token).ConfigureAwait(false);
                 (var code, early) = await Web.HeadOfAnswerAsync(line, limit.Token).ConfigureAwait(false);
                 if (code == 401) { pcs.Forget(p.Id); TellPcs(); }
                 if (code != 101) { await Sorry(code == 401 ? "again" : NoAnswer).ConfigureAwait(false); return; }

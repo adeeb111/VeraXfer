@@ -94,6 +94,17 @@ internal sealed class Jpeg
         for (var by = 0; by < h; by += 8)
             for (var bx = 0; bx < w; bx += 8)
             {
+                /* Most of a screen is plain: one colour needs no transform, and grey needs no colour parts. */
+                var plain = bx + 8 <= w && by + 8 <= h ? Look(pixels, (y + by) * stride + (x + bx) * 4, stride) : Kind.Colour;
+                if (plain == Kind.Flat)
+                {
+                    var p = (y + by) * stride + (x + bx) * 4;
+                    float b = pixels[p], g = pixels[p + 1], r = pixels[p + 2];
+                    lastY = Flat(ref o, 0.299f * r + 0.587f * g + 0.114f * b - 128f, _luma, lastY, DcLuma, AcLuma);
+                    lastB = Flat(ref o, -0.168736f * r - 0.331264f * g + 0.5f * b, _chroma, lastB, DcChroma, AcChroma);
+                    lastR = Flat(ref o, 0.5f * r - 0.418688f * g - 0.081312f * b, _chroma, lastR, DcChroma, AcChroma);
+                    continue;
+                }
                 for (var j = 0; j < 8; j++)
                 {
                     var row = (y + Math.Min(by + j, h - 1)) * stride;
@@ -108,12 +119,50 @@ internal sealed class Jpeg
                     }
                 }
                 lastY = Block(ref o, luma, _luma, lastY, DcLuma, AcLuma);
+                if (plain == Kind.Grey)
+                {
+                    lastB = Flat(ref o, 0, _chroma, lastB, DcChroma, AcChroma);
+                    lastR = Flat(ref o, 0, _chroma, lastR, DcChroma, AcChroma);
+                    continue;
+                }
                 lastB = Block(ref o, blue, _chroma, lastB, DcChroma, AcChroma);
                 lastR = Block(ref o, red, _chroma, lastR, DcChroma, AcChroma);
             }
         o.Flush();
         o.Bytes(new byte[] { 0xff, 0xd9 });
         return o.ToArray();
+    }
+
+    private enum Kind { Flat, Grey, Colour }
+
+    private static Kind Look(byte[] pixels, int at, int stride)
+    {
+        var first = System.Runtime.InteropServices.MemoryMarshal.Read<uint>(pixels.AsSpan(at)) & 0xffffff;
+        bool flat = true, grey = true;
+        for (var j = 0; j < 8; j++)
+            foreach (var v in System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(pixels.AsSpan(at + j * stride, 32)))
+            {
+                flat &= (v & 0xffffff) == first;
+                grey &= ((v ^ (v >> 8)) & 0xffff) == 0;
+            }
+        return flat ? Kind.Flat : grey ? Kind.Grey : Kind.Colour;
+    }
+
+    /// <summary>A block of one value: its average, and nothing else.</summary>
+    private static int Flat(ref Writer o, float value, float[] divide, int last, (ushort Code, byte Length)[] dc, (ushort Code, byte Length)[] ac)
+    {
+        var f = value * 64 * divide[0];
+        var v = (int)(f < 0 ? f - 0.5f : f + 0.5f);
+        First(ref o, v - last, dc);
+        o.Bits(ac[0].Code, ac[0].Length);
+        return v;
+    }
+
+    private static void First(ref Writer o, int diff, (ushort Code, byte Length)[] dc)
+    {
+        var size = Size(diff);
+        o.Bits(dc[size].Code, dc[size].Length);
+        if (size > 0) o.Bits(diff < 0 ? diff - 1 + (1 << size) : diff, size);
     }
 
     private static int Block(ref Writer o, Span<float> d, float[] divide, int last, (ushort Code, byte Length)[] dc, (ushort Code, byte Length)[] ac)
@@ -129,16 +178,13 @@ internal sealed class Jpeg
             v[i] = (int)(f < 0 ? f - 0.5f : f + 0.5f);
             if (v[i] != 0) end = i;
         }
-        var diff = v[0] - last;
-        var size = Size(diff);
-        o.Bits(dc[size].Code, dc[size].Length);
-        if (size > 0) o.Bits(diff < 0 ? diff - 1 + (1 << size) : diff, size);
+        First(ref o, v[0] - last, dc);
         var zeros = 0;
         for (var i = 1; i <= end; i++)
         {
             if (v[i] == 0) { zeros++; continue; }
             for (; zeros > 15; zeros -= 16) o.Bits(ac[0xf0].Code, ac[0xf0].Length);
-            size = Size(v[i]);
+            var size = Size(v[i]);
             var symbol = (zeros << 4) | size;
             o.Bits(ac[symbol].Code, ac[symbol].Length);
             o.Bits(v[i] < 0 ? v[i] - 1 + (1 << size) : v[i], size);

@@ -303,7 +303,7 @@ internal sealed class RightsPicker : FlowLayoutPanel
 {
     private static readonly string[] FileWords = { "No files", "Only the downloads folder", "All files on this PC" }, FileKeys = { "none", "folder", "all" };
     private static readonly string[] NetworkWords = { "Nothing behind this PC", "Routers: SSH, Telnet, FTP on private addresses", "Any address and port" }, NetworkKeys = { "none", "devices", "any" };
-    private readonly CheckBox _control = Tick("Mouse and keyboard"), _paste = Tick("Paste into this PC"), _copy = Tick("Copy from this PC"), _unwatched = Tick("Transfers go on with the screen closed");
+    private readonly CheckBox _control = Tick("Mouse and keyboard"), _paste = Tick("Paste into this PC"), _copy = Tick("Copy from this PC"), _unwatched = Tick("Transfers go on with the screen closed"), _screens = Tick("All my screens, not just the main one");
     private readonly ComboBox _files = Pick(FileWords), _network = Pick(NetworkWords);
 
     private static CheckBox Tick(string words) => new() { Text = words, AutoSize = true, Margin = new Padding(0, 3, 0, 3) };
@@ -325,19 +325,20 @@ internal sealed class RightsPicker : FlowLayoutPanel
         _paste.Checked = may.Paste;
         _copy.Checked = may.Copy;
         _unwatched.Checked = may.Unwatched;
+        _screens.Checked = may.Screens;
         _files.AccessibleName = "Files";
         _network.AccessibleName = "Routers and servers behind this PC";
         _files.SelectedIndex = Math.Max(0, Array.IndexOf(FileKeys, may.Files));
         _network.SelectedIndex = Math.Max(0, Array.IndexOf(NetworkKeys, may.Network));
         var plain = new Label { Text = "With mouse and keyboard it can do anything you can do here.", ForeColor = Theme.Muted, AutoSize = true, Margin = new Padding(0, 6, 0, 0) };
-        Controls.AddRange(new Control[] { _control, _paste, _copy, _files, _network, _unwatched, plain });
+        Controls.AddRange(new Control[] { _control, _paste, _copy, _screens, _files, _network, _unwatched, plain });
         /* The clipboard is worked with the keyboard there. */
         void Follow() { _paste.Enabled = _copy.Enabled = plain.Visible = _control.Checked; }
         _control.CheckedChanged += (_, _) => Follow();
         Follow();
     }
 
-    public RemoteRights May => new(_control.Checked, _control.Checked && _paste.Checked, _control.Checked && _copy.Checked, FileKeys[_files.SelectedIndex], _unwatched.Checked, NetworkKeys[_network.SelectedIndex]);
+    public RemoteRights May => new(_control.Checked, _control.Checked && _paste.Checked, _control.Checked && _copy.Checked, FileKeys[_files.SelectedIndex], _unwatched.Checked, NetworkKeys[_network.SelectedIndex], _screens.Checked);
 }
 
 /// <summary>Changes what a PC may use. It is cut off and comes back with the new choice.</summary>
