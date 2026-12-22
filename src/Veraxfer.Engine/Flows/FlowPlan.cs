@@ -10,7 +10,8 @@ namespace Veraxfer.Engine.Flows;
 /// <summary>What one step does. A fixed list on purpose: no step runs a program or a script on this PC.</summary>
 public enum FlowKind { Files, GitHubRelease, GitHubBuild, Download, Check, Extract, Zip, Checksums, Approval, Deliver, Website, GitHubPublish, PublicCheck }
 
-public enum FieldKind { Line, Lines, Folder, PathOrFolder, Servers, Server, YesNo }
+/// <summary>RemoteFolder: a folder on the server. Like the server itself, never taken from somebody else's flow.</summary>
+public enum FieldKind { Line, Lines, Folder, PathOrFolder, Servers, Server, YesNo, RemoteFolder }
 
 /// <summary>One setting of a step: its key in the file, its label on screen, a short hint.</summary>
 public sealed record FlowField(string Key, string Label, string Hint = "", FieldKind Kind = FieldKind.Line, bool Needed = false);
@@ -161,10 +162,10 @@ public static class FlowBlocks
         new(FlowKind.Approval, "Ask me", "Decide", "Waits for your yes. The files can't change after it.", false,
             new FlowField("note", "What to look at", "optional")),
         new(FlowKind.Deliver, "Send to servers", "Publish", "Sends, verifies and keeps the file it replaces.", true,
-            new FlowField("servers", "Servers", "", FieldKind.Servers, true), new FlowField("folder", "Folder there", "empty: the server's own"), Which),
+            new FlowField("servers", "Servers", "", FieldKind.Servers, true), new FlowField("folder", "Folder there", "empty: the server's own", FieldKind.RemoteFolder), Which),
         new(FlowKind.Website, "Publish a website", "Publish", "Sends only what changed. Old pages are kept on the server.", true,
             new FlowField("server", "Server", "", FieldKind.Server, true), new FlowField("folder", "Website folder on this PC", "empty: the flow's files", FieldKind.Folder),
-            new FlowField("to", "Folder there", "empty: the server's own"), new FlowField("skip", "Never send", "drafts; *.psd"),
+            new FlowField("to", "Folder there", "empty: the server's own", FieldKind.RemoteFolder), new FlowField("skip", "Never send", "drafts; *.psd"),
             new FlowField("remove", "Move away pages that are gone here", "", FieldKind.YesNo)),
         new(FlowKind.GitHubPublish, "Publish on GitHub", "Publish", "Makes a draft, uploads, checks every file, then publishes. Needs a GitHub token.", true,
             new FlowField("repo", "Repository", "owner/name", Needed: true), new FlowField("tag", "Tag", "v{version}", Needed: true),

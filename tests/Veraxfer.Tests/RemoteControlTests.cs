@@ -416,10 +416,10 @@ public sealed class RemoteControlTests : IDisposable
         await SayAsync(ws, new { t = "key", code = "NoSuchKey", down = true });
         await UntilAsync(() => _input.Did.Contains("key ShiftLeft down"));
         Assert.DoesNotContain(_input.Did, d => d.Contains("NoSuchKey", StringComparison.Ordinal));
-        /* Turned to view only on the PC in the middle of it. */
+        /* Turned to view only on the PC in the middle of it: let go of at once, whatever the other side says next. */
         _host.ControlAllowed = false;
+        Assert.Contains("key ShiftLeft up", _input.Did);
         await SayAsync(ws, new { t = "key", code = "KeyA", down = true });
-        await UntilAsync(() => _input.Did.Contains("key ShiftLeft up"));
         Assert.DoesNotContain("key KeyA down", _input.Did);
         _host.ControlAllowed = true;
         await SayAsync(ws, new { t = "button", b = 0, down = true });
@@ -486,8 +486,31 @@ public sealed class RemoteControlTests : IDisposable
             await UntilAsync(() => _input.Did.Contains("key ControlLeft down"));
             /* The network is gone: nothing more is read or answered here, and nobody says goodbye. */
             await UntilAsync(() => _input.Did.Contains("key ControlLeft up"));
-            using var back = (await OpenAsync("/live?again=1", key))!;
-            await PictureAsync(back);
+            /* The place is free once a picture still on its way has had its time; the window tries again until then. */
+            for (var i = 0; ; i++)
+            {
+                using var back = (await OpenAsync("/live?again=1", key))!;
+                if ((await HearAsync(back)).Type != WebSocketMessageType.Close) break;
+                Assert.True(i < 50, "still busy");
+                await Task.Delay(100);
+            }
+        }
+        finally { Host.Alive = was; }
+    }
+
+    [Fact]
+    public async Task A_line_too_slow_for_a_whole_picture_in_time_is_kept_while_the_window_answers()
+    {
+        var was = Host.Alive;
+        Host.Alive = TimeSpan.FromMilliseconds(200);
+        try
+        {
+            var (_, key) = _devices.Add("Desk", Rights.Everything);
+            using var ws = (await LiveAsync(key))!;
+            /* Nothing is read here for five times as long as a silent line lasts, but the window is there. */
+            for (var i = 0; i < 20; i++) { await SayAsync(ws, new { t = "here" }); await Task.Delay(100); }
+            await PictureAsync(ws);
+            Assert.Equal(WebSocketState.Open, ws.State);
         }
         finally { Host.Alive = was; }
     }
@@ -653,6 +676,20 @@ public sealed class RemoteControlTests : IDisposable
     }
 
     // ---- what a PC may do ------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("copy", ".vx-a.part")]
+    [InlineData("copy", ".VX-a.PART")]
+    [InlineData("move", ".vx-a.part")]
+    [InlineData("move", ".VX-a.PART")]
+    public async Task An_unfinished_file_gets_no_name_around_its_check(string how, string name)
+    {
+        Directory.CreateDirectory(Files);
+        await File.WriteAllTextAsync(Path.Combine(Files, name), "unchecked");
+        var (_, key) = _devices.Add("Desk", Rights.Look with { Files = "folder", Unwatched = true });
+        Assert.Equal(400, (await SendAsync(Ask("POST", $"/fs/{how}?path={Q(W(Files) + "/" + name)}&to={Q(W(Files) + "/setup.exe")}", key), "x")).Code);
+        Assert.False(File.Exists(Path.Combine(Files, "setup.exe")));
+    }
 
     [Fact]
     public async Task The_downloads_folder_means_nothing_outside_it()

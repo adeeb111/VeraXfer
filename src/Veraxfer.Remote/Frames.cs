@@ -80,7 +80,14 @@ internal sealed class FrameMaker
         {
             /* What moved there keeps the quality it had: it gets sharp with the rest, once things are still. */
             any = true;
-            for (var t = m.Y / Tile; t <= (m.Y + m.H - 1) / Tile; t++) Array.Fill(_rough, true, t * across + m.X / Tile, (m.X + m.W - 1) / Tile - m.X / Tile + 1);
+            var before = (bool[])_rough.Clone();
+            for (var t = m.Y / Tile; t <= (m.Y + m.H - 1) / Tile; t++)
+            {
+                /* The rows of this row of tiles that moved, and where they came from: rough only if that was. */
+                int first = Math.Max(t * Tile, m.Y) + m.From - m.Y, last = Math.Min((t + 1) * Tile, m.Y + m.H) - 1 + m.From - m.Y;
+                for (var c = m.X / Tile; c <= (m.X + m.W - 1) / Tile; c++)
+                    for (var f = first / Tile; f <= last / Tile; f++) _rough[t * across + c] |= before[f * across + c];
+            }
         }
         var sharp = false;
         if (any)
@@ -103,7 +110,14 @@ internal sealed class FrameMaker
         var jpeg = Jpeg.At(sharp ? 92 : Quality);
         var pictures = new byte[areas.Count][];
         Parallel.For(0, areas.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 4) },
-            i => pictures[i] = jpeg.Encode(_sent, w * 4, areas[i].X, areas[i].Y, areas[i].W, areas[i].H));
+            i =>
+            {
+                /* The programs on this PC come first: a film here must not make them stutter. */
+                var was = Thread.CurrentThread.Priority;
+                Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                try { pictures[i] = jpeg.Encode(_sent, w * 4, areas[i].X, areas[i].Y, areas[i].W, areas[i].H); }
+                finally { Thread.CurrentThread.Priority = was; }
+            });
 
         message = new byte[12 + pictures.Sum(p => p.Length + 12) + (moved != null ? 10 : 0)];
         BinaryPrimitives.WriteUInt32LittleEndian(message, number);

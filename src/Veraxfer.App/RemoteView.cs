@@ -301,7 +301,7 @@ internal sealed class RemoteAskForm : Form
 /// <summary>The ticks for what a PC may use here. Seeing the screen is what allowing it means.</summary>
 internal sealed class RightsPicker : FlowLayoutPanel
 {
-    private static readonly string[] FileWords = { "No files", "Only the downloads folder", "All files on this PC" }, FileKeys = { "none", "folder", "all" };
+    private static readonly string[] FileWords = { "No files", "Only the downloads folder", "All files (as good as full control)" }, FileKeys = { "none", "folder", "all" };
     private static readonly string[] NetworkWords = { "Nothing behind this PC", "Routers: SSH, Telnet, FTP on private addresses", "Any address and port" }, NetworkKeys = { "none", "devices", "any" };
     private readonly CheckBox _control = Tick("Mouse and keyboard"), _paste = Tick("Paste into this PC"), _copy = Tick("Copy from this PC"), _unwatched = Tick("Transfers go on with the screen closed"), _screens = Tick("All my screens, not just the main one");
     private readonly ComboBox _files = Pick(FileWords), _network = Pick(NetworkWords);

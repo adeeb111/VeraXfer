@@ -146,9 +146,22 @@ public sealed class GitHubApi : IDisposable
             if (Str(r, "status") != "completed") throw new InvalidOperationException($"The newest build of {branch} ({shortSha}) is still running. Try again when it's done.");
             if (Str(r, "conclusion") != "success") throw new InvalidOperationException($"The newest build of {branch} ({shortSha}) didn't pass ({Str(r, "conclusion")}). Nothing is taken from an older one.");
             if (commit.Length != 40 || !commit.All(Uri.IsHexDigit)) throw new InvalidDataException("GitHub's answer has no commit.");
+            /* A build of a tag called main says "main" too. */
+            if (!await OnBranchAsync(owner, repo, branch, commit, ct).ConfigureAwait(false)) throw new InvalidOperationException($"The newest build of {branch} ({shortSha}) isn't on that branch. It may be a tag with the same name.");
             return new GitHubBuild(Num(r, "id"), commit, $"https://github.com/{owner}/{repo}/actions/runs/{Num(r, "id")}", DateTimeOffset.TryParse(Str(r, "created_at"), out var at) ? at : default);
         }
         throw new InvalidOperationException($"{workflow} has no build of {branch} yet.");
+    }
+
+    /// <summary>Whether the branch (never a tag of that name) has this commit.</summary>
+    private async Task<bool> OnBranchAsync(string owner, string repo, string branch, string commit, CancellationToken ct)
+    {
+        using var at = await CallAsync(HttpMethod.Get, Api(owner, repo, "/git/ref/heads/" + string.Join('/', branch.Split('/').Select(E))), null, true, ct).ConfigureAwait(false);
+        var head = at == null ? "" : Str(Obj(at.RootElement, "object"), "sha");
+        if (head.Equals(commit, StringComparison.OrdinalIgnoreCase)) return true;
+        if (head.Length != 40 || !head.All(Uri.IsHexDigit)) return false;
+        using var way = await CallAsync(HttpMethod.Get, Api(owner, repo, $"/compare/{head}...{commit}?per_page=1"), null, true, ct).ConfigureAwait(false);
+        return way != null && Str(way.RootElement, "status") is "behind" or "identical";
     }
 
     /// <summary>
@@ -240,10 +253,18 @@ public sealed class GitHubApi : IDisposable
             : all.RootElement.EnumerateArray().Select(Release).FirstOrDefault(r => r.Draft && r.Tag == tag);
     }
 
-    public async Task<GitHubDraft> ReleaseAsync(string owner, string repo, long id, CancellationToken ct)
+    /// <summary>Null when it isn't there any more.</summary>
+    public async Task<GitHubDraft?> ReleaseAsync(string owner, string repo, long id, CancellationToken ct)
     {
-        using var doc = await CallAsync(HttpMethod.Get, Api(owner, repo, $"/releases/{id}"), null, false, ct).ConfigureAwait(false);
-        return Release(doc!.RootElement);
+        using var doc = await CallAsync(HttpMethod.Get, Api(owner, repo, $"/releases/{id}"), null, true, ct).ConfigureAwait(false);
+        return doc == null ? null : Release(doc.RootElement);
+    }
+
+    /// <summary>The commit a draft's tag will be made on.</summary>
+    public async Task RetargetAsync(string owner, string repo, long id, string commit, CancellationToken ct)
+    {
+        NeedToken();
+        using var doc = await CallAsync(HttpMethod.Patch, Api(owner, repo, $"/releases/{id}"), new { target_commitish = commit, draft = true }, false, ct).ConfigureAwait(false);
     }
 
     /// <summary>The commit a tag points at (an annotated tag is followed to its commit); null when there is no such tag.</summary>

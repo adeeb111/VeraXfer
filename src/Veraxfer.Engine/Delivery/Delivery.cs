@@ -411,6 +411,8 @@ public sealed class DeliveryRun
     /// that publish (the real previous file) and never backs up or skips over what is there now.
     /// </summary>
     internal bool PublishTried { get; set; }
+    /// <summary>Called just before the file is put in place, with the old copy's name known: the caller's last moment to write that down.</summary>
+    internal Action? Publishing { get; set; }
     /// <summary>The server's SSH host key fingerprint as checked at connect (empty for FTP).</summary>
     public string HostKey { get; set; } = "";
     /// <summary>When this delivery last finished (delivered, skipped or failed).</summary>
@@ -423,9 +425,23 @@ public sealed class DeliveryRun
 /// verify at the destination, keep a backup, publish, record. The original file stays at
 /// its name the whole time, so an interruption never leaves the destination without one.
 /// </summary>
-public sealed class DeliveryCoordinator
+public sealed class DeliveryCoordinator : IAsyncDisposable
 {
     private readonly Func<DestinationProfile, IDeliveryTarget> _targetFactory;
+    /// <summary>
+    /// Many files to one server, one after another: the connection is kept between them instead of signing in for each.
+    /// Only for one server, one delivery at a time, and the coordinator must then be disposed. After an error it signs in anew.
+    /// </summary>
+    internal bool KeepOpen { get; init; }
+    private (IDeliveryTarget Target, DestinationCapabilities Caps)? _open;
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_open is not { } o) return;
+        _open = null;
+        await o.Target.DisposeAsync().ConfigureAwait(false);
+    }
+
     public int MaxAttempts { get; init; } = 3;
 
     public DeliveryCoordinator(Func<DestinationProfile, IDeliveryTarget> targetFactory)
@@ -574,7 +590,21 @@ public sealed class DeliveryCoordinator
     private async Task DeliverOnceAsync(DeliveryRun run, string localPath, string localSha256, long size, string final,
         Action? changed, CancellationToken ct, bool dryRun)
     {
-        await using var target = _targetFactory(run.Destination);
+        if (!KeepOpen)
+        {
+            await using var target = _targetFactory(run.Destination);
+            await DeliverWithAsync(target, null, run, localPath, localSha256, size, final, changed, ct, dryRun).ConfigureAwait(false);
+            return;
+        }
+        var (kept, known) = _open is { } o ? (o.Target, o.Caps) : (_targetFactory(run.Destination), null);
+        _open = null;
+        try { _open = (kept, await DeliverWithAsync(kept, known, run, localPath, localSha256, size, final, changed, ct, dryRun).ConfigureAwait(false)); }
+        finally { if (_open == null) await kept.DisposeAsync().ConfigureAwait(false); }
+    }
+
+    private async Task<DestinationCapabilities> DeliverWithAsync(IDeliveryTarget target, DestinationCapabilities? known, DeliveryRun run, string localPath, string localSha256, long size, string final,
+        Action? changed, CancellationToken ct, bool dryRun)
+    {
         void Step(DeliveryStep s, string msg) { run.Step = s; run.Message = msg; changed?.Invoke(); }
         /* Every attempt proves itself again: a "Verified" from an earlier, failed attempt never carries over. */
         run.Check = RemoteCheckLevel.NotChecked;
@@ -583,7 +613,7 @@ public sealed class DeliveryCoordinator
         if (!run.PublishTried) run.BackupPath = null;
 
         Step(DeliveryStep.Preflight, "Checking connection, login, permissions and free space");
-        var caps = await target.PreflightAsync(size, ct).ConfigureAwait(false);
+        var caps = known ?? await target.PreflightAsync(size, ct).ConfigureAwait(false);
         run.HostKey = caps.HostKeyFingerprint ?? "";
         if (caps.FreeBytes is { } free && free < size)
             throw new InvalidOperationException($"Not enough space at {run.Destination.Name}: {free / 1_048_576:N0} MB free.");
@@ -596,7 +626,7 @@ public sealed class DeliveryCoordinator
         {
             Step(DeliveryStep.Done, $"Dry run passed · {(caps.AtomicReplace ? "atomic publish" : "non-atomic publish")} · " +
                                     $"{(caps.HashMethod == RemoteHashMethod.None ? "size check only" : "hash check")}");
-            return;
+            return caps;
         }
 
         Step(DeliveryStep.SkipIfPresent, "Checking whether the same file is already there");
@@ -608,7 +638,7 @@ public sealed class DeliveryCoordinator
                 run.Skipped = true;
                 run.Check = RemoteCheckLevel.Verified;
                 Step(DeliveryStep.Done, "Already there with the same hash — skipped");
-                return;
+                return caps;
             }
         }
 
@@ -774,6 +804,7 @@ public sealed class DeliveryCoordinator
 
             Step(DeliveryStep.Publish, "Putting the new file in place");
             run.PublishTried = true;
+            run.Publishing?.Invoke();
             run.AtomicPublish = await target.PublishAsync(staged, final, ct).ConfigureAwait(false);
             staged = null!;
             record?.Delete();
@@ -787,6 +818,7 @@ public sealed class DeliveryCoordinator
                 catch (Exception ex) { run.AfterOutput = (ex is OperationCanceledException ? "Not finished: paused while it ran" : "Didn't run: " + Describe(ex)); }
             }
             Step(DeliveryStep.Done, run.AtomicPublish ? "Delivered and verified" : "Delivered (non-atomic publish)");
+            return caps with { FreeBytes = caps.FreeBytes - size };
         }
         catch (Exception ex) when (Keep(ex))
         {

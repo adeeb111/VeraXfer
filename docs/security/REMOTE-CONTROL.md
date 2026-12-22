@@ -30,9 +30,13 @@ PCs.** Do that before a public release.
 | Files | none, downloads folder only, all | downloads folder |
 | Behind this PC | nothing; SSH/Telnet/FTP on private addresses; any | nothing |
 | Transfers with the screen closed | on, off | on |
+| Other screens than the main one | on, off | off |
 
 **Mouse and keyboard is the big one.** Whoever has it can open any file and program you can, whatever the other rows say.
 The other rows are real limits only for a PC without it.
+
+**Files: all is nearly the same.** It can write to your Startup folder and to VeraXfer's own list of allowed PCs, so it can get
+control the next time. The list in the app says so. Use "downloads folder" for a PC you don't trust with everything.
 
 Always: the bar with Stop. Stop also ends transfers, and they don't start again until that PC connects again. Never reached
 from outside: the PC's own loopback and own addresses, link-local and multicast.

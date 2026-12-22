@@ -21,6 +21,8 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
     private (Ask Ask, TaskCompletionSource<Rights?> Answer)? _asking;
     private CancellationTokenSource? _session;
     private Device? _viewer;
+    /// <summary>What the live session holds down.</summary>
+    private Held? _held;
     private readonly Files _files = new(folder);
     /// <summary>Transfers going on now, and for whom.</summary>
     private readonly Dictionary<CancellationTokenSource, Device> _lines = new();
@@ -41,6 +43,8 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         {
             _control = value;
             if (value) return;
+            /* A key held there stays down here until somebody lets go, and the other side may say nothing more. */
+            lock (_lock) _held?.Let(false);
             EndLines(_ => true);
             /* A router's screen is shown only to whoever may type in it. */
             List<CancellationTokenSource> open;
@@ -108,14 +112,33 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         await Say(404, new { error = "Nothing here." }).ConfigureAwait(false);
     }
 
-    private static WebSocket Open(Stream s, string? protocol = null) => WebSocket.CreateFromStream(s, new WebSocketCreationOptions { IsServer = true, SubProtocol = protocol, KeepAliveInterval = Alive, KeepAliveTimeout = Alive + Alive });
+    private static WebSocket Open(Stream s, string? protocol = null, bool watched = false) => WebSocket.CreateFromStream(s, new WebSocketCreationOptions { IsServer = true, SubProtocol = protocol, KeepAliveInterval = Alive, KeepAliveTimeout = watched ? Timeout.InfiniteTimeSpan : Alive + Alive });
 
     /// <summary>
     /// How often the other side is asked whether it is still there; without an answer for twice as long the line is dead.
-    /// The browser answers by itself, also for a window in the background. Without this, a key held when the network went away
-    /// would stay down here, and this PC would stay "busy" for whoever comes back.
+    /// Without this, a key held when the network went away would stay down here, and this PC would stay "busy" for whoever
+    /// comes back. The screen watches its own line (<see cref="WatchAsync"/>): on a slow one the question waits behind a picture.
     /// </summary>
     internal static TimeSpan Alive { get; set; } = TimeSpan.FromSeconds(4);
+
+    /// <summary>The slowest line a session still works on. A picture may take this long before the line counts as dead.</summary>
+    private const int LeastBytesPerSecond = 16_000;
+
+    /// <summary>
+    /// The window says "here" to whatever it hears, and every few seconds by itself. Silent for too long: everything held down is
+    /// let go of at once, and the line ends when the pictures on their way have had their time.
+    /// </summary>
+    private static async Task WatchAsync(Link link, Held held, CancellationToken ct)
+    {
+        while (true)
+        {
+            await Task.Delay(Alive / 4, ct).ConfigureAwait(false);
+            var silent = System.Diagnostics.Stopwatch.GetElapsedTime(link.Heard);
+            if (silent < Alive + Alive) continue;
+            held.Let(false);
+            if (silent > Alive + Alive + TimeSpan.FromSeconds(link.Bytes / (double)LeastBytesPerSecond)) return;
+        }
+    }
 
     /// <summary>A router or switch, reached from this PC. It lasts no longer than the session it belongs to.</summary>
     private async Task TerminalAsync(Stream s, Request r, Device device, CancellationToken ct)
@@ -331,7 +354,7 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
     /// <param name="again">The window tries by itself after a lost line, nobody asked for it just now. After Stop here that isn't enough.</param>
     private async Task LiveAsync(Stream s, Device device, bool again, CancellationToken ct)
     {
-        using var ws = Open(s, "vxr");
+        using var ws = Open(s, "vxr", watched: true);
         using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
         /* The line itself outlives the session by a moment, to say why it ended. Nothing it brings is listened to by then. */
         using var line = new CancellationTokenSource();
@@ -346,17 +369,19 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
             if (mine) { (_session, _viewer, _why) = (session, device, ""); _stopped.Remove(device.Id); }
         }
         if (!mine) { await Wire.CloseAsync(ws, stopped ? "stopped" : "busy").ConfigureAwait(false); return; }
-        var held = new Held(input);
+        var held = new Held(input, () => device.May.Control && ControlAllowed && !session.IsCancellationRequested);
         /* Every session starts at the main screen: the one before may have left another. */
         screen.Showing = 0;
-        Task listen = Task.CompletedTask, show = Task.CompletedTask;
+        Task listen = Task.CompletedTask, show = Task.CompletedTask, watch = Task.CompletedTask;
         try
         {
+            lock (_lock) _held = held;
             Announce();
             var link = new Link { Copied = clipboard.Version };
             listen = ListenAsync(ws, device, held, link, session.Token, line.Token);
             show = ShowAsync(ws, device, link, session.Token, line.Token);
-            await Task.WhenAny(listen, show, Task.Delay(Timeout.Infinite, session.Token)).ConfigureAwait(false);
+            watch = WatchAsync(link, held, session.Token);
+            await Task.WhenAny(listen, show, watch, Task.Delay(Timeout.Infinite, session.Token)).ConfigureAwait(false);
         }
         finally
         {
@@ -367,21 +392,26 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
             lock (_lock)
             {
                 why = ct.IsCancellationRequested ? "off" : _why;
-                (_session, _viewer) = (null, null);
+                (_session, _viewer, _held) = (null, null, null);
             }
             if (!device.May.Unwatched) EndLines(d => d.Id == device.Id);
             Announce();
             await Wire.CloseAsync(ws, why).ConfigureAwait(false);
             await line.CancelAsync().ConfigureAwait(false);
             /* However they ended: the line was cut, or the other side left. */
-            await Task.WhenAll(listen, show).ContinueWith(t => t.Exception, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).ConfigureAwait(false);
+            await Task.WhenAll(listen, show, watch).ContinueWith(t => t.Exception, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).ConfigureAwait(false);
         }
     }
 
     /// <summary>Updates sent and not yet shown by the viewer.</summary>
     private sealed class Link
     {
-        private readonly Dictionary<uint, long> _sent = new();
+        private readonly Dictionary<uint, (long At, int Size)> _sent = new();
+        /// <summary>When anything last came from the viewer.</summary>
+        public long Heard { get => Volatile.Read(ref _heard); set => Volatile.Write(ref _heard, value); }
+        private long _heard = System.Diagnostics.Stopwatch.GetTimestamp();
+        /// <summary>Pictures on their way.</summary>
+        public long Bytes { get { lock (_sent) return _sent.Values.Sum(s => (long)s.Size); } }
         public SemaphoreSlim Arrived { get; } = new(0);
         public double LastMs { get; private set; } = -1;
         /// <summary>The least time between updates the viewer wants: a small picture among others needs fewer.</summary>
@@ -393,14 +423,14 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         public SemaphoreSlim Stirred { get; } = new(0, 1);
         public void Stir() { if (Stirred.CurrentCount == 0) try { Stirred.Release(); } catch (SemaphoreFullException) { } }
         public int Waiting { get { lock (_sent) return _sent.Count; } }
-        public void Sent(uint n) { lock (_sent) _sent[n] = System.Diagnostics.Stopwatch.GetTimestamp(); }
+        public void Sent(uint n, int size) { lock (_sent) _sent[n] = (System.Diagnostics.Stopwatch.GetTimestamp(), size); }
 
         public void Shown(uint n)
         {
             lock (_sent)
             {
-                if (!_sent.Remove(n, out var at)) return;
-                LastMs = System.Diagnostics.Stopwatch.GetElapsedTime(at).TotalMilliseconds;
+                if (!_sent.Remove(n, out var one)) return;
+                LastMs = System.Diagnostics.Stopwatch.GetElapsedTime(one.At).TotalMilliseconds;
             }
             Arrived.Release();
         }
@@ -417,7 +447,9 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         (string, bool, int, int)? last = null;
         var pointer = (-1d, -1d);
         var nudge = DateTime.MinValue;
-        var shape = "default";
+        /* Said once at the start too: after a lost line the window still has the one from before. */
+        string? shape = null;
+        var still = DateTime.UtcNow;
         var said = DateTime.UtcNow;
         /* Sent whole or not at all: a message cut in the middle would take the line with it, and the reason for ending. */
         Task Send(ReadOnlyMemory<byte> b, WebSocketMessageType type) { said = DateTime.UtcNow; return ws.SendAsync(b, type, true, line).AsTask(); }
@@ -426,7 +458,7 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         {
             /* Two updates on their way at most: more would only be old by the time they are shown. */
             while (link.Waiting >= 2)
-                if (!await link.Arrived.WaitAsync(TimeSpan.FromSeconds(20), ct).ConfigureAwait(false)) return;
+                if (!await link.Arrived.WaitAsync(TimeSpan.FromSeconds(20 + link.Bytes / (double)LeastBytesPerSecond), ct).ConfigureAwait(false)) return;
             if (link.Take() is var ms and >= 0) frames.Took(ms);
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
             var now = DateTime.UtcNow;
@@ -440,7 +472,10 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
             if ((state, blocked, all, screen.Showing) != last) { last = (state, blocked, all, screen.Showing); await Tell(new { screens = all, showing = screen.Showing, allScreens = device.May.Screens, blocked, t = "state", state, paste = device.May.Paste, files = device.May.Files != "none" && ControlAllowed, network = device.May.Network != "none" && ControlAllowed }).ConfigureAwait(false); }
             if (result == FrameMaker.Result.Update)
             {
-                link.Sent(++number);
+                still = now;
+                link.Sent(++number, message.Length);
+                /* So the window knows how long the line may be busy with it, and doesn't take that for silence. */
+                if (message.Length > LeastBytesPerSecond) await Tell(new { t = "beat", bytes = message.Length }).ConfigureAwait(false);
                 await Send(message, WebSocketMessageType.Binary).ConfigureAwait(false);
             }
             var p = screen.Pointer;
@@ -459,9 +494,9 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
                     else if (Offer(files.Where(f => _files.MayFetch(f, device.May)).ToList()) is { Count: > 0 } offer) await Tell(new { t = "files", files = offer }).ConfigureAwait(false);
                 }
             }
-            /* 30 looks a second while things move, 15 while they don't; once a second when there is nothing to see. Just after
+            /* 30 looks a second while things move, 15 just after, 6 when it has been still for a while; once a second when there is nothing to see. Just after
                you typed or clicked it looks more often, because the answer to that is what you are waiting for. */
-            var pace = result switch { FrameMaker.Result.Update => 33, FrameMaker.Result.Hidden => 1000, _ => now - link.Acted < TimeSpan.FromMilliseconds(250) ? 15 : 66 };
+            var pace = result switch { FrameMaker.Result.Update => 33, FrameMaker.Result.Hidden => 1000, _ => now - link.Acted < TimeSpan.FromMilliseconds(250) ? 15 : now - still < TimeSpan.FromSeconds(3) ? 66 : 160 };
             pace = Math.Max(pace, link.Pace);
             var rest = pace - (int)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             if (rest > 0 && result == FrameMaker.Result.Nothing && link.Pace <= 33)
@@ -485,7 +520,7 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
     }
 
     /// <summary>Remembers what is held down, to let go of it all when the session ends.</summary>
-    private sealed class Held(IInput input)
+    private sealed class Held(IInput input, Func<bool> may)
     {
         private readonly HashSet<string> _keys = new(StringComparer.Ordinal);
         private readonly HashSet<int> _buttons = new();
@@ -495,17 +530,23 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         {
             lock (_keys)
             {
-                if (_over || Keys.Scan(code) == null) return;
+                if (_over || !may() || Keys.Scan(code) == null) return;
                 if (down) _keys.Add(code); else _keys.Remove(code);
                 input.Key(code, down);
             }
+        }
+
+        /// <summary>Everything that isn't held: moving, the wheel, typed text, a paste. Asked again here, so Stop or "view only" lets nothing more through.</summary>
+        public void Do(Action act)
+        {
+            lock (_keys) if (!_over && may()) act();
         }
 
         public void Button(int b, bool down)
         {
             lock (_keys)
             {
-                if (_over) return;
+                if (_over || !may()) return;
                 if (down) _buttons.Add(b); else _buttons.Remove(b);
                 input.Button(b, down);
             }
@@ -535,6 +576,7 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
             while (true)
             {
                 var m = await ws.ReceiveAsync(b.AsMemory(n), line).ConfigureAwait(false);
+                link.Heard = System.Diagnostics.Stopwatch.GetTimestamp();
                 /* Ended here: not one more key counts, however fast it follows. */
                 if (session.IsCancellationRequested) return;
                 if (m.MessageType != WebSocketMessageType.Text) return;
@@ -550,6 +592,7 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
             string T(string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
             bool B(string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
             var kind = T("t");
+            if (kind == "here") continue;
             if (kind == "shown") { link.Shown((uint)Math.Clamp(N("n"), 0, uint.MaxValue)); continue; }
             /* Its own right, asked at every request. Looking at another screen is looking, not touching. */
             if (kind == "screen") { if (device.May.Screens && (int)Math.Clamp(N("n"), 0, 63) is var which && which < screen.Monitors.Count) { screen.Showing = which; link.Stir(); } continue; }
@@ -563,19 +606,22 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
                 case "paste":
                     if (device.May.Paste && T("s") is { Length: > 0 and <= 1_000_000 } pasted)
                     {
-                        clipboard.SetText(pasted);
+                        held.Do(() => clipboard.SetText(pasted));
                         /* Our own doing: not sent back as something copied there. */
                         link.Copied = clipboard.Version;
                     }
                     break;
                 case "move":
                     var (x, y) = screen.OnDesk(Math.Clamp(N("x"), 0, 1), Math.Clamp(N("y"), 0, 1));
-                    input.Move(x, y);
+                    held.Do(() => input.Move(x, y));
                     break;
                 case "button": if (N("b") is 0 or 1 or 2) held.Button((int)N("b"), B("down")); break;
-                case "wheel": input.Wheel((int)Math.Clamp(N("x"), -1200, 1200), (int)Math.Clamp(N("y"), -1200, 1200)); break;
+                case "wheel":
+                    var (across, down) = ((int)Math.Clamp(N("x"), -1200, 1200), (int)Math.Clamp(N("y"), -1200, 1200));
+                    held.Do(() => input.Wheel(across, down));
+                    break;
                 case "key": held.Key(T("code"), B("down")); break;
-                case "text": if (T("s") is { Length: > 0 and <= 500 } s) input.Type(s); break;
+                case "text": if (T("s") is { Length: > 0 and <= 500 } typed) held.Do(() => input.Type(typed)); break;
                 case "release": held.Let(false); break;
             }
         }

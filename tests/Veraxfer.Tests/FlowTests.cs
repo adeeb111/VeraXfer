@@ -24,6 +24,8 @@ public sealed class FlowTests : IDisposable
     private Func<FlowQuestion, bool> _answer = _ => true;
     private readonly List<FlowQuestion> _asked = new();
     private Action<string>? _beforeUpload;
+    private int _signIns;
+    private Func<IDeliveryTarget, IDeliveryTarget> _wrap = t => t;
 
     public FlowTests()
     {
@@ -38,7 +40,7 @@ public sealed class FlowTests : IDisposable
     private FlowRunner Runner(string? token = "secret-token") => new(_store, new FlowHost
     {
         Server = n => _servers.GetValueOrDefault(n),
-        Connect = p => _down.Contains(p.Name) ? throw new UnauthorizedAccessException("no sign-in") : new FolderTarget(p),
+        Connect = p => { Interlocked.Increment(ref _signIns); return _down.Contains(p.Name) ? throw new UnauthorizedAccessException("no sign-in") : _wrap(new FolderTarget(p)); },
         Fetch = async (r, _, ct) =>
         {
             using var http = new HttpClient(_hub, false);
@@ -308,8 +310,9 @@ public sealed class FlowTests : IDisposable
     [Fact]
     public void A_shared_flow_carries_no_servers_folders_or_keys_and_an_imported_one_takes_none()
     {
-        var plan = Plan(S(FlowKind.Files, "path", @"C:\Users\me\out"), S(FlowKind.Download, "url", "https://x.test/a.zip?sig=KEY"), S(FlowKind.Deliver, "servers", "live"));
+        var plan = Plan(S(FlowKind.Files, "path", @"C:\Users\me\out"), S(FlowKind.Download, "url", "https://x.test/a.zip?sig=KEY"), S(FlowKind.Deliver, "servers", "live", "folder", "/srv/mine"));
         var text = FlowStore.Export(plan);
+        Assert.DoesNotContain("srv", text);
         Assert.DoesNotContain("KEY", text);
         Assert.DoesNotContain("Users", text);
         var notes = new List<string>();
@@ -319,6 +322,260 @@ public sealed class FlowTests : IDisposable
         Assert.NotEqual(plan.Steps[0].Id, back.Steps[0].Id);
         Assert.Throws<InvalidDataException>(() => FlowStore.Import(text.Replace("Deliver", "RunProgram"), notes));
         Assert.Throws<InvalidDataException>(() => FlowStore.Import("{}", notes));
+    }
+
+    // ---- found by review, each once wrong ----------------------------------------------------------
+
+    [Fact]
+    public void An_imported_flow_never_names_a_folder_on_your_server_nor_moves_pages_away()
+    {
+        var notes = new List<string>();
+        var back = FlowStore.Import("""{"format":"veraxfer-flow-1","name":"x","steps":[{"kind":"Deliver","on":true,"with":{"folder":"/home/me/.ssh"}},{"kind":"Website","on":true,"with":{"to":"/var/www","remove":"yes"}}]}""", notes);
+        Assert.Equal("", back.Steps[0].Get("folder") + back.Steps[1].Get("to") + back.Steps[1].Get("remove"));
+        Assert.Equal(3, notes.Count);
+    }
+
+    [Fact]
+    public async Task The_question_says_which_folder_on_the_server()
+    {
+        await Run(Plan(S(FlowKind.Files, "path", Put("a.txt", "x")), S(FlowKind.Deliver, "servers", "live")));
+        Assert.Contains(RemotePath.Printable(_servers["live"].RemoteFolder), _asked.Single().Next.Single());
+    }
+
+    [Fact]
+    public async Task A_page_edited_and_published_again_arrives_and_a_roll_back_goes_to_the_first()
+    {
+        var site = Path.Combine(_dir, "site");
+        Put("site/index.html", "one");
+        Put("site/new.html", "new");
+        File.WriteAllText(At("live", "index.html"), "old");
+        var plan = Plan(S(FlowKind.Website, "server", "live", "folder", site, "remove", "yes"));
+        var run = await Run(plan);
+        Good(run);
+        Put("site/index.html", "two!");
+        File.Delete(Path.Combine(site, "new.html"));
+        FlowRunner.BackTo(run, plan.Steps[0].Id);
+        await Runner().RunAsync(run, () => { }, default);
+        Good(run);
+        Assert.Equal("two!", File.ReadAllText(At("live", "index.html")));
+        Assert.False(File.Exists(At("live", "new.html")));
+        Assert.All(await Runner().RollBackAsync(_store.Run(run.Id)!, _ => { }, default), l => Assert.True(l.Ok, l.Note));
+        Assert.Equal("old", File.ReadAllText(At("live", "index.html")));
+        Assert.False(File.Exists(At("live", "new.html")));
+    }
+
+    [Fact]
+    public async Task Half_a_copy_of_an_old_page_is_never_taken_for_it()
+    {
+        Put("site/index.html", "new");
+        File.WriteAllText(At("live", "index.html"), "the whole old page");
+        var once = true;
+        _wrap = t => Between.Make(t, (what, a) =>
+        {
+            if (what != "CopyAsync" || !once) return;
+            once = false;
+            File.WriteAllText((string)a[1]!, "the wh");
+            throw new IOException("the line dropped");
+        });
+        var run = await Run(Plan(S(FlowKind.Website, "server", "live", "folder", Path.Combine(_dir, "site"))));
+        Assert.True(run.Failed);
+        await Runner().RunAsync(run, () => { }, default);
+        Good(run);
+        Assert.All(await Runner().RollBackAsync(run, _ => { }, default), l => Assert.True(l.Ok, l.Note));
+        Assert.Equal("the whole old page", File.ReadAllText(At("live", "index.html")));
+    }
+
+    [Fact]
+    public async Task Stopped_while_a_file_is_put_in_place_it_can_still_be_rolled_back()
+    {
+        File.WriteAllText(At("live", "App.exe"), "old");
+        using var stop = new CancellationTokenSource();
+        var live = At("live", "App.exe");
+        _wrap = t => Between.Make(t, (what, a) =>
+        {
+            if (what != "PublishAsync" || stop.IsCancellationRequested) return;
+            File.Move((string)a[0]!, (string)a[1]!, true);
+            stop.Cancel();
+            throw new OperationCanceledException(stop.Token);
+        });
+        var runner = Runner();
+        var run = runner.NewRun(Plan(S(FlowKind.Files, "path", Put("App.exe", "new")), S(FlowKind.Deliver, "servers", "live")), "");
+        await runner.RunAsync(run, () => { }, stop.Token);
+        Assert.Equal("new", File.ReadAllText(live));
+        /* From the record on disk, as after a crash. */
+        var saved = _store.Run(run.Id)!;
+        Assert.True(saved.CanRollBack);
+        /* Going on first keeps the real old file, not the new one. */
+        await Runner().RunAsync(saved, () => { }, default);
+        Good(saved);
+        Assert.All(await Runner().RollBackAsync(saved, _ => { }, default), l => Assert.True(l.Ok, l.Note));
+        Assert.Equal("old", File.ReadAllText(live));
+    }
+
+    [Fact]
+    public async Task A_roll_back_without_the_server_s_SHA_256_reads_the_file_before_it_touches_it()
+    {
+        _wrap = t => Between.Make(t, null, noHash: true);
+        _servers["live"].MinimumCheck = RemoteCheckLevel.SizeOnly;
+        var run = await Run(Plan(S(FlowKind.Files, "path", Put("a.txt", "mine")), S(FlowKind.Deliver, "servers", "live")));
+        Good(run);
+        File.WriteAllText(At("live", "a.txt"), "hers");
+        Assert.False((await Runner().RollBackAsync(run, _ => { }, default)).Single().Ok);
+        Assert.Equal("hers", File.ReadAllText(At("live", "a.txt")));
+        File.WriteAllText(At("live", "a.txt"), "mine");
+        Assert.True((await Runner().RollBackAsync(run, _ => { }, default)).Single().Ok);
+        Assert.False(File.Exists(At("live", "a.txt")));
+    }
+
+    [Fact]
+    public async Task A_file_that_never_arrived_under_its_old_name_does_not_fail_the_next_build()
+    {
+        _down.Add("live");
+        Put("out/App-1.exe", "1");
+        var plan = Plan(S(FlowKind.Files, "path", Path.Combine(_dir, "out")), S(FlowKind.Deliver, "servers", "live"));
+        var run = await Run(plan);
+        Assert.True(run.Failed);
+        _down.Clear();
+        File.Delete(Path.Combine(_dir, "out/App-1.exe"));
+        Put("out/App-2.exe", "2");
+        FlowRunner.BackTo(run, plan.Steps[0].Id);
+        await Runner().RunAsync(run, () => { }, default);
+        Good(run);
+    }
+
+    [Fact]
+    public async Task A_draft_goes_on_with_the_new_build_on_its_commit_and_without_old_files()
+    {
+        _hub.FailUpload = "SHA256SUMS";
+        var plan = Release();
+        var runner = Runner();
+        var run = runner.NewRun(plan, "1.2.0");
+        await runner.RunAsync(run, () => { }, default);
+        _hub.Assets["Old.exe"] = "old"u8.ToArray();
+        (_hub.FailUpload, _hub.Commit, _hub.Exe) = (null, new string('b', 40), "signed again");
+        FlowRunner.BackTo(run, plan.Steps[0].Id);
+        await runner.RunAsync(run, () => { }, default);
+        Good(run);
+        Assert.Equal(new string('b', 40), _hub.Target);
+        Assert.Equal(new[] { "App.exe", "SHA256SUMS" }, _hub.Assets.Keys.Order());
+    }
+
+    [Fact]
+    public async Task A_draft_somebody_deleted_is_made_again()
+    {
+        _hub.FailUpload = "SHA256SUMS";
+        var runner = Runner();
+        var run = runner.NewRun(Release(), "1.2.0");
+        await runner.RunAsync(run, () => { }, default);
+        (_hub.Gone, _hub.FailUpload) = (true, null);
+        _hub.Assets.Clear();
+        await runner.RunAsync(run, () => { }, default);
+        Good(run);
+        Assert.Equal(2, _hub.Made);
+    }
+
+    [Fact]
+    public async Task A_release_whose_last_answer_was_lost_can_be_taken_back()
+    {
+        _hub.LosePublish = true;
+        var run = await Run(Release(), "1.2.0");
+        Assert.True(run.Failed);
+        Assert.False(_hub.Draft);
+        var saved = _store.Run(run.Id)!;
+        Assert.True(saved.CanRollBack);
+        Assert.All(await Runner().RollBackAsync(saved, _ => { }, default), l => Assert.True(l.Ok));
+        Assert.True(_hub.Draft);
+    }
+
+    [Fact]
+    public async Task A_file_GitHub_gives_another_name_is_still_found_and_checked()
+    {
+        var run = await Run(Plan(S(FlowKind.Files, "path", Put("My App.exe", "x")), S(FlowKind.GitHubPublish, "repo", "me/app", "tag", "v1.2.0"), S(FlowKind.PublicCheck, "wait", "0")));
+        Good(run);
+        Assert.Equal("My.App.exe", _hub.Assets.Keys.Single());
+    }
+
+    [Fact]
+    public async Task A_build_of_a_tag_named_like_the_branch_is_not_the_branch_s()
+    {
+        _hub.Head = new string('d', 40);
+        var run = await Run(Release(), "1.2.0");
+        Assert.Contains("isn't on that branch", run.Steps[0].Note);
+    }
+
+    [Fact]
+    public async Task A_look_at_nothing_is_not_kept_and_a_later_look_never_undoes_a_newer_record()
+    {
+        var run = await Run(Plan(S(FlowKind.Files, "path", Put("a.txt", "x")), S(FlowKind.Deliver, "servers", "live")));
+        await Runner().LookAgainAsync(run, false, _ => { }, default);
+        Assert.Empty(_store.Run(run.Id)!.Health);
+        var older = _store.Run(run.Id)!;
+        await Runner().RollBackAsync(run, _ => { }, default);
+        _store.AddHealth(older, new HealthCheck { Lines = { new HealthLine("x", true, "") } });
+        var now = _store.Run(run.Id)!;
+        Assert.False(now.CanRollBack);
+        Assert.Single(now.Health);
+    }
+
+    [Fact]
+    public async Task A_big_website_signs_in_a_few_times_not_once_for_each_page()
+    {
+        for (var i = 0; i < 60; i++) Put($"site/{i}.{(i % 2 == 0 ? "html" : "css")}", "page " + i);
+        Good(await Run(Plan(S(FlowKind.Website, "server", "live", "folder", Path.Combine(_dir, "site")))));
+        Assert.Equal(60, Directory.GetFiles(_servers["live"].RemoteFolder).Length);
+        Assert.InRange(_signIns, 1, 8);
+    }
+
+    [Fact]
+    public async Task Two_huge_sizes_in_a_zip_do_not_add_up_to_a_small_one()
+    {
+        var zip = Path.Combine(_dir, "big.zip");
+        using (var z = ZipFile.Open(zip, ZipArchiveMode.Create)) foreach (var n in new[] { "a", "b" }) { using var w = z.CreateEntry(n, CompressionLevel.NoCompression).Open(); w.Write(new byte[8]); }
+        /* The 32-bit size in the central directory, and a zip64 field that says 2^62 instead. */
+        var b = File.ReadAllBytes(zip);
+        var o = new List<byte>();
+        var at = 0;
+        for (var i = 0; i + 4 <= b.Length; i++)
+            if (BitConverter.ToUInt32(b, i) == 0x02014b50)
+            {
+                if (at == 0) { o.AddRange(b[..i]); at = o.Count; }
+                var head = b[i..(i + 46 + BitConverter.ToUInt16(b, i + 28))];
+                BitConverter.GetBytes(uint.MaxValue).CopyTo(head, 24);
+                BitConverter.GetBytes((ushort)12).CopyTo(head, 30);
+                o.AddRange(head); o.AddRange(BitConverter.GetBytes((ushort)1)); o.AddRange(BitConverter.GetBytes((ushort)8)); o.AddRange(BitConverter.GetBytes(1L << 62));
+            }
+        var end = b[^22..];
+        BitConverter.GetBytes(o.Count - at).CopyTo(end, 12);
+        o.AddRange(end);
+        File.WriteAllBytes(zip, o.ToArray());
+        using (var z = ZipFile.OpenRead(zip)) Assert.All(z.Entries, e => Assert.Equal(1L << 62, e.Length));
+        Assert.Contains("far more", (await Assert.ThrowsAsync<InvalidDataException>(() => FlowFiles.UnzipAsync(zip, Path.Combine(_dir, "u"), "", default))).Message);
+    }
+
+    /// <summary>A server that does something just before a call, or can't give a SHA-256.</summary>
+    public class Between : System.Reflection.DispatchProxy
+    {
+        private IDeliveryTarget _to = null!;
+        private Action<string, object?[]>? _before;
+        private bool _noHash;
+        public static IDeliveryTarget Make(IDeliveryTarget to, Action<string, object?[]>? before, bool noHash = false)
+        {
+            var p = Create<IDeliveryTarget, Between>();
+            var b = (Between)(object)p;
+            (b._to, b._before, b._noHash) = (to, before, noHash);
+            return p;
+        }
+
+        protected override object? Invoke(System.Reflection.MethodInfo? m, object?[]? a)
+        {
+            try { _before?.Invoke(m!.Name, a!); }
+            catch (Exception ex) { return m!.Name == "PublishAsync" ? Task.FromException<bool>(ex) : Task.FromException(ex); }
+            if (_noHash && m!.Name == "RemoteSha256Async") return Task.FromResult<string?>(null);
+            if (_noHash && m!.Name == "PreflightAsync") return Bare((Task<DestinationCapabilities>)m.Invoke(_to, a)!);
+            return m!.Invoke(_to, a);
+        }
+
+        private static async Task<DestinationCapabilities> Bare(Task<DestinationCapabilities> t) => await t with { HashMethod = RemoteHashMethod.None };
     }
 
     [Fact]
@@ -346,14 +603,15 @@ public sealed class FlowTests : IDisposable
     /// <summary>Just enough of GitHub: one repository, one build, one release.</summary>
     private sealed class Hub : HttpMessageHandler
     {
-        public readonly string Commit = new('a', 40);
+        public string Commit = new('a', 40);
+        public string? Head;
         public readonly Dictionary<string, byte[]> Assets = new();
         public readonly Dictionary<string, int> Uploads = new();
         private readonly Dictionary<string, Func<string>> _pages = new();
         public string Exe = "signed program";
         public string Wrong = "";
         public string? FailUpload, Target;
-        public bool Draft, TokenLeaked, PublicIsOld;
+        public bool Draft, TokenLeaked, PublicIsOld, Gone, LosePublish;
         public int Made;
         public void Page(string url, Func<string> text) => _pages[url] = text;
 
@@ -384,6 +642,7 @@ public sealed class FlowTests : IDisposable
                 if (name == FailUpload) return new(HttpStatusCode.BadGateway) { Content = new StringContent("{}") };
                 Uploads[name] = Uploads.GetValueOrDefault(name) + 1;
                 var got = await req.Content!.ReadAsByteArrayAsync(ct);
+                name = name.Replace(' ', '.');
                 Assets[name] = Wrong == "damaged" && name == "App.exe" ? "x"u8.ToArray() : got;
                 return J(new { id = 1, name, size = got.Length, state = "uploaded" }, HttpStatusCode.Created);
             }
@@ -397,21 +656,32 @@ public sealed class FlowTests : IDisposable
             if (p.EndsWith("/runs/5/jobs", StringComparison.Ordinal)) return J(new { jobs = new[] { new { name = "build", status = "completed", conclusion = Wrong == "check" ? "skipped" : "success" } } });
             if (p.EndsWith("/runs/5/artifacts", StringComparison.Ordinal)) return J(new { artifacts = new[] { new { id = 9, name = "app", size_in_bytes = 10, expired = false } } });
             if (p.EndsWith("/artifacts/9/zip", StringComparison.Ordinal)) { var to = new HttpResponseMessage(HttpStatusCode.Found); to.Headers.Location = new Uri("https://storage.test/x?sig=1"); return to; }
+            if (p == r + "/git/ref/heads/main") return J(new { @object = new { type = "commit", sha = Head ?? Commit } });
+            if (p.StartsWith(r + "/compare/", StringComparison.Ordinal)) return J(new { status = "diverged" });
+            if (req.Method == HttpMethod.Delete && p.StartsWith(r + "/releases/assets/", StringComparison.Ordinal)) { Assets.Remove(Assets.Keys.ElementAt(int.Parse(p[(p.LastIndexOf('/') + 1)..], System.Globalization.CultureInfo.InvariantCulture) - 1)); return new(HttpStatusCode.NoContent); }
             if (p.StartsWith(r + "/git/ref/tags/", StringComparison.Ordinal)) return Wrong == "tag" ? J(new { @object = new { type = "commit", sha = new string('c', 40) } }) : J(new { }, HttpStatusCode.NotFound);
             if (p.StartsWith(r + "/releases/tags/", StringComparison.Ordinal)) return Made > 0 && !Draft ? J(Release()) : J(new { }, HttpStatusCode.NotFound);
-            if (p == r + "/releases" && req.Method == HttpMethod.Get) return J(Made > 0 ? new[] { Release() } : Array.Empty<object>());
+            if (p == r + "/releases" && req.Method == HttpMethod.Get) return J(Made > 0 && !Gone ? new[] { Release() } : Array.Empty<object>());
             if (p == r + "/releases")
             {
                 Made++;
+                Gone = false;
                 using var body = JsonDocument.Parse(await req.Content!.ReadAsStringAsync(ct));
                 Assert.True(body.RootElement.GetProperty("draft").GetBoolean());
-                Target = body.RootElement.GetProperty("target_commitish").GetString();
+                Target = body.RootElement.TryGetProperty("target_commitish", out var made) ? made.GetString() : null;
                 Draft = true;
                 return J(Release(), HttpStatusCode.Created);
             }
             if (p == r + "/releases/7")
             {
-                if (req.Method == HttpMethod.Patch) { using var body = JsonDocument.Parse(await req.Content!.ReadAsStringAsync(ct)); Draft = body.RootElement.GetProperty("draft").GetBoolean(); }
+                if (Gone) return J(new { }, HttpStatusCode.NotFound);
+                if (req.Method == HttpMethod.Patch)
+                {
+                    using var body = JsonDocument.Parse(await req.Content!.ReadAsStringAsync(ct));
+                    Draft = body.RootElement.GetProperty("draft").GetBoolean();
+                    if (body.RootElement.TryGetProperty("target_commitish", out var on)) Target = on.GetString();
+                    if (!Draft && LosePublish) throw new HttpRequestException("the line dropped");
+                }
                 return J(Release());
             }
             return J(new { message = "no " + req.Method + " " + p }, HttpStatusCode.NotFound);

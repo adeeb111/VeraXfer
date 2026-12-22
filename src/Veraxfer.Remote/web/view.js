@@ -4,7 +4,7 @@ const SHAPES = new Set(['text', 'pointer', 'wait', 'progress', 'crosshair', 'nws
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
 class RemoteScreen {
-  /* hooks: state(mode, hidden), closed(opened, reason), copied(text, yours), files(list), dropped(fileList), pasted() */
+  /* hooks: state(mode, hidden), drawn(), closed(opened, reason), copied(text, yours), files(list), dropped(fileList), pasted() */
   constructor(box, hooks) {
     this.box = box;
     this.hooks = hooks;
@@ -18,6 +18,8 @@ class RemoteScreen {
     this.pace = 33;
     this.acted = -Infinity;
     this.heard = 0;
+    this.said = 0;
+    this.coming = 0;
     this.screens = 1;
     this.showing = 0;
     this.canvas = box.appendChild(document.createElement('canvas'));
@@ -36,7 +38,12 @@ class RemoteScreen {
     this.strip.hidden = true;
     new ResizeObserver(() => this.place()).observe(box);
     /* The PC says something at least every 3 seconds. Silence means the line is gone, though nobody said so: Wi-Fi lost, or this PC slept. */
-    setInterval(() => { if (this.live && this.live.readyState === 1 && performance.now() - this.heard > 12000) this.lost(); }, 2000);
+    setInterval(() => {
+      if (!this.live || this.live.readyState !== 1) return;
+      if (performance.now() - this.heard > 12000 + this.coming / 16) this.lost(); else this.here();
+    }, 2000);
+    /* Nobody looks at a hidden window: a picture now and then is enough, and spares the other PC. */
+    document.addEventListener('visibilitychange', () => this.setPace(this.pace));
     this.mouse();
     this.keys();
   }
@@ -50,6 +57,8 @@ class RemoteScreen {
     ws.onopen = () => { opened = true; this.heard = performance.now(); this.setPace(this.pace); };
     ws.onmessage = e => {
       this.heard = performance.now();
+      this.coming = 0;
+      this.here();
       if (typeof e.data === 'string') this.told(JSON.parse(e.data));
       else drawing = drawing.then(() => this.draw(e.data)).catch(() => ws.close());
     };
@@ -65,18 +74,22 @@ class RemoteScreen {
     this.hooks.closed(true, '');
   }
   nextScreen() { this.send({ t: 'screen', n: (this.showing + 1) % this.screens }); }
-  send(m) { if (this.live && this.live.readyState === 1) this.live.send(JSON.stringify(m)); }
+  send(m) { if (this.live && this.live.readyState === 1) { this.said = performance.now(); this.live.send(JSON.stringify(m)); } }
+  /* The PC lets go of held keys, and then of the line, when it hears nothing for 8 seconds. */
+  here() { if (performance.now() - this.said > 1500) this.send({ t: 'here' }); }
   act(m) {
     if (this.mode !== 'control') return;
     /* What is copied there just after you typed or clicked in this view is what you copied. */
     if (m.t === 'button' || m.t === 'key' || m.t === 'text') this.acted = performance.now();
     this.send(m);
   }
-  setPace(ms) { this.pace = ms; this.send({ t: 'pace', ms }); }
+  setPace(ms) { this.pace = ms; this.send({ t: 'pace', ms: document.hidden ? 2000 : ms }); }
   focus() { this.canvas.focus({ preventScroll: true }); }
 
   told(m) {
-    if (m.t === 'pointer') { this.pointer = m; this.place(); }
+    /* A large picture follows: at 16 KB a second it may take this long. */
+    if (m.t === 'beat') this.coming = m.bytes || 0;
+    else if (m.t === 'pointer') { this.pointer = m; this.place(); }
     else if (m.t === 'copied') this.hooks.copied(m.text, performance.now() - this.acted < 5000);
     else if (m.t === 'files') this.hooks.files(m.files);
     else if (m.t === 'shape') this.canvas.style.cursor = SHAPES.has(m.shape) ? m.shape : 'default';
@@ -117,6 +130,7 @@ class RemoteScreen {
     }
     ready.forEach((b, i) => { this.pen.drawImage(b, at[i][0], at[i][1]); b.close(); });
     this.send({ t: 'shown', n });
+    this.hooks.drawn();
   }
 
   place() {
@@ -206,7 +220,7 @@ class RemoteScreen {
       if (e.pointerType === 'mouse') { if (box.hasPointerCapture(e.pointerId) || e.type === 'pointerup') { this.settle(this.spot(e)); this.button(e.button, false); } return; }
       if (!fingers.delete(e.pointerId) || !touch) return;
       clearTimeout(touch.hold);
-      if (touch.kind === 'tap' && e.type === 'pointerup') { this.settle(touch.at); this.click(this.rightNext ? 2 : 0); this.rightNext = false; this.hooks.state(this.mode, false); }
+      if (touch.kind === 'tap' && e.type === 'pointerup') { this.settle(touch.at); this.click(this.rightNext ? 2 : 0); this.rightNext = false; if (this.live && this.live.readyState === 1) this.hooks.state(this.mode, false); }
       if (touch.kind === 'drag') { this.settle(this.spot(e)); this.button(0, false); }
       if (fingers.size === 0) touch = null; else touch.kind = 'over';
     };

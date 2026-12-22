@@ -61,6 +61,12 @@ public sealed class FlowStepRun
     /// <summary>GitHub: the release made or continued by this step, so a retry goes on with it.</summary>
     public long? ReleaseId { get; set; }
     public string? ReleaseUrl { get; set; }
+    /// <summary>GitHub: publishing was asked for. Kept from just before, so a lost answer can still be rolled back.</summary>
+    public bool MaybePublic { get; set; }
+    /// <summary>GitHub gives some files another name ("My App.exe" is My.App.exe there): the flow's name, and the one there.</summary>
+    [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
+    public Dictionary<string, string> AssetNames { get; set; } = new(StringComparer.Ordinal);
+    [JsonIgnore] public bool OnGitHub => ReleaseId != null && (MaybePublic || PublicUrls.Count > 0);
     /// <summary>GitHub: the files' public addresses, for the check afterwards.</summary>
     [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
     public Dictionary<string, string> PublicUrls { get; set; } = new(StringComparer.Ordinal);
@@ -100,7 +106,7 @@ public sealed class FlowRun
     [JsonIgnore] public bool Done => Steps.Count > 0 && Steps.All(s => s.State is StepState.Done or StepState.Skipped);
     [JsonIgnore] public bool Failed => Steps.Any(s => s.State == StepState.Failed);
     [JsonIgnore] public IEnumerable<FlowFile> Files => Steps.SelectMany(s => s.Added);
-    [JsonIgnore] public bool CanRollBack => Steps.Any(s => s.ReleaseId != null && s.State == StepState.Done && s.PublicUrls.Count > 0 || s.Deliveries.Any(d => (d.Ok || d.MaybePlaced) && !d.AlreadyThere && !d.RolledBack));
+    [JsonIgnore] public bool CanRollBack => Steps.Any(s => s.OnGitHub || s.Deliveries.Any(d => (d.Ok || d.MaybePlaced) && !d.AlreadyThere && !d.RolledBack));
     public FlowStepRun For(FlowStep s) => Steps.First(r => r.StepId == s.Id);
 
     public string Summary => Steps.Any(s => s.Deliveries.Any(d => d.RolledBack)) && !CanRollBack ? "Rolled back" : Done ? "Done" : Failed ? "Stopped, see step" : Steps.Any(s => s.State == StepState.Running) ? "Running" : "Stopped";
@@ -139,25 +145,66 @@ public sealed class FlowStore
             Directory.CreateDirectory(FolderOf(run));
             /* The run's own lock too: transfer threads add to it while it is written. */
             lock (run) JsonFile.Save(Path.Combine(FolderOf(run), "run.json"), run);
+            _known[run.Id] = (run.Plan.Id, run.Started);
         }
     }
 
+    /// <summary>Which flow each run belongs to and when it started, once read: a list of one flow's runs then opens only those.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, (Guid Plan, DateTime Started)> _known = new();
+
     /// <summary>Newest first. A run VeraXfer was closed in the middle of comes back as stopped, never as running.</summary>
-    public List<FlowRun> Runs(Guid? plan = null)
+    public List<FlowRun> Runs(Guid? plan = null, int most = int.MaxValue)
     {
         if (!Directory.Exists(_runs)) return new();
-        var list = new List<FlowRun>();
-        foreach (var dir in new DirectoryInfo(_runs).EnumerateDirectories().Where(d => d.LinkTarget == null && Guid.TryParseExact(d.Name, "N", out _)))
-        {
-            if (JsonFile.ReadQuiet<FlowRun>(Path.Combine(dir.FullName, "run.json")) is not { } run || run.Id.ToString("N") != dir.Name) continue;
-            foreach (var s in run.Steps.Where(s => s.State == StepState.Running))
+        var ids = new DirectoryInfo(_runs).EnumerateDirectories().Where(d => d.LinkTarget == null)
+            .Select(d => Guid.TryParseExact(d.Name, "N", out var id) ? id : Guid.Empty).Where(id => id != Guid.Empty).ToList();
+        var read = new Dictionary<Guid, FlowRun>();
+        foreach (var id in ids.Where(i => !_known.ContainsKey(i)))
+            if (Run(id) is { } run && (plan == null || run.Plan.Id == plan))
             {
-                s.State = StepState.Failed;
-                s.Note = "VeraXfer was closed during this step";
+                read[id] = run;
+                /* Reading for the first time, no more are held at once than are asked for. */
+                if (read.Count > most) read.Remove(read.MinBy(r => r.Value.Started).Key);
             }
-            if (plan == null || run.Plan.Id == plan) list.Add(run);
+        return ids.Where(i => _known.TryGetValue(i, out var k) && (plan == null || k.Plan == plan)).OrderByDescending(i => _known.TryGetValue(i, out var k) ? k.Started : default)
+            .Take(most).Select(i => read.GetValueOrDefault(i) ?? Run(i)).OfType<FlowRun>().ToList();
+    }
+
+    /// <summary>One run as it is on disk now; null when it isn't there or can't be read.</summary>
+    public FlowRun? Run(Guid id)
+    {
+        if (JsonFile.ReadQuiet<FlowRun>(Path.Combine(_runs, id.ToString("N"), "run.json")) is not { } run || run.Id != id) return null;
+        foreach (var s in run.Steps.Where(s => s.State == StepState.Running))
+        {
+            s.State = StepState.Failed;
+            s.Note = "VeraXfer was closed during this step";
         }
-        return list.OrderByDescending(r => r.Started).ToList();
+        _known[id] = (run.Plan.Id, run.Started);
+        return run;
+    }
+
+    /// <summary>
+    /// Adds a later look to the run as it is on disk now, and nothing else: a look can take minutes, and what was sent or
+    /// rolled back meanwhile must not be written over with an older copy.
+    /// </summary>
+    public void AddHealth(FlowRun run, HealthCheck check)
+    {
+        static void Add(FlowRun r, HealthCheck c)
+        {
+            lock (r)
+            {
+                r.Health.Add(c);
+                if (r.Health.Count > 50) r.Health.RemoveAt(1);
+                r.RecheckAt.RemoveAll(t => t <= c.At);
+            }
+        }
+        lock (_lock)
+        {
+            Add(run, check);
+            if (JsonFile.ReadQuiet<FlowRun>(Path.Combine(FolderOf(run), "run.json")) is not { } now) return;
+            Add(now, check);
+            SaveRun(now);
+        }
     }
 
     /// <summary>
@@ -180,6 +227,7 @@ public sealed class FlowStore
 
     public void Delete(FlowRun run)
     {
+        _known.TryRemove(run.Id, out _);
         RemoveFiles(run);
         var dir = FolderOf(run);
         foreach (var name in new[] { "run.json", "run.json.bak" })
@@ -224,7 +272,7 @@ public sealed class FlowStore
         var copy = plan.Copy();
         foreach (var s in copy.Steps)
         {
-            foreach (var f in s.Block.Fields.Where(f => f.Kind is FieldKind.Folder or FieldKind.PathOrFolder)) s.With.Remove(f.Key);
+            foreach (var f in s.Block.Fields.Where(f => f.Kind is FieldKind.Folder or FieldKind.PathOrFolder or FieldKind.RemoteFolder)) s.With.Remove(f.Key);
             foreach (var key in new[] { "url", "files", "pages" })
                 if (s.Kind is FlowKind.Download or FlowKind.PublicCheck && s.With.TryGetValue(key, out var v))
                     s.With[key] = string.Join("\n", FlowPlan.Lines(v).Select(CutKeys));
@@ -240,7 +288,7 @@ public sealed class FlowStore
     }
 
     /// <summary>
-    /// Reads a shared flow. Only known steps and settings are taken. Its servers and folders are cleared even when a name
+    /// Reads a shared flow. Only known steps and settings are taken. Its servers and folders, here and there, are cleared even when a name
     /// exists here: a flow from somebody else never decides where your files go.
     /// </summary>
     public static FlowPlan Import(string json, List<string> notes)
@@ -262,6 +310,9 @@ public sealed class FlowStore
                 if (from.With == null || !from.With.TryGetValue(f.Key, out var v) || string.IsNullOrWhiteSpace(v)) continue;
                 if (f.Kind is FieldKind.Servers or FieldKind.Server) { notes.Add($"{s.Block.Name}: choose your own server (the file says {Printable(v)})."); continue; }
                 if (f.Kind is FieldKind.Folder or FieldKind.PathOrFolder) { notes.Add($"{s.Block.Name}: choose your own folder."); continue; }
+                if (f.Kind == FieldKind.RemoteFolder) { notes.Add($"{s.Block.Name}: the file names a folder on the server ({Printable(v)}). Left empty: the server's own."); continue; }
+                /* Moving pages away on your server is yours to turn on. */
+                if (s.Kind == FlowKind.Website && f.Key == "remove") { notes.Add($"{s.Block.Name}: \"{f.Label}\" is off."); continue; }
                 if (v.Length > 10_000) throw new InvalidDataException($"{s.Block.Name}: {f.Label} is too long.");
                 s.With[f.Key] = v;
             }

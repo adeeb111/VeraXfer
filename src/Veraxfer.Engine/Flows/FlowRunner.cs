@@ -95,8 +95,13 @@ public sealed partial class FlowRunner
         public string Get(string key) => FlowPlan.Fill(Plan.Get(key), Run.Version, Run.Tag);
         public void Say(string note, double? part = null)
         {
-            Record.Note = note;
-            Record.Part = part;
+            /* Progress can arrive a moment after the step ended: it never writes over the result. */
+            lock (Record)
+            {
+                if (Record.State != StepState.Running) return;
+                Record.Note = note;
+                Record.Part = part;
+            }
             Changed();
         }
     }
@@ -105,10 +110,23 @@ public sealed partial class FlowRunner
     public async Task RunAsync(FlowRun run, Action changed, CancellationToken ct)
     {
         void Save() { _store.SaveRun(run); changed(); }
-        try { await UnchangedAsync(run, ct).ConfigureAwait(false); }
+        static void End(FlowStepRun r, StepState state, string note) { lock (r) (r.State, r.Note, r.Part) = (state, note, null); }
+        var next = run.Steps.FirstOrDefault(s => s.State is not (StepState.Done or StepState.Skipped));
+        var was = (State: next?.State ?? StepState.Waiting, Note: next?.Note ?? "");
+        try
+        {
+            /* Large files take a while to read again: said on the step that waits for it. */
+            if (next != null) next.State = StepState.Running;
+            await UnchangedAsync(run, name => { if (next != null) next.Note = $"Checking that {name} is unchanged"; changed(); }, ct).ConfigureAwait(false);
+            if (next != null) End(next, was.State, was.Note);
+        }
+        catch (OperationCanceledException)
+        {
+            if (next != null) End(next, was.State, was.Note);
+            throw;
+        }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
         {
-            var next = run.Steps.FirstOrDefault(s => s.State is not (StepState.Done or StepState.Skipped));
             if (next == null) throw;
             next.State = StepState.Failed;
             next.Note = ex.Message;
@@ -130,21 +148,17 @@ public sealed partial class FlowRunner
             try
             {
                 if (plan.Block.Outward) await ApprovedAsync(step).ConfigureAwait(false);
-                record.Note = await DoAsync(step).ConfigureAwait(false);
-                record.State = StepState.Done;
+                End(record, StepState.Done, await DoAsync(step).ConfigureAwait(false));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                record.State = StepState.Failed;
-                record.Note = "Stopped by you";
+                End(record, StepState.Failed, "Stopped by you");
             }
             catch (Exception ex)
             {
                 /* Whatever went wrong is this step's result, shown on the step. */
-                record.State = StepState.Failed;
-                record.Note = ex is OperationCanceledException ? "No answer in time" : DeliveryCoordinator.Describe(ex);
+                End(record, StepState.Failed, ex is OperationCanceledException ? "No answer in time" : DeliveryCoordinator.Describe(ex));
             }
-            record.Part = null;
             record.Finished = DateTime.Now;
             if (record.State == StepState.Failed) { run.Finished = DateTime.Now; Save(); return; }
             Save();
@@ -156,10 +170,11 @@ public sealed partial class FlowRunner
     }
 
     /// <summary>Every file the finished steps handed on is still the file they handed on.</summary>
-    private static async Task UnchangedAsync(FlowRun run, CancellationToken ct)
+    private static async Task UnchangedAsync(FlowRun run, Action<string> say, CancellationToken ct)
     {
         foreach (var f in run.Files.ToList())
         {
+            say(f.Leaf);
             if (!File.Exists(f.Path)) throw new InvalidDataException($"{f.Name} is gone. Run again from the step that gets it.");
             if (new FileInfo(f.Path).Length != f.Size || (await HashVerifier.VerifyAsync(f.Path, null, ct).ConfigureAwait(false)).ActualSha256 != f.Sha256)
                 throw new InvalidDataException($"{f.Name} changed since the flow took it. Run again from the step that gets it.");
@@ -415,7 +430,7 @@ public sealed partial class FlowRunner
             if (p.Kind == FlowKind.Website && p.Get("folder").Length == 0 && covers.TakeWhile(c => c != p).Any(c => c.Kind is FlowKind.Extract or FlowKind.GitHubBuild)) continue;
             next.Add(p.Kind switch
             {
-                FlowKind.Deliver => $"Send {(p.Get("files").Length > 0 ? sub.Get("files") : "the files")} to {string.Join(", ", FlowPlan.Split(p.Get("servers")))}",
+                FlowKind.Deliver => $"Send {(p.Get("files").Length > 0 ? sub.Get("files") : "the files")} to {string.Join(", ", FlowPlan.Split(p.Get("servers")).Select(n => Where(Server(n, sub.Get("folder")))))}",
                 FlowKind.Website => await PlanSiteAsync(sub, s).ConfigureAwait(false),
                 _ => $"{(p.Yes("draft") ? "Make a draft of" : "Publish")} {sub.Get("tag")} on GitHub, {sub.Get("repo")}",
             });
@@ -429,6 +444,9 @@ public sealed partial class FlowRunner
     }
 
     // ---- publish: servers ---------------------------------------------------------------------------
+
+    /// <summary>The server and the folder there: both are part of what you say yes to.</summary>
+    private static string Where(DestinationProfile p) => $"{p.Name}, folder {RemotePath.Printable(p.RemoteFolder)}";
 
     private DestinationProfile Server(string name, string folder)
     {
@@ -460,6 +478,7 @@ public sealed partial class FlowRunner
         /* Servers side by side, the files of one server one after another. One that fails never holds up the others. */
         await Task.WhenAll(servers.Select(async server =>
         {
+            await using var line = new DeliveryCoordinator(_host.Connect) { KeepOpen = true };
             foreach (var f in files)
             {
                 s.Ct.ThrowIfCancellationRequested();
@@ -468,11 +487,13 @@ public sealed partial class FlowRunner
                 bool arrived;
                 lock (s.Run) arrived = s.Again && s.Record.Deliveries.Any(d => d.Ok && !d.RolledBack && d.Server == server.Name && d.File == f.Name && d.Sha256 == f.Sha256);
                 if (arrived) { sent[key] = f.Size; continue; }
-                await SendAsync(s, server, f.Path, f.Name, f.Leaf, f.Sha256, keepOld: true, b => { sent[key] = b; Show(); }).ConfigureAwait(false);
+                await SendAsync(s, line, server, f.Path, f.Name, f.Leaf, f.Sha256, keepOld: true, b => { sent[key] = b; Show(); }).ConfigureAwait(false);
                 sent[key] = f.Size;
             }
         })).ConfigureAwait(false);
-        var now = Current(s.Record);
+        /* This try's files and servers only: one from an earlier build may never have arrived, and needn't any more. */
+        List<FlowDelivery> now;
+        lock (s.Run) now = Current(s.Record).Where(d => servers.Any(v => v.Name == d.Server) && files.Any(f => f.Name == d.File)).ToList();
         var bad = now.Where(d => !d.Ok).ToList();
         if (bad.Count > 0) throw new IOException($"{string.Join(", ", bad.Select(d => d.Server).Distinct())}: {bad[0].Note}" + (servers.Count > bad.Select(d => d.Server).Distinct().Count() ? " The others are done." : ""));
         var checkedAll = now.All(d => d.Check == nameof(RemoteCheckLevel.Verified));
@@ -484,34 +505,64 @@ public sealed partial class FlowRunner
     private static List<FlowDelivery> Current(FlowStepRun r) => r.Deliveries.GroupBy(d => d.Server + "\n" + d.File).Select(g => g.Last()).ToList();
 
     /// <summary>One file through the delivery every transfer uses: staged, verified there, then put in place.</summary>
-    private async Task<FlowDelivery> SendAsync(Step s, DestinationProfile server, string path, string name, string remoteName, string sha, bool keepOld, Action<long> sent)
+    private async Task<FlowDelivery> SendAsync(Step s, DeliveryCoordinator line, DestinationProfile server, string path, string name, string remoteName, string sha, bool keepOld, Action<long> sent)
     {
         FlowDelivery? before;
         lock (s.Run) before = s.Record.Deliveries.LastOrDefault(d => d.Server == server.Name && d.File == name && d.Sha256 == sha && !d.RolledBack);
         var run = new DeliveryRun { Destination = server, RemoteName = remoteName, KeepBackup = keepOld };
         /* The earlier try may have put it in place before it lost the line: the copy it kept is the real old file, so it is held on to. */
         if (before is { Ok: false, MaybePlaced: true }) { run.PublishTried = true; run.BackupPath = before.Previous; }
-        await new DeliveryCoordinator(_host.Connect).DeliverAsync(run, path, sha, () => sent(run.BytesSent), s.Ct).ConfigureAwait(false);
-        var d = new FlowDelivery
+        FlowDelivery Word(string note) => new()
         {
             Server = server.Name, File = name, Sha256 = sha, RemotePath = run.RemotePath ?? "", Previous = keepOld ? run.BackupPath : before?.Previous, Ok = run.Step == DeliveryStep.Done,
-            AlreadyThere = run.Skipped, MaybePlaced = run.PublishTried, Check = run.Check.ToString(), Note = run.Message,
+            AlreadyThere = run.Skipped, MaybePlaced = run.PublishTried, Check = run.Check.ToString(), Note = note,
         };
+        FlowDelivery? trying = null;
+        /* On disk before the file changes over: stopped, crashed or without power in that moment, the way back is still known.
+           A website did this for all its files before the first one. */
+        run.Publishing = () =>
+        {
+            if (!keepOld || trying != null) return;
+            trying = Word("Being put in place");
+            lock (s.Run)
+            {
+                if (before is { Ok: false }) s.Record.Deliveries.Remove(before);
+                s.Record.Deliveries.Add(trying);
+            }
+            _store.SaveRun(s.Run);
+        };
+        await line.DeliverAsync(run, path, sha, () => sent(run.BytesSent), s.Ct).ConfigureAwait(false);
+        var d = Word(run.Message);
         lock (s.Run)
         {
+            if (trying != null) s.Record.Deliveries.Remove(trying);
             /* Already there because this run put it there: the first record, with the old copy, is the one that counts. */
             if (d.AlreadyThere && before is { Ok: true, AlreadyThere: false }) return before;
             if (before is { Ok: false }) s.Record.Deliveries.Remove(before);
             s.Record.Deliveries.Add(d);
         }
-        _store.SaveRun(s.Run);
+        if (keepOld) _store.SaveRun(s.Run); else SaveNowAndThen(s.Run);
         return d;
+    }
+
+    private long _savedAt;
+
+    /// <summary>
+    /// For a website's many files. Each is already on disk as "maybe there", with its old copy, so a crash loses nothing that
+    /// a roll back needs; writing the whole record again for each of thousands would take longer than sending them.
+    /// </summary>
+    private void SaveNowAndThen(FlowRun run)
+    {
+        var last = Interlocked.Read(ref _savedAt);
+        var now = Environment.TickCount64;
+        if (now - last < 2000 || Interlocked.CompareExchange(ref _savedAt, now, last) != last) return;
+        _store.SaveRun(run);
     }
 
     // ---- publish: a website --------------------------------------------------------------------------
 
     /// <summary>Never sent, whatever the step says: keys, passwords and version control don't belong on a website.</summary>
-    private static readonly string[] Private = { ".git", ".svn", ".hg", ".env", ".env.*", "*.pfx", "*.p12", "*.pem", "*.key", "*.ppk", "id_rsa*", "id_ed25519*", ".DS_Store", "Thumbs.db", "desktop.ini" };
+    private static readonly string[] Private = { ".git", ".svn", ".hg", ".env", ".env.*", "*.pfx", "*.p12", "*.pem", "*.key", "*.ppk", "*.jks", "*.kdbx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".ssh", ".aws", ".npmrc", ".netrc", ".htpasswd", ".git-credentials", ".DS_Store", "Thumbs.db", "desktop.ini" };
 
     private static bool Held(string relative, List<string> skip) => relative.Split('/').Any(part => Private.Concat(skip).Any(p => FlowPlan.Wild(p, part)));
 
@@ -522,6 +573,8 @@ public sealed partial class FlowRunner
         var last = s.Run.Plan.Steps.TakeWhile(p => p.Id != s.Plan.Id).LastOrDefault(p => p.On && p.Kind is FlowKind.Extract or FlowKind.GitHubBuild)
             ?? throw new InvalidOperationException("Choose the website's folder, or put an Unzip step before this one.");
         var dir = Path.Combine(_store.FilesOf(s.Run), last.Id, last.Kind == FlowKind.Extract ? "files" : "files-1");
+        if (last.Kind == FlowKind.GitHubBuild && s.Run.For(last).Added.Any(f => !f.Path.StartsWith(dir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("The build gave more than one artifact. Name the website's one in the GitHub build step.");
         return Directory.Exists(dir) ? dir : throw new DirectoryNotFoundException("The unpacked website isn't there.");
     }
 
@@ -555,7 +608,7 @@ public sealed partial class FlowRunner
         }
         lock (s.Run) s.Record.Site = site;
         s.Record.SiteCounted = true;
-        return $"Website to {server.Name}: {changed} changed, {added} new, {same} the same" + (away > 0 ? $", {away} moved away" : "") + $", {Size(bytes)} to send" + (held > 0 ? $". {held} private or skipped files stay here" : "");
+        return $"Website to {Where(server)}: {changed} changed, {added} new, {same} the same" + (away > 0 ? $", {away} moved away" : "") + $", {Size(bytes)} to send" + (held > 0 ? $". {held} private or skipped files stay here" : "");
     }
 
     private async Task<string> PublishSiteAsync(Step s)
@@ -592,7 +645,22 @@ public sealed partial class FlowRunner
                 await FoldersAsync(old, rel).ConfigureAwait(false);
                 var kept = FolderSync.RemoteOf(old, rel);
                 /* A copy from an earlier try is the real old page; it is never written over with the new one. */
-                if (!await target.ExistsAsync(kept, s.Ct).ConfigureAwait(false)) await target.CopyAsync(live, kept, s.Ct).ConfigureAwait(false);
+                if (await target.ExistsAsync(kept, s.Ct).ConfigureAwait(false)) return kept;
+                /* Under another name until it is whole: half a copy must never pass for the old page. */
+                var half = RemotePath.Combine(RemotePath.Folder(kept), ".vx-rollback-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    await target.CopyAsync(live, half, s.Ct).ConfigureAwait(false);
+                    var (size, copied) = (await target.RemoteSizeAsync(live, s.Ct).ConfigureAwait(false), await target.RemoteSizeAsync(half, s.Ct).ConfigureAwait(false));
+                    if (size != null && copied != null && size != copied) throw new IOException($"The copy of {rel} on the server isn't complete. Nothing was changed.");
+                    await target.PublishAsync(half, kept, s.Ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    try { await target.DeleteAsync(half, CancellationToken.None).ConfigureAwait(false); }
+                    catch (Exception) { /* The line is gone: the piece stays in the folder of old pages, under a name nothing reads. */ }
+                    throw;
+                }
                 return kept;
             }
 
@@ -600,10 +668,15 @@ public sealed partial class FlowRunner
             foreach (var rel in site.Keys)
             {
                 s.Ct.ThrowIfCancellationRequested();
-                lock (s.Run) if (s.Record.Deliveries.Any(d => d.File == rel && !d.RolledBack && (d.Ok || d.MaybePlaced))) continue;
+                FlowDelivery? had;
+                lock (s.Run) had = s.Record.Deliveries.LastOrDefault(d => d.File == rel && !d.RolledBack && (d.Ok || d.MaybePlaced));
+                /* Only the same contents count as sent: a page changed since, or gone, is work again. */
+                if (had?.Sha256 == site[rel]) continue;
                 var live = FolderSync.RemoteOf(server.RemoteFolder, rel);
-                string? kept = null;
-                if (await target.ExistsAsync(live, s.Ct).ConfigureAwait(false)) kept = await KeepAsync(rel, live).ConfigureAwait(false);
+                /* What was there before this run stays the way back, also when that was nothing. */
+                var kept = had?.Previous;
+                if (had != null) { }
+                else if (await target.ExistsAsync(live, s.Ct).ConfigureAwait(false)) kept = await KeepAsync(rel, live).ConfigureAwait(false);
                 else if (site[rel] == "remove") continue;
                 await FoldersAsync(server.RemoteFolder, rel).ConfigureAwait(false);
                 lock (s.Run)
@@ -618,25 +691,34 @@ public sealed partial class FlowRunner
         }
 
         count = 0;
+        /* A few connections, each used for one file after another: signing in for every page would take hours. */
+        var lines = new ConcurrentBag<DeliveryCoordinator>();
         async Task One(string rel)
         {
             FlowDelivery? had;
             lock (s.Run) had = s.Record.Deliveries.Last(d => d.File == rel && !d.RolledBack);
-            if (!had.Ok)
+            if (!had.Ok || had.Sha256 != site[rel])
             {
                 var path = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
                 LocalFiles.EnsureNotLink(path, root);
                 if (!File.Exists(path) || (await HashVerifier.VerifyAsync(path, null, s.Ct).ConfigureAwait(false)).ActualSha256 != site[rel])
                     throw new InvalidDataException($"{rel} changed after your yes. Run again from the question.");
                 var folder = RemotePath.Folder(FolderSync.RemoteOf(server.RemoteFolder, rel));
-                var d = await SendAsync(s, Jobs.JobManager.WithFolder(server, folder), path, rel, rel[(rel.LastIndexOf('/') + 1)..], site[rel], keepOld: false, _ => { }).ConfigureAwait(false);
+                if (!lines.TryTake(out var line)) line = new DeliveryCoordinator(_host.Connect) { KeepOpen = true };
+                FlowDelivery d;
+                try { d = await SendAsync(s, line, Jobs.JobManager.WithFolder(server, folder), path, rel, rel[(rel.LastIndexOf('/') + 1)..], site[rel], keepOld: false, _ => { }).ConfigureAwait(false); }
+                finally { lines.Add(line); }
                 if (!d.Ok) throw new IOException($"{rel}: {d.Note}");
             }
             var n = Interlocked.Increment(ref count);
             s.Say($"Sending ({n} of {send.Count})", n / (double)send.Count);
         }
-        await Parallel.ForEachAsync(send.Where(r => !Page(r)), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = s.Ct }, async (rel, _) => await One(rel).ConfigureAwait(false)).ConfigureAwait(false);
-        foreach (var rel in send.Where(Page)) await One(rel).ConfigureAwait(false);
+        try
+        {
+            await Parallel.ForEachAsync(send.Where(r => !Page(r)), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = s.Ct }, async (rel, _) => await One(rel).ConfigureAwait(false)).ConfigureAwait(false);
+            foreach (var rel in send.Where(Page)) await One(rel).ConfigureAwait(false);
+        }
+        finally { while (lines.TryTake(out var line)) await line.DisposeAsync().ConfigureAwait(false); }
 
         var gone = site.Where(kv => kv.Value == "remove").Select(kv => kv.Key).ToList();
         if (gone.Count > 0)
@@ -647,9 +729,9 @@ public sealed partial class FlowRunner
             {
                 FlowDelivery? d;
                 lock (s.Run) d = s.Record.Deliveries.LastOrDefault(x => x.File == rel && !x.RolledBack);
-                /* Its copy was made above; only then does the live one go. */
-                if (d is not { Ok: false, Previous: not null }) continue;
-                await target.DeleteAsync(d.RemotePath, s.Ct).ConfigureAwait(false);
+                /* On record above, with its copy unless this run itself had put it there; only then does the live one go. */
+                if (d is not { Ok: false, Sha256: "remove" }) continue;
+                if (await target.ExistsAsync(d.RemotePath, s.Ct).ConfigureAwait(false)) await target.DeleteAsync(d.RemotePath, s.Ct).ConfigureAwait(false);
                 (d.Ok, d.MovedAway, d.Note) = (true, true, "Moved away");
             }
         }
@@ -676,6 +758,14 @@ public sealed partial class FlowRunner
 
         var release = s.Record.ReleaseId is { } known ? await hub.ReleaseAsync(owner, repo, known, s.Ct).ConfigureAwait(false) : await hub.FindReleaseAsync(owner, repo, tag, s.Ct).ConfigureAwait(false);
         var ours = s.Record.ReleaseId != null;
+        if (release == null && ours)
+        {
+            /* Somebody deleted it on GitHub: start over instead of stopping there every time. */
+            ours = false;
+            (s.Record.ReleaseId, s.Record.ReleaseUrl, s.Record.MaybePublic) = (null, null, false);
+            release = await hub.FindReleaseAsync(owner, repo, tag, s.Ct).ConfigureAwait(false);
+        }
+        GitHubAsset? There(GitHubDraft on, FlowFile f) => on.Assets.FirstOrDefault(a => a.Name == s.Record.AssetNames.GetValueOrDefault(f.Leaf, f.Leaf));
         if (release is { Draft: true } && !ours) throw new InvalidOperationException($"There is already a draft for {tag} that this flow didn't make. Publish or delete it on GitHub first.");
         if (release == null)
         {
@@ -687,40 +777,55 @@ public sealed partial class FlowRunner
         if (!release.Draft)
         {
             /* People may already have these files: a published release is compared, never changed. */
-            var differs = files.FirstOrDefault(f => release.Assets.FirstOrDefault(a => a.Name == f.Leaf) is not { } a || a.Sha256 != f.Sha256);
+            var differs = files.FirstOrDefault(f => There(release, f)?.Sha256 != f.Sha256);
             if (differs != null) throw new InvalidOperationException($"{tag} is already published and its {differs.Leaf} isn't this one. A published release isn't changed; use a new version.");
         }
         else
         {
+            if (ours)
+            {
+                /* Made for an earlier build, perhaps: its tag goes on this one's commit, and that build's files go. */
+                if (commit != null && tagged == null) await hub.RetargetAsync(owner, repo, release.Id, commit, s.Ct).ConfigureAwait(false);
+                foreach (var a in release.Assets.Where(a => files.All(f => There(release, f)?.Id != a.Id)).ToList())
+                    await hub.DeleteAssetAsync(owner, repo, a.Id, s.Ct).ConfigureAwait(false);
+            }
             var i = 0;
             var total = files.Sum(f => f.Size);
             long before = 0;
             foreach (var f in files)
             {
                 i++;
-                var there = release.Assets.FirstOrDefault(a => a.Name == f.Leaf);
+                var there = There(release, f);
                 if (there != null && there.State == "uploaded" && there.Sha256 == f.Sha256) { before += f.Size; continue; }
                 /* Left over from a try that broke off, on a draft only this flow made. */
                 if (there != null) await hub.DeleteAssetAsync(owner, repo, there.Id, s.Ct).ConfigureAwait(false);
                 var (n, start) = (i, before);
-                await hub.UploadAssetAsync(owner, repo, release.Id, f.Path, f.Leaf, new Direct(b => s.Say($"Uploading {f.Leaf} ({n} of {files.Count})", total > 0 ? Math.Min(1, (start + b) / (double)total) : null)), s.Ct).ConfigureAwait(false);
+                var put = await hub.UploadAssetAsync(owner, repo, release.Id, f.Path, f.Leaf, new Direct(b => s.Say($"Uploading {f.Leaf} ({n} of {files.Count})", total > 0 ? Math.Min(1, (start + b) / (double)total) : null)), s.Ct).ConfigureAwait(false);
+                lock (s.Run) s.Record.AssetNames[f.Leaf] = put.Name.Length > 0 ? put.Name : f.Leaf;
                 before += f.Size;
             }
             s.Say("Checking what GitHub received");
-            release = await hub.ReleaseAsync(owner, repo, release.Id, s.Ct).ConfigureAwait(false);
+            release = await hub.ReleaseAsync(owner, repo, release.Id, s.Ct).ConfigureAwait(false) ?? throw new IOException("The draft is gone from GitHub.");
             foreach (var f in files)
             {
-                var a = release.Assets.FirstOrDefault(x => x.Name == f.Leaf) ?? throw new IOException($"{f.Leaf} isn't on the release. It stays a draft.");
+                var a = There(release, f) ?? throw new IOException($"{f.Leaf} isn't on the release. It stays a draft.");
                 if (a.Sha256 == null ? a.Size != f.Size : a.Sha256 != f.Sha256) throw new InvalidDataException($"GitHub received a different {f.Leaf}. It stays a draft.");
             }
             if (s.Plan.Yes("draft")) return $"{tag} is a draft with {Files(files.Count)}";
             s.Say("Publishing");
+            /* Written down first: if the answer gets lost, it may be public, and Roll back has to know. */
+            s.Record.MaybePublic = true;
+            _store.SaveRun(s.Run);
             release = await hub.SetDraftAsync(owner, repo, release.Id, false, s.Ct).ConfigureAwait(false);
             s.Record.ReleaseUrl = release.Page;
-            release = await hub.ReleaseAsync(owner, repo, release.Id, s.Ct).ConfigureAwait(false);
+            release = await hub.ReleaseAsync(owner, repo, release.Id, s.Ct).ConfigureAwait(false) ?? throw new IOException("The release is gone from GitHub.");
         }
-        var urls = release.Assets.Where(a => files.Any(f => f.Leaf == a.Name) && Uri.TryCreate(a.Url, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps && u.Host == "github.com").ToList();
-        lock (s.Run) foreach (var a in urls) s.Record.PublicUrls[a.Name] = a.Url;
+        lock (s.Run)
+        {
+            s.Record.PublicUrls.Clear();
+            foreach (var f in files)
+                if (There(release, f) is { } a && Uri.TryCreate(a.Url, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps && u.Host == "github.com") s.Record.PublicUrls[f.Leaf] = a.Url;
+        }
         return $"{tag} published with {Files(files.Count)}";
     }
 
@@ -871,12 +976,8 @@ public sealed partial class FlowRunner
             }
         }
         check.At = DateTime.Now;
-        lock (run)
-        {
-            run.Health.Add(check);
-            if (run.Health.Count > 50) run.Health.RemoveAt(1);
-        }
-        _store.SaveRun(run);
+        /* Nothing to look at is no result: it isn't kept as one. */
+        if (check.Lines.Count > 0) _store.AddHealth(run, check);
         return check;
     }
 
@@ -892,7 +993,7 @@ public sealed partial class FlowRunner
         foreach (var r in run.Steps.AsEnumerable().Reverse())
         {
             var step = run.Plan.Steps.First(p => p.Id == r.StepId);
-            if (step.Kind == FlowKind.GitHubPublish && r.ReleaseId is { } id && r.PublicUrls.Count > 0)
+            if (step.Kind == FlowKind.GitHubPublish && r.OnGitHub && r.ReleaseId is { } id)
             {
                 var where = $"GitHub, {FlowPlan.Fill(step.Get("tag"), run.Version, run.Tag)}";
                 say(where);
@@ -901,7 +1002,7 @@ public sealed partial class FlowRunner
                     var (owner, repo) = Repo(step.Get("repo"));
                     using var hub = GitHub();
                     await hub.SetDraftAsync(owner, repo, id, true, ct).ConfigureAwait(false);
-                    lock (run) r.PublicUrls.Clear();
+                    lock (run) { r.PublicUrls.Clear(); r.MaybePublic = false; }
                     lines.Add(new HealthLine(where, true, "a draft again"));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException) { lines.Add(new HealthLine(where, false, DeliveryCoordinator.Describe(ex))); }
@@ -923,9 +1024,9 @@ public sealed partial class FlowRunner
                         if (d.MovedAway) { if (there) { problem ??= $"{d.File} is already there again; left alone"; continue; } }
                         else if (there)
                         {
-                            var now = await target.RemoteSha256Async(d.RemotePath, ct).ConfigureAwait(false);
+                            var now = await target.RemoteSha256Async(d.RemotePath, ct).ConfigureAwait(false) ?? await ReadBackAsync(target, d.RemotePath, _store.FolderOf(run), ct).ConfigureAwait(false);
                             /* A try that never got as far as replacing it left the old file: nothing to put back. */
-                            if (now != null && !now.Equals(d.Sha256, StringComparison.OrdinalIgnoreCase))
+                            if (!now.Equals(d.Sha256, StringComparison.OrdinalIgnoreCase))
                             {
                                 if (d.Ok) problem ??= $"{d.File} was changed since; left alone";
                                 else d.RolledBack = true;
@@ -935,7 +1036,7 @@ public sealed partial class FlowRunner
                         else if (d.Ok) { problem ??= $"{d.File} is gone; left alone"; continue; }
                         if (d.Previous != null)
                         {
-                            var staged = RemotePath.Combine(RemotePath.Folder(d.RemotePath), $".vx-rollback-{Guid.NewGuid():N}.part");
+                            var staged = RemotePath.Combine(RemotePath.Folder(d.RemotePath), ".vx-rollback-" + Guid.NewGuid().ToString("N"));
                             await target.CopyAsync(d.Previous, staged, ct).ConfigureAwait(false);
                             await target.PublishAsync(staged, d.RemotePath, ct).ConfigureAwait(false);
                         }
@@ -952,6 +1053,19 @@ public sealed partial class FlowRunner
         lock (run) run.RecheckAt.Clear();
         _store.SaveRun(run);
         return lines;
+    }
+
+    /// <summary>A server that can't work out a SHA-256: the file is fetched and worked out here. Without knowing what is there, nothing is replaced.</summary>
+    private static async Task<string> ReadBackAsync(IDeliveryTarget target, string remotePath, string folder, CancellationToken ct)
+    {
+        Directory.CreateDirectory(folder);
+        var here = Path.Combine(folder, "look-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await target.DownloadAsync(remotePath, here, null, ct).ConfigureAwait(false);
+            return (await HashVerifier.VerifyAsync(here, null, ct).ConfigureAwait(false)).ActualSha256!;
+        }
+        finally { File.Delete(here); }
     }
 
     // ---- try it first ---------------------------------------------------------------------------------

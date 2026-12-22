@@ -48,10 +48,10 @@ internal sealed class FlowsView : Panel
     }
 
     private readonly Dictionary<Guid, Active> _active = new();
-    private readonly List<FlowRun> _due = new();
+    private readonly List<(Guid Run, Guid Plan, DateTime At)> _due = new();
     private FlowPlan? _plan;
     private FlowRun? _shown;
-    private bool _loading, _busy, _dueRead;
+    private bool _loading, _busy, _dueRead, _rechecking;
     private string _sideFor = "";
 
     public event EventHandler? WaitingChanged;
@@ -202,34 +202,47 @@ internal sealed class FlowsView : Panel
         _name.Text = plan?.Name ?? "";
         _loading = false;
         if (plan != null && _active.TryGetValue(plan.Id, out var a)) _shown = a.Run;
-        _canvas.Show(plan, _shown, plan is { Steps.Count: > 0 } ? 0 : -1);
+        /* A flow at work opens on the step it is at: that is where its question is. */
+        var at = _shown?.Steps.FindIndex(s => s.State == StepState.Running) ?? -1;
+        _canvas.Show(plan, _shown, plan is { Steps.Count: > 0 } ? Math.Max(0, at) : -1);
         Status(plan == null ? "New flow, then pick one to start from." : "");
         LoadRuns();
         Buttons();
         FillSide(force: true);
     }
 
-    private void LoadRuns()
+    private int _loads;
+
+    /// <summary>Read away from the window's thread: records of large websites take a while, and VeraXfer opens with this.</summary>
+    private async void LoadRuns()
     {
+        var (plan, turn) = (_plan, ++_loads);
+        var saved = new List<FlowRun>();
+        try { if (plan != null) saved = await Task.Run(() => _store.Runs(plan.Id, most: 50)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Status("Couldn't read the earlier runs: " + ex.Message, bad: true); }
+        /* Another flow was opened, or the list read again, meanwhile. */
+        if (IsDisposed || turn != _loads) return;
         _loading = true;
         _runs.BeginUpdate();
         _runs.Items.Clear();
-        if (_plan != null)
-            foreach (var saved in _store.Runs(_plan.Id).Take(50))
+        foreach (var one in saved)
+        {
+            var at = _active.GetValueOrDefault(plan!.Id);
+            /* The one at work, or on screen, is the one held here: the copy from disk would be a second, older one. */
+            var r = at?.Run.Id == one.Id ? at.Run : _shown?.Id == one.Id ? _shown : one;
+            var live = at?.Run == r;
+            HealthCheck? h;
+            lock (r) h = r.Health.LastOrDefault();
+            var item = new ListViewItem(new[]
             {
-                var r = _active.GetValueOrDefault(_plan.Id) is { } at && at.Run.Id == saved.Id ? at.Run : saved;
-                var live = _active.GetValueOrDefault(_plan.Id)?.Run == r;
-                var h = r.Health.LastOrDefault();
-                var item = new ListViewItem(new[]
-                {
-                    r.Started.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture), r.Tag, live ? "Running" : r.Summary,
-                    h == null ? "" : h.Good ? $"Good, {h.At:HH:mm}" : h.Lines.First(l => l.Ok != true) is var l ? $"{l.What}: {l.Note}" : "",
-                }) { Tag = r, Selected = r.Id == _shown?.Id };
-                item.UseItemStyleForSubItems = false;
-                item.SubItems[2].ForeColor = r.Done ? Theme.Success : r.Failed ? Theme.Failure : Theme.Text;
-                if (h != null) item.SubItems[3].ForeColor = h.Good ? Theme.Success : h.Lines.Any(x => x.Ok == false) ? Theme.Failure : Theme.Warning;
-                _runs.Items.Add(item);
-            }
+                r.Started.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture), r.Tag, live ? "Running" : r.Summary,
+                h == null ? "" : h.Good ? $"Good, {h.At:HH:mm}" : h.Lines.FirstOrDefault(l => l.Ok != true) is { } l ? $"{l.What}: {l.Note}" : "",
+            }) { Tag = r, Selected = r.Id == _shown?.Id };
+            item.UseItemStyleForSubItems = false;
+            item.SubItems[2].ForeColor = r.Done ? Theme.Success : r.Failed ? Theme.Failure : Theme.Text;
+            if (h != null) item.SubItems[3].ForeColor = h.Good ? Theme.Success : h.Lines.Any(x => x.Ok == false) ? Theme.Failure : Theme.Warning;
+            _runs.Items.Add(item);
+        }
         _runs.EndUpdate();
         _loading = false;
         /* Before the first run the steps get all the room. */
@@ -348,7 +361,7 @@ internal sealed class FlowsView : Panel
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
         try { foreach (var r in _store.Runs(_plan.Id)) _store.Delete(r); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Status(ex.Message, bad: true); return; }
-        _due.RemoveAll(r => r.Plan.Id == _plan.Id);
+        _due.RemoveAll(d => d.Plan == _plan.Id);
         _store.Plans.Remove(_plan);
         SaveNow();
         Reload(_store.Plans.FirstOrDefault());
@@ -425,8 +438,11 @@ internal sealed class FlowsView : Panel
         var asked = _shown != null && _plan != null && _active.TryGetValue(_plan.Id, out var a) && a.Run == _shown ? a : null;
         var step = _shown != null ? (_canvas.Selected >= 0 ? _shown.Plan.Steps[_canvas.Selected] : null) : Step();
         var record = _shown != null && step != null ? _shown.For(step) : null;
+        var undone = 0;
+        /* Transfers add to the list while this looks at it. */
+        if (record != null) lock (_shown!) undone = record.Deliveries.Count(d => d.RolledBack);
         /* Built again only when it would show something else, so a running flow doesn't rebuild it ten times a second. */
-        var key = $"{_shown?.Id}|{step?.Id}|{record?.State}|{(record?.State == StepState.Running ? "" : record?.Note)}|{asked?.Question?.GetHashCode()}|{record?.Deliveries.Count(d => d.RolledBack)}";
+        var key = $"{_shown?.Id}|{step?.Id}|{record?.State}|{(record?.State == StepState.Running ? "" : record?.Note)}|{asked?.Question?.GetHashCode()}|{undone}";
         if (!force && key == _sideFor) return;
         _sideFor = key;
         _side.SuspendLayout();
@@ -677,6 +693,7 @@ internal sealed class FlowsView : Panel
     private async void GoOn(FlowRun run)
     {
         if (_active.ContainsKey(run.Plan.Id) || _busy) return;
+        _due.RemoveAll(d => d.Run == run.Id);
         var a = new Active { Run = run };
         _active[run.Plan.Id] = a;
         _shown = run;
@@ -693,7 +710,7 @@ internal sealed class FlowsView : Panel
         a.Stop.Dispose();
         if (IsDisposed) return;
         if (_active.Count == 0) _tick.Stop();
-        if (run.RecheckAt.Count > 0) _due.Add(run);
+        Remember(run);
         WaitingChanged?.Invoke(this, EventArgs.Empty);
         if (_plan?.Id != run.Plan.Id) return;
         _canvas.Changed();
@@ -764,12 +781,12 @@ internal sealed class FlowsView : Panel
     {
         if (_shown is not { } run) return;
         var servers = run.Steps.SelectMany(s => s.Deliveries).Where(d => (d.Ok || d.MaybePlaced) && !d.AlreadyThere && !d.RolledBack).Select(d => d.Server).Distinct().ToList();
-        if (run.Steps.Any(s => s.ReleaseId != null && s.PublicUrls.Count > 0)) servers.Add("GitHub (the release becomes a draft)");
+        if (run.Steps.Any(s => s.OnGitHub)) servers.Add("GitHub (the release becomes a draft)");
         if (MessageBox.Show(this, $"Put back what was there before this run?\n\n{string.Join("\n", servers.Select(s => "• " + s))}\n\nA file somebody changed since is left alone.", "Roll back",
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
         List<HealthLine>? lines = null;
         await BusyAsync(async say => lines = await _runner.RollBackAsync(run, say, CancellationToken.None));
-        _due.RemoveAll(r => r.Id == run.Id);
+        _due.RemoveAll(d => d.Run == run.Id);
         if (!IsDisposed && lines != null) { LoadRuns(); ShowLines("Rolled back", lines); Buttons(); }
     }
 
@@ -795,22 +812,45 @@ internal sealed class FlowsView : Panel
     /// <summary>The later looks at finished runs: public addresses only, so nothing ever asks for a password by itself.</summary>
     private async Task RecheckAsync()
     {
-        if (_busy || _active.Count > 0) return;
-        /* From before the last restart: read once, off the window's thread. */
-        if (!_dueRead)
+        if (_busy || _rechecking || _active.Count > 0) return;
+        _rechecking = true;
+        /* By a timer, while nobody asked: a full disk or a file in use is tried again next time, without a message. */
+        try
         {
-            _dueRead = true;
-            var waiting = await Task.Run(() => _store.Runs().Where(r => r.RecheckAt.Count > 0).ToList());
-            _due.AddRange(waiting.Where(w => _due.All(d => d.Id != w.Id)));
+            /* From before the last restart: read once, off the window's thread. */
+            if (!_dueRead)
+            {
+                _dueRead = true;
+                foreach (var w in await Task.Run(() => _store.Runs().Where(r => r.RecheckAt.Count > 0).Select(r => (r.Id, r.Plan.Id, r.RecheckAt.Min())).ToList()))
+                    if (_due.All(d => d.Run != w.Item1)) _due.Add(w);
+            }
+            var now = DateTime.Now;
+            var at = _due.FindIndex(d => d.At <= now);
+            if (at < 0) return;
+            var (id, planId, _) = _due[at];
+            _due.RemoveAt(at);
+            /* The run as it is on disk now: it may have run again or been rolled back since. */
+            var run = await Task.Run(async () =>
+            {
+                if (_store.Run(id) is not { RecheckAt.Count: > 0, Done: true } r) return null;
+                /* A newer release of the same flow has taken its place: the old one is meant to be different now. */
+                if (_store.Runs(planId, most: 20).Any(o => o.Done && o.Started > r.Started)) return null;
+                await _runner.LookAgainAsync(r, false, _ => { }, CancellationToken.None).ConfigureAwait(false);
+                return r;
+            });
+            if (run == null || IsDisposed) return;
+            Remember(run);
+            if (_shown?.Id == run.Id && _shown != run) lock (_shown) _shown.Health = run.Health.ToList();
+            if (_plan?.Id == planId) LoadRuns();
         }
-        var now = DateTime.Now;
-        if (_due.FirstOrDefault(r => r.RecheckAt.Any(t => t <= now)) is not { } run) return;
-        run.RecheckAt.RemoveAll(t => t <= now);
-        if (run.RecheckAt.Count == 0) _due.Remove(run);
-        /* A newer release of the same flow has taken its place: the old one is meant to be different now. */
-        if (_store.Runs(run.Plan.Id).Any(r => r.Done && r.Started > run.Started)) { run.RecheckAt.Clear(); _due.Remove(run); _store.SaveRun(run); return; }
-        try { await Task.Run(() => _runner.LookAgainAsync(run, false, _ => { }, CancellationToken.None)); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
-        if (!IsDisposed && _plan?.Id == run.Plan.Id) LoadRuns();
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { }
+        finally { _rechecking = false; }
+    }
+
+    /// <summary>Notes when to look at it next. Only the time is kept, never the run: another copy of it may be the newer one.</summary>
+    private void Remember(FlowRun run)
+    {
+        _due.RemoveAll(d => d.Run == run.Id);
+        lock (run) if (run.RecheckAt.Where(t => t > DateTime.Now).DefaultIfEmpty().Min() is var next && next != default) _due.Add((run.Id, run.Plan.Id, next));
     }
 }

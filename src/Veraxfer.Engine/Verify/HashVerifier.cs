@@ -54,11 +54,12 @@ public static class HashVerifier
                 var weak = expected is { Length: 32 or 40 } && expected.All(Uri.IsHexDigit)
                     ? IncrementalHash.CreateHash(expected.Length == 32 ? HashAlgorithmName.MD5 : HashAlgorithmName.SHA1)
                     : null;
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan);
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
                 using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 using (weak)
                 {
-                    var buffer = new byte[1 << 20];
+                    /* A megabyte for a big file, no more than the file for a small one: a website is thousands of those. */
+                    var buffer = new byte[(int)Math.Clamp(fs.Length + 1, 4096, 1 << 20)];
                     int read;
                     while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
                     {

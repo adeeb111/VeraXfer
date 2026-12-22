@@ -38,10 +38,12 @@ public static class FlowFiles
             /* The Unix file type, kept in the top bits: 0xA000 is a symbolic link. */
             if (((e.ExternalAttributes >> 16) & 0xF000) == 0xA000) throw new InvalidDataException($"{label} holds a link ({name}). Nothing was unpacked.");
             if (!seen.Add(name)) throw new InvalidDataException($"{label} holds {name} twice. Nothing was unpacked.");
+            /* Compared before adding: two sizes near the largest number would add up to a negative one. */
+            if (e.Length < 0 || e.Length > MaxUnpacked - total) throw new InvalidDataException($"{label} unpacks to far more than its size. Nothing was unpacked.");
             total += e.Length;
             plan.Add((e, name));
         }
-        if (total > MaxUnpacked || (total > 1L << 30 && total > stream.Length * 200))
+        if (total > 1L << 30 && total / 200 > stream.Length)
             throw new InvalidDataException($"{label} unpacks to far more than its size. Nothing was unpacked.");
         /* A file and a folder of one name can't both exist. */
         if (plan.Any(p => Parents(p.Name).Any(seen.Contains))) throw new InvalidDataException($"{label} uses one name for a file and a folder.");

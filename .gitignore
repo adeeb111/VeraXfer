@@ -8,3 +8,5 @@ out/
 pkg/
 __pycache__/
 *.pyc
+TestResults/
+*.dmp

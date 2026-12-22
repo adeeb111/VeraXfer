@@ -62,8 +62,8 @@ class Tile {
     this.screen = new RemoteScreen(box, {
       state: (mode, hidden) => {
         this.on = true;
-        this.tries = 0;
-        this.since = 0;
+        /* A locked PC has no picture to wait for. */
+        if (hidden) this.tries = this.since = 0;
         this.which.hidden = this.screen.screens < 2;
         this.which.textContent = `Screen ${this.screen.showing + 1} of ${this.screen.screens}`;
         this.wake.hidden = true;
@@ -74,6 +74,8 @@ class Tile {
         this.task.hidden = mode !== 'control';
         aim();
       },
+      /* Only a picture proves the line works again; until then the pauses go on growing. */
+      drawn: () => { this.tries = this.since = 0; },
       closed: (opened, reason) => {
         if (reason === 'again') { this.drop(); openAdding(this.short, `${this.short} no longer allows this PC. Add it again.`); return; }
         const words = { busy: 'Somebody else is connected to it.', stopped: 'Stopped on that PC.', off: 'Remote control was turned off there.' }[reason];

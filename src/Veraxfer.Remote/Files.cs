@@ -72,7 +72,7 @@ internal sealed class Files(string home)
         return p;
     }
 
-    private static bool IsStaged(string p) => Path.GetFileName(p) is var n && n.StartsWith(".vx-", StringComparison.Ordinal) && n.EndsWith(".part", StringComparison.Ordinal);
+    private static bool IsStaged(string p) => Path.GetFileName(p) is var n && n.StartsWith(".vx-", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".part", StringComparison.OrdinalIgnoreCase);
 
     private static string Staged(string? wire, string? only)
     {
@@ -110,7 +110,12 @@ internal sealed class Files(string home)
                 case ("GET", "/fs/read"): await ReadAsync(s, r, only, ct).ConfigureAwait(false); return;
                 case ("POST", "/fs/new"): New(Staged(path, only), Number(r, "size"), r.Asked("keep") == "1"); break;
                 case ("POST", "/fs/write"): await WriteAsync(r, Staged(path, only), Number(r, "at"), ct).ConfigureAwait(false); break;
-                case ("POST", "/fs/copy"): File.Copy(Place(path, only), Writable(r.Asked("to"), only), false); break;
+                case ("POST", "/fs/copy"):
+                    var (original, copy) = (Place(path, only), Writable(r.Asked("to"), only));
+                    /* A copy would be a way around the check, and around Windows' mark for files from another computer. */
+                    if (IsStaged(original)) throw new FileException(400, "An unfinished file gets its name only with its SHA-256.");
+                    File.Copy(original, copy, false);
+                    break;
                 case ("POST", "/fs/publish"):
                     var (from, to) = (Staged(path, only), Writable(r.Asked("to"), only));
                     if (Directory.Exists(to)) throw new FileException(400, "A folder there already has that name.");

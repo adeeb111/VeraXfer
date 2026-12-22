@@ -158,8 +158,12 @@ public static class AgentPipe
     /// </summary>
     public static async Task<PipeReply> SendAsync(string name, JsonObject request, TimeSpan timeout, CancellationToken ct)
     {
-        await using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        try { await pipe.ConnectAsync(2000, ct).ConfigureAwait(false); }
+        await using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, OperatingSystem.IsWindows() ? PipeOptions.Asynchronous : PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        try
+        {
+            await pipe.ConnectAsync(2000, ct).ConfigureAwait(false);
+            if (OperatingSystem.IsWindows()) EnsureMine(pipe);
+        }
         catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException)
         {
             return new PipeReply(Exists(name) ? PipeOutcome.Busy : PipeOutcome.NotRunning);
@@ -175,6 +179,18 @@ public static class AgentPipe
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return new PipeReply(PipeOutcome.NoAnswer); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new PipeReply(PipeOutcome.NoAnswer); }
+    }
+
+    /// <summary>
+    /// Nothing is said to a pipe another user made. CurrentUserOnly asks the same, but compares with the owner new things
+    /// get, which is the Administrators group in a program run as administrator: from there it refused VeraXfer's own pipe.
+    /// </summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void EnsureMine(NamedPipeClientStream pipe)
+    {
+        using var me = WindowsIdentity.GetCurrent();
+        if (pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner || owner != me.User)
+            throw new UnauthorizedAccessException("That pipe belongs to another user.");
     }
 
     /// <summary>Whether VeraXfer's pipe is there (it is while VeraXfer runs, even with every place taken).</summary>
