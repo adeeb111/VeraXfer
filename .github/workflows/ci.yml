@@ -215,6 +215,8 @@ jobs:
           if (-not (Select-String -Path (Join-Path $env:RUNNER_TEMP "SUMS.txt") -Pattern "a.txt" -Quiet)) { throw "VeraXfer sums wrote no list" }
           & pkg/VeraXfer/VeraXfer.exe deliver https://example.com/a.zip --server x
           if ($LASTEXITCODE -ne 2) { throw "A wrong command should exit 2, got $LASTEXITCODE" }
+          # As it should. Left as it is, that 2 would be this step's own result.
+          $global:LASTEXITCODE = 0
           if ((Get-ChildItem pkg/VeraXfer -Filter *.exe).Count -ne 1) { throw "The package should hold one program, VeraXfer.exe" }
           # The app from the package starts and stays up (native libraries next to it, nothing missing).
           $env:VERAXFER_DATA = Join-Path $env:RUNNER_TEMP "pkgdata"

@@ -7,3 +7,5 @@
 f568dba9c5d30d4df5fcb4049eab21f95ca277ad:tests/Veraxfer.Tests/RemoteControlTests.cs:generic-api-key:139
 # Names ending in "Key" in the published, minified xterm.js 6.0.0 (compared with the npm package).
 f568dba9c5d30d4df5fcb4049eab21f95ca277ad:src/Veraxfer.Remote/vendor/xterm.js:generic-api-key:1
+# The made-up "admin:hunter2" in the test that a copied curl command never shows its password.
+b325535808284fbd0f3d61059a448cdf9e50a072:tests/Veraxfer.Tests/ShellTests.cs:curl-auth-user:292
