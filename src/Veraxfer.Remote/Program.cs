@@ -45,6 +45,7 @@ public static class RemoteMain
                         case "answer": host?.Answer(S("id"), Read(o)); break;
                         case "change": if (Read(o) is { } may) host?.Change(S("id"), may); break;
                         case "disconnect": host?.Disconnect(); break;
+                        case "back": host?.LetBack(S("id")); break;
                         case "control": if (host != null) host.ControlAllowed = B("on"); break;
                         case "forget": host?.Forget(S("id")); break;
                         case "jobs": desk?.ShowJobs(line); break;
@@ -75,7 +76,7 @@ public static class RemoteMain
         {
             WindowsScreen.UseRealPixels();
             var devices = new Devices(list);
-            void TellDevices() => Tell(new { t = "devices", devices = devices.All.Select(d => new { id = d.Id, name = d.Name, may = d.May, seen = d.LastSeen }) });
+            void TellDevices() => Tell(new { t = "devices", devices = devices.All.Select(d => new { id = d.Id, name = d.Name, may = d.May, seen = d.LastSeen, stopped = d.Stopped }) });
             using var me = Identity.Load(Path.Combine(Path.GetDirectoryName(list)!, "remote-identity.bin"), ForThisUser.Change);
             using var screen = new WindowsScreen();
             host = new Host(Environment.MachineName, me, devices, screen, new WindowsInput(), new WindowsClipboard(), folder, WindowsTerminals.Here(), new Reach());

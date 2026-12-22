@@ -78,7 +78,7 @@ class Tile {
       drawn: () => { this.tries = this.since = 0; },
       closed: (opened, reason) => {
         if (reason === 'again') { this.drop(); openAdding(this.short, `${this.short} no longer allows this PC. Add it again.`); return; }
-        const words = { busy: 'Somebody else is connected to it.', stopped: 'Stopped on that PC.', off: 'Remote control was turned off there.' }[reason];
+        const words = { busy: 'Somebody else is connected to it.', stopped: 'Stopped on that PC. Somebody there has to let this one back in, under Remote.', off: 'Remote control was turned off there.' }[reason];
         /* A line that was working and broke is tried again by itself. Not when somebody there ended it, nor when you did. */
         if (!this.left && reason !== 'stopped' && reason !== 'off' && (this.on || this.since)) return this.retry();
         this.off(this.left ? 'Disconnected.' : words || reason || 'The connection ended.');
@@ -101,7 +101,7 @@ class Tile {
     this.left = false;
     this.wake.hidden = true;
     this.screen.say(this.since ? 'Connection lost. Trying again…' : 'Connecting…');
-    this.screen.open(line('live', this.since ? { pc: this.id, again: 1 } : { pc: this.id }));
+    this.screen.open(line('live', { pc: this.id }));
   }
   /* After 1, 2, 4, 8 and then every 15 seconds, for ten minutes. */
   retry() {

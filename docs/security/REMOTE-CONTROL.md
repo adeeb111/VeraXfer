@@ -38,7 +38,8 @@ The other rows are real limits only for a PC without it.
 **Files: all is nearly the same.** It can write to your Startup folder and to VeraXfer's own list of allowed PCs, so it can get
 control the next time. The list in the app says so. Use "downloads folder" for a PC you don't trust with everything.
 
-Always: the bar with Stop. Stop also ends transfers, and they don't start again until that PC connects again. Never reached
+Always: the bar with Stop. Stop ends the session and transfers, and keeps that PC out until you press "Let back in" on the
+controlled PC, also after a restart. The controlled PC decides this alone (`Devices.Stop`). Never reached
 from outside: the PC's own loopback and own addresses, link-local and multicast.
 
 The bar also says when a router or terminal session runs through this PC. Turning Mouse and keyboard off ends those sessions.

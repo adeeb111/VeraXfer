@@ -26,8 +26,6 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
     private readonly Files _files = new(folder);
     /// <summary>Transfers going on now, and for whom.</summary>
     private readonly Dictionary<CancellationTokenSource, Device> _lines = new();
-    /// <summary>Told to stop on this PC: their transfers don't start again by themselves, only after they connect again.</summary>
-    private readonly HashSet<string> _stopped = new(StringComparer.Ordinal);
     private (string? Id, bool Screen) _told;
     /// <summary>Why the live session was ended from this PC, for the other side: only some reasons are worth trying again after.</summary>
     private string _why = "";
@@ -88,13 +86,13 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         switch (r.Method, r.Path)
         {
             case ("GET", "/live"):
-                if (await Web.UpgradeAsync(s, r, "vxr", ct).ConfigureAwait(false)) await LiveAsync(s, device, r.Asked("again") == "1", ct).ConfigureAwait(false);
+                if (await Web.UpgradeAsync(s, r, "vxr", ct).ConfigureAwait(false)) await LiveAsync(s, device, ct).ConfigureAwait(false);
                 return;
             case ("GET", "/tunnel"):
             case ("GET" or "POST", _) when r.Path.StartsWith("/fs/", StringComparison.Ordinal):
                 var tunnel = r.Path == "/tunnel";
                 if (!tunnel && device.May.Files is not ("folder" or "all")) { await Say(403, new { error = "That PC doesn't share files with this one. Change it there, under Remote." }).ConfigureAwait(false); return; }
-                if (Begin(device, ct) is not { } line) { await Say(403, new { error = "Not now: stopped on that PC, or it wants the screen open here during transfers." }).ConfigureAwait(false); return; }
+                if (Begin(device, ct) is not { } line) { await Say(403, new { error = "Not now: stopped on that PC (somebody there lets this one back in, under Remote), or it wants the screen open here during transfers." }).ConfigureAwait(false); return; }
                 try
                 {
                     if (tunnel) await TunnelAsync(s, r, device, line.Token).ConfigureAwait(false);
@@ -177,7 +175,7 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         lock (_lock)
         {
             /* As it is in the list now: changed or forgotten a moment ago counts. */
-            if (!ControlAllowed || _stopped.Contains(d.Id) || devices.Get(d.Id)?.May != d.May || (!d.May.Unwatched && _viewer?.Id != d.Id)) return null;
+            if (!ControlAllowed || devices.Get(d.Id) is not { Stopped: false } known || known.May != d.May || (!d.May.Unwatched && _viewer?.Id != d.Id)) return null;
             line = CancellationTokenSource.CreateLinkedTokenSource(ct);
             _lines[line] = d;
         }
@@ -321,18 +319,28 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         try { session?.Cancel(); } catch (ObjectDisposedException) { }
     }
 
-    /// <summary>Ends the live session now.</summary>
+    /// <summary>
+    /// Stop: ends everything now, and keeps out whoever was connected until you let it back in on this PC. Decided here
+    /// alone: what the other side says about itself, or how often it tries, counts for nothing.
+    /// </summary>
     public void Disconnect()
     {
         CancellationTokenSource? now;
         lock (_lock)
         {
-            foreach (var d in _lines.Values) _stopped.Add(d.Id);
-            if (_viewer != null) _stopped.Add(_viewer.Id);
+            foreach (var d in _lines.Values) devices.Stop(d.Id, true);
+            if (_viewer != null) devices.Stop(_viewer.Id, true);
             (now, _why) = (_session, "stopped");
         }
         Cut(now);
         EndLines(_ => true);
+        DevicesChanged?.Invoke();
+    }
+
+    public void LetBack(string id)
+    {
+        devices.Stop(id, false);
+        DevicesChanged?.Invoke();
     }
 
     private void EndLines(Func<Device, bool> which)
@@ -351,8 +359,7 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
 
     // ---- the live session ------------------------------------------------------------------------
 
-    /// <param name="again">The window tries by itself after a lost line, nobody asked for it just now. After Stop here that isn't enough.</param>
-    private async Task LiveAsync(Stream s, Device device, bool again, CancellationToken ct)
+    private async Task LiveAsync(Stream s, Device device, CancellationToken ct)
     {
         using var ws = Open(s, "vxr", watched: true);
         using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -361,12 +368,13 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         bool mine, stopped;
         lock (_lock)
         {
-            stopped = again && _stopped.Contains(device.Id);
+            var known = devices.Get(device.Id);
+            stopped = known?.Stopped == true;
             /* Asked again here: Forget takes the device off the list first and then ends its session, so a device forgotten
                while it was connecting is caught by one or the other. */
             /* Not while a question is on screen either: whoever is in control could press Allow there. */
-            mine = !stopped && _session == null && _asking == null && devices.Get(device.Id)?.May == device.May;
-            if (mine) { (_session, _viewer, _why) = (session, device, ""); _stopped.Remove(device.Id); }
+            mine = !stopped && _session == null && _asking == null && known?.May == device.May;
+            if (mine) { (_session, _viewer, _why) = (session, device, ""); }
         }
         if (!mine) { await Wire.CloseAsync(ws, stopped ? "stopped" : "busy").ConfigureAwait(false); return; }
         var held = new Held(input, () => device.May.Control && ControlAllowed && !session.IsCancellationRequested);

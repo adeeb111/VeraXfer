@@ -450,7 +450,7 @@ public sealed class RemoteControlTests : IDisposable
     }
 
     [Fact]
-    public async Task Stop_says_so_and_a_window_that_tries_by_itself_stays_out_until_you_connect_again()
+    public async Task Stop_keeps_that_PC_out_until_it_is_let_back_in_here()
     {
         var (_, key) = _devices.Add("Desk", Rights.Everything);
         using var first = (await LiveAsync(key))!;
@@ -462,14 +462,23 @@ public sealed class RemoteControlTests : IDisposable
         Assert.Equal("stopped", await EndOfAsync(first));
         await UntilAsync(() => _input.Did.Contains("key KeyA up"));
         Assert.DoesNotContain("key KeyB down", _input.Did);
-        using var again = (await OpenAsync("/live?again=1", key))!;
-        Assert.Equal("stopped", await EndOfAsync(again));
+        /* However it asks, and also after VeraXfer was started again: only this PC decides. */
+        foreach (var how in new[] { "/live", "/live?again=1", "/live?again=0" })
+            using (var again = (await OpenAsync(how, key))!) Assert.Equal("stopped", await EndOfAsync(again));
+        Assert.True(new Devices(Path.Combine(_dir, "devices.json")).Find(key)!.Stopped);
+        /* Another PC isn't kept out with it. */
+        var (_, other) = _devices.Add("Other", Rights.Look);
+        string? here = "";
+        _host.ViewerChanged += (v, _) => here = v?.Name;
+        using (var ws = (await LiveAsync(other))!) await PictureAsync(ws);
+        _host.LetBack(_devices.All[0].Id);
+        await UntilAsync(() => here == null);
         using var asked = (await LiveAsync(key))!;
         await PictureAsync(asked);
         /* Other rights: it may come back by itself, with those. */
         _host.Change(_devices.All[0].Id, Rights.Look);
         Assert.Equal("changed", await EndOfAsync(asked));
-        using var back = (await OpenAsync("/live?again=1", key))!;
+        using var back = (await OpenAsync("/live", key))!;
         await PictureAsync(back);
     }
 
@@ -489,7 +498,7 @@ public sealed class RemoteControlTests : IDisposable
             /* The place is free once a picture still on its way has had its time; the window tries again until then. */
             for (var i = 0; ; i++)
             {
-                using var back = (await OpenAsync("/live?again=1", key))!;
+                using var back = (await OpenAsync("/live", key))!;
                 if ((await HearAsync(back)).Type != WebSocketMessageType.Close) break;
                 Assert.True(i < 50, "still busy");
                 await Task.Delay(100);
@@ -625,8 +634,8 @@ public sealed class RemoteControlTests : IDisposable
             Assert.Equal(0, await c.ReadAsync(new byte[1]).AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
         }
         Assert.Equal(403, (await SendAsync(Ask("GET", list, key))).Code);
-        /* Until you connect to it again. */
-        using (var ws = (await LiveAsync(key))!) await PictureAsync(ws);
+        /* Until it is let back in on that PC. */
+        _host.LetBack(_devices.All.Single(d => d.Name == "Desk").Id);
         Assert.Equal(200, (await SendAsync(Ask("GET", list, key))).Code);
     }
 
@@ -1532,6 +1541,8 @@ public sealed class RemoteControlTests : IDisposable
         Assert.Equal("Phone", link.Viewer!.Name);
         link.Take("{\"t\":\"terminal\",\"host\":\"sar-1\",\"from\":\"Phone\"}");
         Assert.Equal("sar-1", link.Viewer!.Router);
+        link.Take("{\"t\":\"devices\",\"devices\":[{\"id\":\"9\",\"name\":\"Phone\",\"stopped\":true},{\"id\":\"8\",\"name\":\"Desk\"}]}");
+        Assert.Equal(new[] { true, false }, link.Devices.Select(d => d.Stopped));
         foreach (var bad in new[] { "", "[]", "{\"t\":\"devices\"}", "{\"t\":5}", "not json" }) link.Take(bad);
         link.Take("{\"t\":\"viewer\",\"id\":null,\"name\":null,\"control\":false}");
         Assert.Null(link.Viewer);

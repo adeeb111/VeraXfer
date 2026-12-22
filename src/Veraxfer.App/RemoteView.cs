@@ -33,6 +33,7 @@ internal sealed class RemoteView : Panel
     private readonly ComboBox _network = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240, AccessibleName = "Network to let PCs in from", Margin = new Padding(0, 6, 8, 0) };
     private readonly CheckBox _control = new() { Text = "Let PCs use what you allowed (off: they can only look)", Checked = true, AutoSize = true, Margin = new Padding(0, 6, 0, 8) };
     private readonly ListView _devices = Ui.List(("PC", 200), ("May use", 340), ("Last connected", 150));
+    private readonly Button _back = Ui.Button("Let back in", width: 130, icon: Glyph.Check);
     private RemoteBar? _bar;
     private RemoteViewer? _shown;
     private RemoteAskForm? _ask;
@@ -83,11 +84,19 @@ internal sealed class RemoteView : Panel
             using var f = new RemoteRightsForm(d);
             if (f.ShowDialog(this) == DialogResult.OK) _link.Change(d.Id, f.May);
         };
+        _back.Click += (_, _) =>
+        {
+            /* With one stopped PC there is nothing to choose. */
+            var stopped = _link.Devices.Where(d => d.Stopped).ToList();
+            var chosen = _devices.SelectedItems.Count > 0 ? _devices.SelectedItems[0].Tag as RemoteDevice : null;
+            if ((chosen is { Stopped: true } ? chosen : stopped.Count == 1 ? stopped[0] : null) is not { } d) { _note.Text = "Choose the stopped PC in the list first."; return; }
+            _link.LetBack(d.Id);
+        };
         var first = Ui.Row();
         first.Controls.AddRange(new Control[] { _state, new Label { Text = "Off after", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 10, 6, 0) }, _length, new Label { Text = "On", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 10, 6, 0) }, _network, _switch });
         _addressRow.Controls.AddRange(new Control[] { _address, _copy });
         var buttons = Ui.Row();
-        buttons.Controls.AddRange(new Control[] { change, forget });
+        buttons.Controls.AddRange(new Control[] { _back, change, forget });
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         top.Controls.Add(Ui.Heading("Your other PCs"));
@@ -193,13 +202,15 @@ internal sealed class RemoteView : Panel
         _length.Enabled = _network.Enabled = !On;
         _addressRow.Visible = _control.Visible = _link.On;
         _address.Text = _link.Address;
-        _note.Text = _link.On ? viewer != null ? $"{viewer.Name} is connected. Off at {_link.Until:HH:mm}.{(_link.LastFile.Length > 0 ? " Received " + _link.LastFile + "." : "")}" : $"On your other PC choose \"Control other PCs\" and add this one. If Windows asks about the network, allow it. Off at {_link.Until:HH:mm}."
+        _note.Text = _link.On ? viewer != null ? $"{viewer.Name} is connected. Off at {_link.Until:HH:mm}.{(_link.LastFile.Length > 0 ? " Received " + _link.LastFile + "." : "")}" : _link.Devices.FirstOrDefault(d => d.Stopped) is { } kept ? $"{kept.Name} was stopped and can't connect until you press \"Let back in\". Off at {_link.Until:HH:mm}."
+                : $"On your other PC choose \"Control other PCs\" and add this one. If Windows asks about the network, allow it. Off at {_link.Until:HH:mm}."
             : _link.Starting ? "Starting…" : _link.Why;
 
         _devices.BeginUpdate();
         _devices.Items.Clear();
-        foreach (var d in _link.Devices) _devices.Items.Add(new ListViewItem(new[] { d.Name, d.May.InWords, d.LastSeen.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.CurrentCulture) }) { Tag = d });
+        foreach (var d in _link.Devices) _devices.Items.Add(new ListViewItem(new[] { d.Name, d.Stopped ? "Stopped by you, can't connect" : d.May.InWords, d.LastSeen.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.CurrentCulture) }) { Tag = d });
         _devices.EndUpdate();
+        _back.Visible = _link.On && _link.Devices.Any(d => d.Stopped);
 
         if (_bar != null && viewer != _shown) { _bar.Close(); _bar.Dispose(); _bar = null; }
         _shown = viewer;

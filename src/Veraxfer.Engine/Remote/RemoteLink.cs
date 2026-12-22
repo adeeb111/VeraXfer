@@ -18,7 +18,7 @@ public sealed record RemoteRights(bool Control, bool Paste, bool Copy, string Fi
     }.Where(w => w.Length > 0));
 }
 public sealed record RemoteAsk(string Id, string Name, string From, string Code);
-public sealed record RemoteDevice(string Id, string Name, RemoteRights May, DateTime LastSeen);
+public sealed record RemoteDevice(string Id, string Name, RemoteRights May, DateTime LastSeen, bool Stopped = false);
 /// <summary>A PC you can control from here, as the window lists it.</summary>
 public sealed record RemotePc(string Id, string Name, string Home);
 /// <summary>A router or switch picked in the window. ViaId: the PC it is reached from, null for this one. With: sftp, scp or ftp.</summary>
@@ -143,7 +143,7 @@ public sealed class RemoteLink : IDisposable
                 case "off": Why = S(o, "why"); break;
                 case "viewer": Viewer = S(o, "id").Length > 0 ? new RemoteViewer(S(o, "name"), B(o, "control"), B(o, "screen")) : null; break;
                 case "devices":
-                    Devices = o.GetProperty("devices").EnumerateArray().Select(e => new RemoteDevice(S(e, "id"), S(e, "name"), e.TryGetProperty("may", out var m) ? m.Deserialize<RemoteRights>() ?? RemoteRights.Look : RemoteRights.Look, D(e, "seen"))).ToList();
+                    Devices = o.GetProperty("devices").EnumerateArray().Select(e => new RemoteDevice(S(e, "id"), S(e, "name"), e.TryGetProperty("may", out var m) ? m.Deserialize<RemoteRights>() ?? RemoteRights.Look : RemoteRights.Look, D(e, "seen"), B(e, "stopped"))).ToList();
                     break;
                 case "pcs":
                     PcsChanged?.Invoke(this, o.GetProperty("pcs").EnumerateArray().Select(e => new RemotePc(S(e, "id"), S(e, "name"), S(e, "home"))).Where(p => p.Id.Length == 64 && p.Name.Length > 0).ToList());
@@ -180,7 +180,9 @@ public sealed class RemoteLink : IDisposable
     public void Change(string deviceId, RemoteRights may) => Tell(new { t = "change", id = deviceId, may });
     /// <summary>View only for everybody, until it is allowed again.</summary>
     public void AllowControl(bool on) => Tell(new { t = "control", on });
+    /// <summary>Stop: ends it now, and keeps that PC out until <see cref="LetBack"/>.</summary>
     public void Disconnect() => Tell(new { t = "disconnect" });
+    public void LetBack(string deviceId) => Tell(new { t = "back", id = deviceId });
     public void Forget(string deviceId) => Tell(new { t = "forget", id = deviceId });
 
     /// <summary>Turns it off. If the program doesn't end by itself within three seconds it is ended.</summary>

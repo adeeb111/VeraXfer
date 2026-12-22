@@ -4,7 +4,8 @@ using System.Text.Json;
 namespace Veraxfer.Remote;
 
 /// <summary>A PC you allowed. Only the hash of its key is kept, so this list lets nobody in.</summary>
-internal sealed record Device(string Id, string Name, string KeyHash, Rights May, DateTime Added, DateTime LastSeen);
+/// <param name="Stopped">You pressed Stop while it was connected: nothing of it is let in until you say so here, also after a restart.</param>
+internal sealed record Device(string Id, string Name, string KeyHash, Rights May, DateTime Added, DateTime LastSeen, bool Stopped = false);
 
 internal sealed class Devices
 {
@@ -78,12 +79,24 @@ internal sealed class Devices
         }
     }
 
+    /// <summary>Holds from this moment, also when the list can't be written now.</summary>
+    public void Stop(string id, bool stopped)
+    {
+        lock (_lock)
+        {
+            var i = _all.FindIndex(d => d.Id == id);
+            if (i < 0 || _all[i].Stopped == stopped) return;
+            _all[i] = _all[i] with { Stopped = stopped };
+            TrySave();
+        }
+    }
+
     public void Remove(string id)
     {
         lock (_lock) if (_all.RemoveAll(d => d.Id == id) > 0) Save();
     }
 
-    /// <summary>Only when it was last seen: a list that can't be written now is no reason to turn the PC away.</summary>
+    /// <summary>For what already holds in memory: a list that can't be written now changes nothing about that.</summary>
     private void TrySave()
     {
         try { Save(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
