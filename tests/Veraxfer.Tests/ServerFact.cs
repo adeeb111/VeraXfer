@@ -13,3 +13,15 @@ public sealed class ServerFactAttribute : FactAttribute
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(variable))) Skip = $"Needs a test server ({variable} isn't set).";
     }
 }
+
+/// <summary>
+/// A test of something only Windows does (what a busy pipe answers, names that ignore case). Elsewhere it is reported as
+/// skipped, not passed; the Windows job of quick-check runs it on every push.
+/// </summary>
+public sealed class WindowsFactAttribute : FactAttribute
+{
+    public WindowsFactAttribute()
+    {
+        if (!OperatingSystem.IsWindows()) Skip = "Only Windows does this.";
+    }
+}
