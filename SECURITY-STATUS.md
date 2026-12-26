@@ -1,11 +1,11 @@
 # VeraXfer security status
 
-Generated 2026-12-26 06:21 UTC by the scheduled vulnerability scan (CI), not by the app.
+Generated 2026-12-26 13:32 UTC by the scheduled vulnerability scan (CI), not by the app.
 
 | | |
 |---|---|
-| Last successful scan | 2026-12-26T06:21:39.689152+00:00 |
-| Vulnerability database | built 2026-12-25T06:20:05+00:00 (24.0 h old at scan time) |
+| Last successful scan | 2026-12-26T13:32:32.501326+00:00 |
+| Vulnerability database | built 2026-12-26T06:18:44+00:00 (7.2 h old at scan time) |
 | Releases and builds scanned | main, v0.1.0, v0.2.0 |
 | Components covered | 513 (source dependencies, bundled .NET runtime, files in the shipped package) |
 | Findings | 0 total, 0 unresolved |
