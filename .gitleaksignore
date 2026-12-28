@@ -9,3 +9,6 @@ f568dba9c5d30d4df5fcb4049eab21f95ca277ad:tests/Veraxfer.Tests/RemoteControlTests
 f568dba9c5d30d4df5fcb4049eab21f95ca277ad:src/Veraxfer.Remote/vendor/xterm.js:generic-api-key:1
 # The made-up "admin:hunter2" in the test that a copied curl command never shows its password.
 b325535808284fbd0f3d61059a448cdf9e50a072:tests/Veraxfer.Tests/ShellTests.cs:curl-auth-user:292
+# The same canary password and the same made-up token as above, in the old copies of those commits that some branches still hold.
+2912b8b948a5dadd37f09f00071fb9bd57ec373b:tests/Veraxfer.Tests/SecurityTests.cs:generic-api-key:253
+79adb01686d564057dfb87b3b3f1ff07a2fc2473:tests/Veraxfer.Tests/LabTests.cs:generic-api-key:374
