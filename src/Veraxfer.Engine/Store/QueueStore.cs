@@ -5,12 +5,34 @@ namespace Veraxfer.Engine.Store;
 /// Never holds cookies, sign-in headers or passwords: a download that needed them comes back
 /// paused, and the browser (or you) sends them again.
 /// </summary>
+public sealed class SavedStop
+{
+    public string Server { get; set; } = "";
+    public string Message { get; set; } = "";
+    public string Needs { get; set; } = "";
+    public int Attempts { get; set; }
+}
+
+public sealed class SavedOrigin
+{
+    /// <summary>The web address without its query: no signed link or key is written.</summary>
+    public string Source { get; set; } = "";
+    public string? Verification { get; set; }
+    public string? HashSource { get; set; }
+    public string? Proof { get; set; }
+    public string? Recipe { get; set; }
+}
+
 public sealed class SavedJob
 {
     public Guid Id { get; set; }
     public string Kind { get; set; } = "";
     public string State { get; set; } = "";
+    /// <summary>Why it stopped, in the words shown then: still known after a restart.</summary>
+    public string? Why { get; set; }
     public DateTime Added { get; set; }
+    /// <summary>Time spent transferring so far, so Elapsed goes on from there after a restart.</summary>
+    public TimeSpan Took { get; set; }
 
     /* Downloads */
     public string? Url { get; set; }
@@ -28,6 +50,8 @@ public sealed class SavedJob
     public bool WaitForSchedule { get; set; }
     public string? Referrer { get; set; }
     public string? UserAgent { get; set; }
+    /// <summary>Its .part is on disk under FileName, so it goes on in that file.</summary>
+    public bool HasPart { get; set; }
     /// <summary>It had cookies or a sign-in that were deliberately not saved.</summary>
     public bool NeededSession { get; set; }
 
@@ -35,12 +59,20 @@ public sealed class SavedJob
     public string? LocalPath { get; set; }
     public string? RemoteServer { get; set; }
     public string? RemoteSource { get; set; }
+    /// <summary>Its server wasn't in Settings at a start: kept for a while, and said only once.</summary>
+    public bool ServerGone { get; set; }
     /// <summary>Server name → its folder, for each delivery.</summary>
     public Dictionary<string, string>? Folders { get; set; }
 
     /* Deliveries: by server name; those already done are not repeated. */
     public List<string> DeliverTo { get; set; } = new();
     public List<string> Delivered { get; set; } = new();
+    /// <summary>The servers it stopped at, and why: still known after a restart.</summary>
+    public List<SavedStop>? Stopped { get; set; }
+    /// <summary>What was proven at each server already done, for the History record.</summary>
+    public List<DeliveryRecord>? Done { get; set; }
+    /// <summary>Set when a finished download comes back only to be delivered.</summary>
+    public SavedOrigin? Origin { get; set; }
     /// <summary>Name and folder on the server for Explorer uploads ("keep both", a subfolder).</summary>
     public string? RemoteName { get; set; }
     public string? RemoteFolder { get; set; }

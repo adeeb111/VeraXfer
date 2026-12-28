@@ -26,7 +26,9 @@ internal sealed class CleanupDialog : Form
         Theme.ApplyChrome(this, Theme.Surface);
         _list.CheckBoxes = true;
         _delete.Enabled = false;
-        _list.ItemChecked += (_, _) => _delete.Enabled = _list.CheckedItems.Count > 0;
+        _status.Height = LogicalToDeviceUnits(26);
+        var busy = false;
+        _list.ItemChecked += (_, _) => _delete.Enabled = !busy && _list.CheckedItems.Count > 0;
 
         Shown += async (_, _) =>
         {
@@ -52,7 +54,9 @@ internal sealed class CleanupDialog : Form
             var files = chosen.Sum(b => b.Files);
             if (MessageBox.Show(this, $"Permanently delete {chosen.Count} backup folder{(chosen.Count == 1 ? "" : "s")} ({files} file{(files == 1 ? "" : "s")}) from the server?\n\nThis can't be undone.",
                     Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
-            _delete.Enabled = false;
+            /* What is being deleted is what was asked about: the ticks hold still until it is done. */
+            busy = true;
+            _delete.Enabled = _list.Enabled = false;
             var done = 0;
             try
             {
@@ -66,9 +70,15 @@ internal sealed class CleanupDialog : Form
             }
             /* Stopped part-way: what was deleted is gone, the rest stays and is still listed. */
             catch (Exception ex) { _status.Text = $"Stopped after {done} file{(done == 1 ? "" : "s")}: {ex.Message}"; }
+            finally
+            {
+                busy = false;
+                if (!IsDisposed) { _list.Enabled = true; _delete.Enabled = _list.CheckedItems.Count > 0; }
+            }
         };
 
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 10, 0, 0), BackColor = Theme.Surface };
+        bottom.FitsButtons();
         bottom.Controls.Add(_delete);
         Controls.Add(Ui.Card(_list));
         Controls.Add(_status);

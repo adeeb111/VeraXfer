@@ -15,12 +15,13 @@ internal sealed class LinksDialog : Form
     /* Links you unticked stay unticked when the filter changes. */
     private readonly HashSet<Uri> _unticked = new();
     private bool _filling;
-    private readonly ListView _list = Ui.List(("File", 260), ("Size", 90), ("Link", 360));
+    private readonly ListView _list = Ui.List(("File", 260), ("Size", 90), ("Link", 360)).MakesRoom();
     private readonly TextField _filter = new() { Width = 220, PlaceholderText = "pdf zip, or any text" };
     private readonly CheckBox _filesOnly = new() { Text = "Files only", Checked = true, AutoSize = true, Margin = new Padding(10, 6, 0, 0) };
     private readonly NumericUpDown _minMb = new() { Minimum = 0, Maximum = 100_000, Width = 70 };
     private readonly Label _count = new() { AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(8, 8, 0, 0) };
     private readonly Button _sizesBtn = Ui.Button("Check sizes", width: 120);
+    private readonly Button _go = Ui.Button("Download", primary: true, width: 120, icon: Glyph.Download);
 
     public List<Uri> Chosen { get; } = new();
 
@@ -36,6 +37,8 @@ internal sealed class LinksDialog : Form
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);
         _list.CheckBoxes = true;
+        /* "Files only" goes by the name's ending; when no link has one it would open on an empty list. */
+        if (!_all.Any(LinkList.LooksLikeFile)) _filesOnly.Checked = false;
 
         _filter.TextChanged += (_, _) => Fill();
         _filesOnly.CheckedChanged += (_, _) => Fill();
@@ -44,15 +47,14 @@ internal sealed class LinksDialog : Form
         {
             if (_filling) return;
             if (e.Item.Tag is Uri u) { if (e.Item.Checked) _unticked.Remove(u); else _unticked.Add(u); }
-            _count.Text = $"{_list.CheckedItems.Count} of {_list.Items.Count} ticked";
+            SayTicked();
         };
         _sizesBtn.Click += async (_, _) => await CheckSizesAsync();
         var all = Ui.Button("Tick all", width: 90);
         all.Click += (_, _) => { foreach (ListViewItem i in _list.Items) i.Checked = true; };
         var none = Ui.Button("None", width: 70);
         none.Click += (_, _) => { foreach (ListViewItem i in _list.Items) i.Checked = false; };
-        var go = Ui.Button("Download", primary: true, width: 120, icon: Glyph.Download);
-        go.Click += (_, _) =>
+        _go.Click += (_, _) =>
         {
             Chosen.AddRange(_list.CheckedItems.Cast<ListViewItem>().Select(i => (Uri)i.Tag!));
             if (Chosen.Count > 0) DialogResult = DialogResult.OK;
@@ -66,11 +68,17 @@ internal sealed class LinksDialog : Form
             new Label { Text = "MB", AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(4, 8, 0, 0) },
         });
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, BackColor = Theme.Surface, Padding = new Padding(0, 10, 0, 0) };
-        bottom.Controls.AddRange(new Control[] { go, all, none, _sizesBtn, _count });
+        bottom.Controls.AddRange(new Control[] { _go, all, none, _sizesBtn, _count });
         Controls.Add(Ui.Card(_list));
         Controls.Add(top);
         Controls.Add(bottom);
         Fill();
+    }
+
+    private void SayTicked(string more = "")
+    {
+        _count.Text = $"{_list.CheckedItems.Count} of {_list.Items.Count} ticked" + more;
+        _go.Enabled = _list.CheckedItems.Count > 0;
     }
 
     private void Fill()
@@ -88,7 +96,7 @@ internal sealed class LinksDialog : Form
         }
         _list.EndUpdate();
         _filling = false;
-        _count.Text = $"{_list.CheckedItems.Count} of {_list.Items.Count} ticked" + (min > 0 && _sizes.Count == 0 ? " · check sizes to filter by size" : "");
+        SayTicked(min > 0 && _sizes.Count == 0 ? " · check sizes to filter by size" : "");
     }
 
     /// <summary>Asks each server for the size (HEAD), four at a time, at most 500 links. No cookies are sent.</summary>

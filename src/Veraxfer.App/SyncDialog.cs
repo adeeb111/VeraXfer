@@ -34,6 +34,8 @@ internal sealed class SyncDialog : Form
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);
         _run.Enabled = false;
+        _status.Height = LogicalToDeviceUnits(26);
+        _bar.Height = LogicalToDeviceUnits(30);
 
         /* Any option change makes the preview stale: Run waits for a new one. */
         void Stale(object? s, EventArgs e) { _plan = null; _run.Enabled = false; _status.Text = "Click Preview to see what will happen."; }
@@ -48,7 +50,8 @@ internal sealed class SyncDialog : Form
             if (_busy != null) { _busy.Cancel(); return; }
             _busy = new CancellationTokenSource();
             _preview.Text = "Stop";
-            _run.Enabled = false;
+            /* The plan is made for these options: they hold still until it is there. */
+            _run.Enabled = _remove.Enabled = _contents.Enabled = false;
             try
             {
                 var progress = new Progress<string>(m => { if (!IsDisposed) _status.Text = m; });
@@ -60,7 +63,7 @@ internal sealed class SyncDialog : Form
             catch (OperationCanceledException) { _status.Text = "Preview stopped."; }
             /* Any server error (SSH, FTP, network) or an odd name stops the preview and is shown. */
             catch (Exception ex) { if (!IsDisposed) _status.Text = "Preview stopped: " + ex.Message; }
-            finally { _busy.Dispose(); _busy = null; if (!IsDisposed) _preview.Text = "Preview"; }
+            finally { _busy.Dispose(); _busy = null; if (!IsDisposed) { _preview.Text = "Preview"; _remove.Enabled = _contents.Enabled = true; } }
         };
 
         _run.Click += async (_, _) =>
@@ -69,9 +72,8 @@ internal sealed class SyncDialog : Form
             var removes = plan.Count(SyncAction.Remove);
             if (removes > 0 && MessageBox.Show(this,
                     $"{removes} server file{(removes == 1 ? "" : "s")} will be moved into {FolderSync.RemovedFolder} on the server.\n\nNothing is deleted; you can move them back.",
-                    "Sync", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
-            _run.Enabled = false;
-            _preview.Enabled = false;
+                    "Sync", MessageBoxButtons.OKCancel, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            _run.Enabled = _preview.Enabled = _remove.Enabled = _contents.Enabled = false;
             try
             {
                 _status.Text = "Making folders on the server…";
@@ -90,12 +92,13 @@ internal sealed class SyncDialog : Form
             }
             /* A server error part-way is shown; what was done stays done and a new preview shows the rest. */
             catch (Exception ex) { _status.Text = "Sync stopped: " + ex.Message; }
-            finally { _preview.Enabled = true; }
+            finally { _preview.Enabled = _remove.Enabled = _contents.Enabled = true; }
         };
 
-        var options = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 84, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Surface };
+        var options = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Surface };
         options.Controls.AddRange(new Control[] { _remove, _contents, _showSame });
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 10, 0, 0), BackColor = Theme.Surface };
+        bottom.FitsButtons();
         var cleanup = Ui.Button("Clean up backups…", width: 160, icon: Glyph.Delete);
         Ui.Tip(cleanup, "Delete old backup folders that sync left in .veraxfer-removed on the server.");
         cleanup.Click += (_, _) => { using var dlg = new CleanupDialog(target, remoteFolder); dlg.ShowDialog(this); };

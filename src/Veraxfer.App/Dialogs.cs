@@ -37,7 +37,10 @@ internal abstract class FormDialog : Form
         cancel.DialogResult = DialogResult.Cancel;
         Ok.Click += (_, _) => { Error.Text = ""; if (Validate(out var message)) DialogResult = DialogResult.OK; else Error.Text = message; };
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 56, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(16, 10, 16, 10), BackColor = Theme.Background };
+        bottom.FitsButtons();
         bottom.Controls.AddRange(new Control[] { cancel, Ok, Error });
+        /* A long reason goes on to a second line beside the buttons. */
+        Error.MaximumSize = new Size(ClientSize.Width - cancel.Width - Ok.Width - LogicalToDeviceUnits(70), 0);
         AcceptButton = Ok;
         CancelButton = cancel;
         Controls.Add(Grid);
@@ -150,7 +153,7 @@ internal sealed class DestinationDialog : FormDialog
         _password = Field("Password / passphrase", new TextField
         {
             UseSystemPasswordChar = true,
-            PlaceholderText = saved ? "(saved on this PC)" : "Leave empty to be asked when needed",
+            PlaceholderText = saved ? "(saved on this PC)" : "Asked for if empty",
         });
         _remember = Field("", new CheckBox
         {
@@ -255,6 +258,8 @@ internal sealed class DestinationDialog : FormDialog
     {
         message = "";
         if (string.IsNullOrWhiteSpace(_name.Text)) { message = "Give the server a name."; return false; }
+        /* Lists of servers are written with ; between the names. */
+        if (_name.Text.Contains(';')) { message = "A server's name can't have a ; in it."; return false; }
         /* Names are unique (renames too): two servers with one name would share a saved password. */
         if (_manager.Destination(_name.Text.Trim()) is { } other && !ReferenceEquals(other, _existing)) { message = "A server with that name already exists."; return false; }
         var proto = (DeliveryProtocol)_protocol.SelectedIndex;
@@ -351,6 +356,8 @@ internal sealed class DestinationDialog : FormDialog
             foreach (var (key, box) in new[] { (p.SecretKey, _password), (p.JumpSecretKey, _jumpPassword) })
             {
                 if (box.Text.Length > 0) broker.Keep(key, box.Text, p.RememberSecret);
+                /* Ticked now, typed earlier when it was asked for: that one is saved. */
+                else if (p.RememberSecret && !broker.IsSaved(key) && broker.Get(key) is { Length: > 0 } typed) broker.Keep(key, typed, remember: true);
                 else if (!p.RememberSecret && broker.IsSaved(key)) broker.Keep(key, broker.Get(key), remember: false);
             }
         }
@@ -364,6 +371,7 @@ internal sealed class AddDownloadDialog : FormDialog
 {
     private readonly TextBox _url, _folder, _sha;
     private readonly CheckedListBox _deliver;
+    private const string ByKind = "The one set for this kind of file";
     private readonly ComboBox _recipe;
     private readonly CheckBox _scheduled;
 
@@ -392,17 +400,26 @@ internal sealed class AddDownloadDialog : FormDialog
             Text = manager.Settings.ScheduleFrom != null ? $"Download in scheduled hours only ({manager.Settings.ScheduleText})" : "Download in scheduled hours only (set them in Settings)",
         });
         _recipe = Field("Recipe", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 400 });
+        /* Recipes set per kind of file are a choice you can see here, so "None" really is none. */
+        if (manager.Settings.CategoryRecipes.Count > 0) _recipe.Items.Add(ByKind);
         _recipe.Items.Add("None");
         foreach (var r in manager.Settings.Recipes) _recipe.Items.Add(r);
         _recipe.SelectedIndex = 0;
         _recipe.Enabled = manager.Settings.Recipes.Count > 0;
         /* Picking a recipe fills in its folder and ticks its servers; you can still change them. */
+        var ticked = new List<int>();
+        (string Before, string Now)? filled = null;
         _recipe.SelectedIndexChanged += (_, _) =>
         {
+            /* What the one before filled in goes first; what you chose yourself stays. */
+            foreach (var i in ticked) _deliver.SetItemChecked(i, false);
+            ticked.Clear();
+            if (filled != null && _folder.Text == filled.Value.Now) _folder.Text = filled.Value.Before;
+            filled = null;
             if (_recipe.SelectedItem is not Recipe r) return;
-            if (!string.IsNullOrWhiteSpace(r.Folder)) _folder.Text = r.Folder;
+            if (!string.IsNullOrWhiteSpace(r.Folder)) { filled = (_folder.Text, r.Folder); _folder.Text = r.Folder; }
             for (var i = 0; i < _deliver.Items.Count; i++)
-                if (r.Destinations.Contains(_deliver.Items[i]?.ToString() ?? "", StringComparer.OrdinalIgnoreCase)) _deliver.SetItemChecked(i, true);
+                if (!_deliver.GetItemChecked(i) && r.Destinations.Contains(_deliver.Items[i]?.ToString() ?? "", StringComparer.OrdinalIgnoreCase)) { _deliver.SetItemChecked(i, true); ticked.Add(i); }
         };
     }
 
@@ -444,6 +461,7 @@ internal sealed class AddDownloadDialog : FormDialog
             ExpectedSha256 = sha.Length > 0 ? sha : null,
             DeliverTo = _deliver.Enabled ? _deliver.CheckedItems.Cast<string>().ToList() : null,
             WaitForSchedule = _scheduled.Checked,
+            AsAsked = _recipe.SelectedItem is "None",
         };
         if (_recipe.SelectedItem is Recipe recipe)
         {
@@ -545,8 +563,8 @@ internal sealed class SettingsDialog : FormDialog
         {
             try
             {
-                Ui.TrySetClipboard(Receipts.PublicKeyText(SigningKey.Get()));
-                keyNote.Text = "Copied. Send it to whoever checks your receipts (it is public, not secret).";
+                keyNote.Text = Ui.TrySetClipboard(Receipts.PublicKeyText(SigningKey.Get()))
+                    ? "Copied. Send it to whoever checks your receipts (it is public, not secret)." : Ui.ClipboardBusy;
             }
             catch (System.Security.Cryptography.CryptographicException) { ShowKey(); }
         };
@@ -584,8 +602,7 @@ internal sealed class SettingsDialog : FormDialog
         AgentText();
         agentSetup.Click += (_, _) =>
         {
-            Ui.TrySetClipboard(AppDoorHost.SetupText());
-            agentWarn.Text = "Copied. Paste it into your AI app's MCP settings (for Claude: claude_desktop_config.json), then restart that app.";
+            agentWarn.Text = !Ui.TrySetClipboard(AppDoorHost.SetupText()) ? Ui.ClipboardBusy : "Copied. Paste it into your AI app's MCP settings (for Claude: claude_desktop_config.json), then restart that app.";
         };
         var privacy = new LinkLabel { Text = "What VeraXfer keeps and sends", AutoSize = true, LinkColor = Theme.Accent, Margin = new Padding(0, 6, 0, 3) };
         privacy.LinkClicked += (_, _) => Shell.OpenUrl(new Uri("https://veraxfer.com/privacy.html"));
@@ -694,7 +711,7 @@ internal sealed class SettingsDialog : FormDialog
         var problems = NativeHost.PolicyProblems();
         if (problems.Count > 0) { _browser.Text = string.Join("\n", problems); return; }
         _browser.Text = NativeHost.IsRegistered()
-            ? "Connected for Chrome, Edge and Firefox. Add the VeraXfer extension to your browser."
+            ? "Connected. In Chrome or Edge, open Extensions, turn on Developer mode, press Load unpacked and pick:\n" + NativeHost.ExtensionFolder
             : "Not connected yet. Click Connect browser (no admin needed).";
     }
 
@@ -887,14 +904,17 @@ internal sealed class SparklineControl : Control
 /// <summary>Asks for one password or passphrase when a transfer needs it. Nothing typed here is written to disk.</summary>
 internal sealed class SecretPrompt : Form
 {
-    private readonly TextField _box = new() { UseSystemPasswordChar = true, Width = 360, Font = Theme.Body };
+    private readonly TextField _box = new() { Width = 360, Font = Theme.Body };
     /* Taken from the box as the dialog closes with OK; the box itself is emptied straight after. */
     private string _secret = "";
     public string Secret => _secret;
 
     public SecretPrompt(string prompt, string title = "VeraXfer needs a password",
-        string note = "Used for this session only. To keep it, edit the server and tick Remember.", string okText = "Connect")
+        string note = "Used for this session only. To keep it, edit the server and tick Remember.", string okText = "Connect", bool hidden = true)
     {
+        /* Off only for something that is no secret (an address): dots would hide a typing mistake. */
+        _box.UseSystemPasswordChar = hidden;
+        _box.AccessibleName = prompt;
         Text = title;
         Font = Theme.Body;
         BackColor = Theme.Surface;

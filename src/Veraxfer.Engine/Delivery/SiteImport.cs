@@ -31,7 +31,7 @@ public static class SiteImport
             if (proto is not (0 or 1 or 3 or 4 or 6)) continue;
             var p = new DestinationProfile
             {
-                Name = string.Join(" / ", group.Append(name.Trim())),
+                Name = string.Join(" / ", group.Append(name.Trim())).Replace(';', ' '),
                 Host = host.Trim(),
                 Username = ((string?)server.Element("User") ?? "").Trim(),
                 Protocol = proto switch { 1 => DeliveryProtocol.Sftp, 3 or 4 => DeliveryProtocol.Ftps, _ => DeliveryProtocol.Ftp },
@@ -118,7 +118,7 @@ public static class SiteImport
         var ftps = int.TryParse(Get("Ftps"), out var t) ? t : 0;
         var p = new DestinationProfile
         {
-            Name = name.Replace('/', ' ').Trim(),
+            Name = name.Replace('/', ' ').Replace(';', ' ').Trim(),
             Host = host,
             Username = Get("UserName"),
             Protocol = fs switch
@@ -149,7 +149,7 @@ public static class SiteImport
         if (at > 0) { if (user.Length == 0) user = host[..at]; host = host[(at + 1)..]; }
         var p = new DestinationProfile
         {
-            Name = Uri.UnescapeDataString(name).Replace('/', ' ').Trim(),
+            Name = Uri.UnescapeDataString(name).Replace('/', ' ').Replace(';', ' ').Trim(),
             Host = host,
             Username = user,
             Protocol = DeliveryProtocol.Sftp,

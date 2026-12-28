@@ -1,5 +1,6 @@
 ; VeraXfer setup: a per-user install (no admin rights needed), from the same files as the zip.
-; Built by CI: ISCC /DAppVersion=x.y.z /DSource=<package folder> installer\VeraXfer.iss
+; Built by CI, unsigned: ISCC /DAppVersion=x.y.z /DSource=<package folder> installer\VeraXfer.iss
+; Signed, on the owner's PC: tools\package.ps1 adds /DSign and says how to sign with /Svx=<command>.
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
@@ -35,9 +36,19 @@ UninstallDisplayName=VeraXfer
 ; Closes a running VeraXfer before replacing it (transfers pause with their checkpoint).
 CloseApplications=yes
 RestartApplications=no
+#ifdef Sign
+; Signs the setup itself and the uninstaller inside it.
+SignTool=vx
+SignedUninstaller=yes
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+[InstallDelete]
+; Programs of older versions: VeraXfer.exe does their work now.
+Type: files; Name: "{app}\vxcli.exe"
+Type: files; Name: "{app}\VeraXferRemote.exe"
 
 [Files]
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
@@ -56,3 +67,22 @@ Root: HKCU; Subkey: "Software\Classes\veraxfer"; Flags: uninsdeletekey dontcreat
 
 [Run]
 Filename: "{app}\VeraXfer.exe"; Description: "Start VeraXfer"; Flags: nowait postinstall skipifsilent
+
+[Code]
+{ Setup closes a running VeraXfer by itself; the uninstaller can't, and would leave the files in use behind. }
+function InitializeUninstall(): Boolean;
+begin
+  Result := True;
+  while Result and CheckForMutexes('Local\VeraXfer.SingleInstance') do
+    Result := SuppressibleMsgBox('VeraXfer is open. Close it, then press OK to uninstall it.', mbError, MB_OKCANCEL, IDCANCEL) = IDOK;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Data: String;
+begin
+  Data := ExpandConstant('{localappdata}\VeraXfer');
+  if (CurUninstallStep = usPostUninstall) and DirExists(Data) then
+    SuppressibleMsgBox('VeraXfer is removed. Your settings, history, saved passwords and website sign-ins are still on this PC, in case you install it again.'
+      + #13#10#13#10 + 'To remove them too, delete this folder:' + #13#10 + Data, mbInformation, MB_OK, IDOK);
+end;

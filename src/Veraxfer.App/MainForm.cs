@@ -25,6 +25,9 @@ internal sealed partial class MainForm : Form
     private readonly TopBar _header = new() { Dock = DockStyle.Top, Height = 64 };
     private readonly Label _title = new() { AutoSize = true, Font = Theme.PageTitle, ForeColor = Theme.Text, BackColor = Theme.Surface };
     private readonly SegmentedToggle _units = new("MB/s", "Mbps");
+    /* The engineering tools share one place in the menu; here they are all in view, one click apart. */
+    private static readonly string[] Tools = { "Network", "Certificates", "Remote", "Terminal" };
+    private readonly SegmentedToggle _tools = new(108, "Open ", Tools);
     private readonly TextField _paste = new() { PlaceholderText = "Paste a link and press Enter", AccessibleName = "Paste a link to download" };
     private readonly RoundedInput _pasteBox;
     private readonly PillButton _add = new() { Kind = PillKind.Primary, Text = "Add", IconGlyph = Glyph.Add, Height = 38, Width = 92, AccessibleName = "Add: download, upload, send to many, import" };
@@ -35,6 +38,9 @@ internal sealed partial class MainForm : Form
     private readonly CardPanel _listCard = new() { Dock = DockStyle.Fill, Radius = 12, Padding = new Padding(8, 6, 12, 14) };
     private readonly CategoryTabs _tabs = new() { Dock = DockStyle.Top };
     private readonly TransferTable _table;
+    /* Closed details leave this in their place, so the way back is always in view. */
+    private readonly PillButton _showDetails = new() { Text = "Show details", IconGlyph = Glyph.ChevronLeft, Compact = true, Kind = PillKind.Ghost };
+    private bool _detailsClosed;
     private readonly CardPanel _detailsCard = new() { Dock = DockStyle.Right, Width = 356, Radius = 12, Padding = new Padding(8, 6, 12, 14) };
     private readonly TransferDetails _details;
     private readonly AppStatusBar _statusBar = new();
@@ -222,16 +228,15 @@ internal sealed partial class MainForm : Form
         _manager.Settings.Window = new WindowPlacement
         {
             X = b.X, Y = b.Y, Width = b.Width, Height = b.Height,
-            Maximized = WindowState == FormWindowState.Maximized, Section = _section,
+            Maximized = WindowState == FormWindowState.Maximized, Section = _section, DetailsClosed = _detailsClosed,
         };
         try { _manager.SaveSettings(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     private static readonly (string Name, string Label, string Glyph)[] NavSections =
     {
-        ("Transfers", "Transfers", Glyph.Download), ("Explorer", "Explorer", Glyph.Folder), ("Network", "Network", Glyph.Globe),
-        ("Destinations", "Servers", Glyph.Cloud), ("Flows", "Flows", Glyph.Flow), ("History", "History", Glyph.History), ("Certificates", "Certs", Glyph.Certificate),
-        ("Remote", "Remote", Glyph.Remote), ("Terminal", "Terminal", Glyph.Terminal),
+        ("Transfers", "Transfers", Glyph.Download), ("Explorer", "Explorer", Glyph.Folder), ("Destinations", "Servers", Glyph.Cloud),
+        ("Flows", "Flows", Glyph.Flow), ("History", "History", Glyph.History), ("Tools", "Tools", Glyph.Tools),
     };
 
     private void BuildNav()
@@ -246,7 +251,8 @@ internal sealed partial class MainForm : Form
         foreach (var (name, label, glyph) in NavSections)
         {
             var b = new RailItem { Text = label, Glyph = glyph, Location = new Point(0, y), Size = new Size(Px(68), Px(58)), AccessibleName = name == "Destinations" ? "Servers (destinations)" : name };
-            b.Click += (_, _) => ShowSection(name);
+            /* Tools opens the one used last. */
+            b.Click += (_, _) => ShowSection(name == "Tools" ? Tools[_tools.SelectedIndex] : name);
             _navButtons[name] = b;
             _nav.Controls.Add(b);
             y += Px(60);
@@ -294,6 +300,7 @@ internal sealed partial class MainForm : Form
         };
         var menu = new ContextMenuStrip();
         menu.Items.Add("Download a link…", null, (_, _) => AddDownload(null));
+        menu.Items.Add("Download from a website…", null, (_, _) => OpenBrowser());
         menu.Items.Add("Upload files…", null, (_, _) =>
         {
             using var dlg = new OpenFileDialog { Multiselect = true, Title = "Choose files to upload" };
@@ -325,8 +332,10 @@ internal sealed partial class MainForm : Form
             _manager.SaveSettings();
             ApplyUnits();
         };
+        _tools.BackColor = Theme.Surface;
+        _tools.SelectionChanged += (_, _) => { if (_section != Tools[_tools.SelectedIndex]) ShowSection(Tools[_tools.SelectedIndex]); };
         _units.BackColor = Theme.Surface;
-        _header.Controls.AddRange(new Control[] { _title, _pasteBox, _add, _graph, _units, _explorer.HeaderBar });
+        _header.Controls.AddRange(new Control[] { _title, _pasteBox, _add, _graph, _tools, _units, _explorer.HeaderBar });
         _header.Resize += (_, _) => LayoutHeader();
         /* The graph takes its real size only once it is on a screen. */
         _graph.SizeChanged += (_, _) => LayoutHeader();
@@ -348,6 +357,25 @@ internal sealed partial class MainForm : Form
             return;
         }
         AddDownload(links.Count == 1 ? links[0] : text.Length > 0 ? text : null);
+    }
+
+    /// <summary>A website in VeraXfer's own window, for files behind a sign-in or a button. A download there comes here.</summary>
+    private void OpenBrowser()
+    {
+        var address = Veraxfer.Engine.Web.BrowserAddress.Read(_paste.Text);
+        if (address != null) _paste.Clear();
+        try
+        {
+            Browser.BrowserWindow.Open(_manager, address, (f, started) =>
+            {
+                _userAddedAt = DateTime.UtcNow;
+                QueueUrl(f.Url.AbsoluteUri, f.Referrer?.AbsoluteUri, f.Cookies, f.UserAgent, f.Name, started);
+            });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, "The website window couldn't open: " + ex.Message, "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private void OpenStore()
@@ -388,6 +416,8 @@ internal sealed partial class MainForm : Form
         _pasteBox.Visible = _add.Visible = transfers;
         /* The graph only when the paste box and Add still get their minimum beside it (sizes at this screen's scale). */
         _graph.Visible = transfers && w - x - _graph.Width - P(20) - P(24) - _add.Width - P(8) >= P(160);
+        _tools.Visible = Tools.Contains(_section);
+        if (_tools.Visible) _tools.Location = new Point(x, (_header.Height - _tools.Height) / 2);
         _units.Visible = _section == "Network";
         _explorer.HeaderBar.Visible = _section == "Explorer";
         if (transfers)
@@ -431,7 +461,7 @@ internal sealed partial class MainForm : Form
         _explorer.Handlers = handlers;
         _table.SelectionChanged += (_, _) => _details.Refresh(_table.Selected);
         _table.OpenRequested += (_, job) => OpenInspector(job);
-        _table.ToggleRequested += (_, job) => { TransferActions.TogglePause(_manager, job); ApplyFilter(); };
+        _table.ToggleRequested += (_, job) => { TransferActions.Toggle(_manager, job, handlers); ApplyFilter(); };
         _table.MenuRequested += (_, m) =>
         {
             var menu = TransferActions.Menu(this, _manager, m.Job, handlers);
@@ -449,12 +479,30 @@ internal sealed partial class MainForm : Form
         _listCard.Controls.Add(_table);
         _listCard.Controls.Add(_tabs);
         _detailsCard.Controls.Add(_details);
+        _showDetails.SetBounds(0, LogicalToDeviceUnits(6), LogicalToDeviceUnits(34), LogicalToDeviceUnits(34));
+        var strip = new Panel { Dock = DockStyle.Right, Width = LogicalToDeviceUnits(36), BackColor = Theme.Background, Visible = false };
+        strip.Controls.Add(_showDetails);
         _transfersHost.Controls.Add(_listCard);
         _transfersHost.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6, BackColor = Theme.Background });
         _transfersHost.Controls.Add(_detailsCard);
+        _transfersHost.Controls.Add(strip);
         _transfersHost.Controls.Add(_banner);
-        /* Narrow windows give the list the room: the details panel folds away below 1000 px (at 100% scale). */
-        _transfersHost.Resize += (_, _) => _detailsCard.Visible = _transfersHost.Width >= LogicalToDeviceUnits(1000);
+        _detailsCard.Width = LogicalToDeviceUnits(356);
+        /* Narrow windows give the list the room: the details panel folds away below 1000 px (at 100% scale). Its button stays,
+           and there it opens the panel only until it is closed or the window grows, without changing the choice kept for a wide one. */
+        var openNarrow = false;
+        bool Roomy() => _transfersHost.Width >= LogicalToDeviceUnits(1000);
+        void LayDetails()
+        {
+            if (Roomy()) openNarrow = false;
+            var open = Roomy() ? !_detailsClosed : openNarrow;
+            _detailsCard.Visible = open;
+            strip.Visible = !open;
+        }
+        _detailsClosed = _manager.Settings.Window?.DetailsClosed == true;
+        _transfersHost.Resize += (_, _) => LayDetails();
+        _details.CloseRequested += (_, _) => { if (Roomy()) _detailsClosed = true; openNarrow = false; LayDetails(); _showDetails.Focus(); };
+        _showDetails.Click += (_, _) => { if (Roomy()) _detailsClosed = false; else openNarrow = true; LayDetails(); _details.Refresh(_table.Selected); _table.Focus(); };
 
         _sections["Transfers"] = _transfersHost;
         _sections["Explorer"] = _explorer;
@@ -471,8 +519,10 @@ internal sealed partial class MainForm : Form
     private void ShowSection(string section)
     {
         _section = section;
-        _title.Text = section switch { "Destinations" => "Servers", "Remote" => "Remote control", _ => section };
-        foreach (var (name, b) in _navButtons) b.Selected = name == section;
+        var tool = Array.IndexOf(Tools, section);
+        if (tool >= 0) _tools.SelectedIndex = tool;
+        _title.Text = tool >= 0 ? "Tools" : section == "Destinations" ? "Servers" : section;
+        foreach (var (name, b) in _navButtons) b.Selected = name == (tool >= 0 ? "Tools" : section);
         if (section == "Terminal" && _terminalHost.Controls.Count == 0) _terminalHost.Controls.Add(new Terminal.TerminalView(_manager, OnWindowAsync));
         foreach (var (name, c) in _sections) c.Visible = name == section; /* instant switch, no animation */
         if (section == "Destinations") _destinations.Reload();
@@ -485,7 +535,13 @@ internal sealed partial class MainForm : Form
     /// <summary>One Deployment Studio window; asking again brings it forward (with the new file, when it is idle).</summary>
     private void OpenDeploymentStudio(string? file)
     {
-        if (_studio is { IsDisposed: false }) { _studio.Activate(); return; }
+        if (_studio is { IsDisposed: false })
+        {
+            _studio.Activate();
+            if (file != null && !_studio.Take(file))
+                MessageBox.Show(_studio, $"A deployment is running. Choose {Path.GetFileName(file)} when it has finished.", "Deployment Studio", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
         _studio = new DeploymentStudio(_manager, file);
         _studio.Show(this);
     }
@@ -569,6 +625,8 @@ internal sealed partial class MainForm : Form
         var kind = DropKind(e.Data);
         e.Effect = kind != null ? DragDropEffects.Copy : DragDropEffects.None;
         if (kind == null) return;
+        /* In Explorer files go onto the server's list, which takes them itself: no cover over it, and nothing dropped beside it. */
+        if (kind == "upload" && _section == "Explorer") { e.Effect = DragDropEffects.None; _drop.Visible = false; return; }
         _drop.Text = kind == "upload" ? "Drop to upload" : "Drop to download";
         _drop.Visible = true;
         _drop.BringToFront();
@@ -616,7 +674,7 @@ internal sealed partial class MainForm : Form
         foreach (var u in pick.Chosen) QueueUrl(u.ToString(), null, null, null);
     }
 
-    /// <summary>Set by "Refresh address": the next link from the browser or the clipboard continues this download.</summary>
+    /// <summary>Set by "Refresh link": the next link from the browser or the clipboard continues this download.</summary>
     private TransferJob? _awaitingRefresh;
     private DateTime _awaitingSince;
 
@@ -632,19 +690,19 @@ internal sealed partial class MainForm : Form
     {
         _awaitingRefresh = job;
         _awaitingSince = DateTime.UtcNow;
-        MessageBox.Show(this, "Click the download link again in your browser (or copy it).\n\nVeraXfer gives the fresh address to this download and carries on from where it stopped.",
-            "Refresh address", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        MessageBox.Show(this, "Click the download link again in your browser (or copy it).\n\nVeraXfer gives the fresh link to this download and carries on from where it stopped.",
+            "Refresh link", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     /// <summary>A URL from the browser extension or the command line: start right away. Called on the window's thread.</summary>
-    public void QueueUrl(string url, string? referrer, string? cookie, string? userAgent, string? fileName = null)
+    public void QueueUrl(string url, string? referrer, string? cookie, string? userAgent, string? fileName = null, Action<TransferJob>? started = null)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
             if (IsHandleCreated) BeginInvoke(new Action(() => MessageBox.Show(this, "That link could not be downloaded: only http and https addresses work.", "VeraXfer")));
             return;
         }
-        /* "Refresh address" is waiting: this link carries that download on (the downloader checks it's the same file). */
+        /* "Refresh link" is waiting: this link carries that download on (the downloader checks it's the same file). */
         /* Only within 5 minutes, and only a link to a file of the same name: anything else is a new download. */
         if (_awaitingRefresh is { } waiting && !waiting.Removed && DateTime.UtcNow - _awaitingSince < TimeSpan.FromMinutes(5)
             && SameFileName(waiting, uri, fileName))
@@ -655,7 +713,7 @@ internal sealed partial class MainForm : Form
             {
                 /* Pausing takes a moment: wait for it rather than drop the fresh link. */
                 for (var i = 0; i < 20 && !_manager.UseNewLink(waiting, fresh, cookie); i++) await Task.Delay(500);
-                if (waiting.Request?.Url != fresh) MessageBox.Show(this, "That download couldn't take the new address. Try Refresh address again.", "VeraXfer");
+                if (waiting.Request?.Url != fresh) MessageBox.Show(this, "That download couldn't take the new link. Try Refresh link again.", "VeraXfer");
                 ShowSection("Transfers");
             }));
             return;
@@ -669,7 +727,7 @@ internal sealed partial class MainForm : Form
             else Load += (_, _) => _manager.UseNewLink(expired, uri, cookie);
             return;
         }
-        void Add() => _manager.AddDownload(WithBrowserRecipe(new DownloadRequest
+        TransferJob Add() => _manager.AddDownload(WithBrowserRecipe(new DownloadRequest
         {
             Url = uri,
             OutputFolder = _manager.Settings.DefaultFolder,
@@ -679,7 +737,15 @@ internal sealed partial class MainForm : Form
             UserAgent = userAgent,
             AutoFindHash = _manager.Settings.AutoFindHashes,
         }));
-        if (IsHandleCreated) BeginInvoke(new Action(() => { Add(); BringToFront(); Activate(); ShowSection("Transfers"); }));
+        if (IsHandleCreated) BeginInvoke(new Action(() =>
+        {
+            var job = Add();
+            ShowSection("Transfers");
+            /* From VeraXfer's own browser window: that window stays in front. */
+            if (started != null) { started(job); return; }
+            BringToFront();
+            Activate();
+        }));
         else Load += (_, _) => Add();
     }
 
@@ -802,26 +868,16 @@ internal sealed partial class MainForm : Form
         f.Show(this);
     }
 
-    private static bool IsActive(TransferJob j) => j.State is JobState.Running or JobState.Delivering or JobState.Paused;
-    private static bool IsFailed(TransferJob j) => j.State is JobState.Failed or JobState.VerificationFailed or JobState.PartlyDelivered;
 
     /// <summary>Puts the transfers of the chosen kind, state and search in the table, newest first, and updates the counts.</summary>
     private void ApplyFilter()
     {
         var jobs = _manager.Jobs.Where(j => !j.Removed).OrderByDescending(j => j.Added).ToList();
-        _tabs.SetCounts(jobs.GroupBy(j => j.Category).ToDictionary(g => g.Key, g => g.Count()), jobs.Count,
-            jobs.Count(IsActive), jobs.Count(j => j.State == JobState.Queued), jobs.Count(j => j.State == JobState.Completed), jobs.Count(IsFailed));
         var search = _tabs.SearchText;
-        var rows = jobs.Where(j => (_tabs.Category == null || j.Category == _tabs.Category)
-                                   && (search.Length == 0 || j.DisplayName.Contains(search, StringComparison.OrdinalIgnoreCase))
-                                   && _tabs.State switch
-                                   {
-                                       CategoryTabs.StateFilter.Active => IsActive(j),
-                                       CategoryTabs.StateFilter.Queued => j.State == JobState.Queued,
-                                       CategoryTabs.StateFilter.Done => j.State == JobState.Completed,
-                                       CategoryTabs.StateFilter.Failed => IsFailed(j),
-                                       _ => true,
-                                   }).ToList();
+        _tabs.SetCounts(TransferFilter.Count(jobs.Select(j => (j.Category, j.State, j.DisplayName)), _tabs.Category, _tabs.State, search));
+        var rows = jobs.Where(j => TransferFilter.Shows(j.Category, j.State, j.DisplayName, _tabs.Category, _tabs.State, search)).ToList();
+        /* Failed, check failed and partly sent each stand together; newest first within each. */
+        if (_tabs.State == TransferStateFilter.Attention) rows = rows.OrderBy(j => TransferFilter.TroubleOrder(j.State)).ToList();
         _table.SetRows(rows, filtered: jobs.Count > 0);
         _details.Refresh(_table.Selected);
     }
@@ -1200,13 +1256,17 @@ internal sealed partial class MainForm : Form
         var busy = _manager.Jobs.Count(j => j.State is JobState.Delivering);
         var downloading = _manager.Jobs.Count(j => j.State is JobState.Running);
         var unsent = RemoteEdit.Unsent();
-        if ((busy > 0 || downloading > 0 || unsent.Count > 0 || _flows.Running > 0) && MessageBox.Show(this,
+        var deploying = _studio is { IsDisposed: false, Busy: true };
+        var fromSite = Browser.BrowserWindow.Saving;
+        if ((busy > 0 || downloading > 0 || unsent.Count > 0 || _flows.Running > 0 || deploying || fromSite) && MessageBox.Show(this,
                 (busy > 0 ? $"{busy} delivery still running: closing stops it (the destination keeps its current file).\n" : "") +
-                (_flows.Running > 0 ? "A flow is running: it stops here, and Go on continues it next time.\n" : "") +
+                (deploying ? "Deployment Studio is working on devices: closing cuts that off, and its report is lost.\n" : "") +
+                (fromSite ? "The website window is still saving a file: closing loses it.\n" : "") +
+                (_flows.Running > 0 ? "A flow or its roll back is running: it stops here. Go on or Roll back continues it next time.\n" : "") +
                 (downloading > 0 ? $"{downloading} download{(downloading == 1 ? "" : "s")} running: paused, Resume continues next time.\n" : "") +
                 (unsent.Count > 0 ? $"Your last save of {string.Join(", ", unsent)} hasn't been sent to the server yet.\n" : "") +
                 "\nClose anyway?",
-                "VeraXfer", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                "VeraXfer", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
         {
             e.Cancel = true;
             return;

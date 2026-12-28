@@ -494,6 +494,31 @@ internal sealed class TermView : Control
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
     }
 
+    /// <summary>The two drawn buttons, for screen readers and other tools: named, placed and pressable like real ones.</summary>
+    protected override AccessibleObject CreateAccessibilityInstance() => new TermAccess(this);
+
+    private sealed class TermAccess(TermView term) : ControlAccessibleObject(term)
+    {
+        public override int GetChildCount() => 2;
+        public override AccessibleObject? GetChild(int index) => index is 0 or 1 ? new BarButtonAccess(term, index, this) : null;
+        public override AccessibleObject? HitTest(int x, int y)
+        {
+            var at = term.PointToClient(new Point(x, y));
+            for (var i = 0; i < 2; i++) if (term._barBtns[i].Contains(at)) return GetChild(i);
+            return base.HitTest(x, y);
+        }
+    }
+
+    private sealed class BarButtonAccess(TermView term, int index, AccessibleObject parent) : AccessibleObject
+    {
+        public override AccessibleObject Parent => parent;
+        public override AccessibleRole Role => AccessibleRole.PushButton;
+        public override string? Name => index == 1 ? "Save log" : term.SelRange() != null ? "Copy selection" : "Copy all";
+        public override string? DefaultAction => "Press";
+        public override Rectangle Bounds => term.RectangleToScreen(Rectangle.Round(term._barBtns[index]));
+        public override void DoDefaultAction() { if (index == 0) term.CopyAll?.Invoke(); else term.SaveLog?.Invoke(); }
+    }
+
     // ---- scrolling and selection -------------------------------------------------------------------------------------------
 
     protected override void OnMouseWheel(MouseEventArgs e)

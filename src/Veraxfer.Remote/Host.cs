@@ -330,6 +330,9 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         {
             foreach (var d in _lines.Values) devices.Stop(d.Id, true);
             if (_viewer != null) devices.Stop(_viewer.Id, true);
+            /* A file goes over in pieces, each a request of its own: between two of them nobody is on the list, while the bar still
+               shows who it is for. Whoever the bar shows is who you stop. */
+            if (_told.Id is { } shown) devices.Stop(shown, true);
             (now, _why) = (_session, "stopped");
         }
         Cut(now);
@@ -425,8 +428,34 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
         /// <summary>The least time between updates the viewer wants: a small picture among others needs fewer.</summary>
         public int Pace { get; set; } = 33;
         /// <summary>When the viewer last typed or clicked. What is copied just after is what the viewer copied.</summary>
-        public DateTime Acted { get; set; } = DateTime.MinValue;
+        public DateTime Acted { get; private set; } = DateTime.MinValue;
+        /// <summary>The clipboard as last looked at.</summary>
         public uint Copied { get; set; }
+        private static readonly TimeSpan Follows = TimeSpan.FromSeconds(5);
+        private readonly object _act = new();
+
+        /// <summary>The viewer types or clicks. What is on the clipboard already was copied by somebody at that PC, even if nobody has looked since.</summary>
+        public void Act(uint clipboard)
+        {
+            lock (_act)
+            {
+                var now = DateTime.UtcNow;
+                if (now - Acted >= Follows) Copied = clipboard;
+                Acted = now;
+            }
+        }
+
+        /// <summary>Something new is on the clipboard, and the viewer put it there.</summary>
+        public bool IsTheirs(uint clipboard)
+        {
+            lock (_act)
+            {
+                if (clipboard == Copied) return false;
+                Copied = clipboard;
+                return DateTime.UtcNow - Acted < Follows;
+            }
+        }
+
         /// <summary>Something was typed or clicked: look at once, not at the next turn.</summary>
         public SemaphoreSlim Stirred { get; } = new(0, 1);
         public void Stir() { if (Stirred.CurrentCount == 0) try { Stirred.Release(); } catch (SemaphoreFullException) { } }
@@ -491,16 +520,12 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
             if (screen.Shape is var looks && looks != shape) { shape = looks; await Tell(new { t = "shape", shape }).ConfigureAwait(false); }
             /* A still screen says nothing for hours; the window has to know the line is alive all the same. */
             if (now - said > TimeSpan.FromSeconds(3)) await Tell(new { t = "beat" }).ConfigureAwait(false);
-            if (clipboard.Version is var copied && copied != link.Copied)
+            /* Only what you copy there yourself: never what somebody at that PC, or a password manager, copies. */
+            if (link.IsTheirs(clipboard.Version) && device.May.Copy && state == "control")
             {
-                link.Copied = copied;
-                /* Only what you copy there yourself: never what somebody at that PC, or a password manager, copies. */
-                if (device.May.Copy && state == "control" && now - link.Acted < TimeSpan.FromSeconds(5))
-                {
-                    var (text, files) = clipboard.Read();
-                    if (text is { Length: > 0 and <= 1_000_000 }) await Tell(new { t = "copied", text }).ConfigureAwait(false);
-                    else if (Offer(files.Where(f => _files.MayFetch(f, device.May)).ToList()) is { Count: > 0 } offer) await Tell(new { t = "files", files = offer }).ConfigureAwait(false);
-                }
+                var (text, files) = clipboard.Read();
+                if (text is { Length: > 0 and <= 1_000_000 }) await Tell(new { t = "copied", text }).ConfigureAwait(false);
+                else if (Offer(files.Where(f => _files.MayFetch(f, device.May)).ToList()) is { Count: > 0 } offer) await Tell(new { t = "files", files = offer }).ConfigureAwait(false);
             }
             /* 30 looks a second while things move, 15 just after, 6 when it has been still for a while; once a second when there is nothing to see. Just after
                you typed or clicked it looks more often, because the answer to that is what you are waiting for. */
@@ -607,7 +632,7 @@ internal sealed class Host(string name, Identity me, Devices devices, IScreen sc
             if (kind == "pace") { link.Pace = (int)Math.Clamp(N("ms"), 33, 2000); continue; }
             /* Checked for every single message, so "view only" takes hold the moment you choose it. */
             if (!device.May.Control || !ControlAllowed) { held.Let(false); continue; }
-            if (kind is "button" or "key" or "text") link.Acted = DateTime.UtcNow;
+            if (kind is "button" or "key" or "text") link.Act(clipboard.Version);
             if (kind is not "move") link.Stir();
             switch (kind)
             {

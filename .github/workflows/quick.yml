@@ -21,6 +21,8 @@ jobs:
           dotnet-version: '10.0.x'
       - name: No comment after code on the same line
         run: python3 tools/ci_checks.py
+      - name: Browser extension tests
+        run: node --test tests/extension/background.test.mjs
       - name: Build everything
         run: dotnet build Veraxfer.sln -c Release
       # An SSH server of the runner's own, for VeraXfer's SFTP and SCP going through another PC. The password lives as long as the runner.

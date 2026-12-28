@@ -16,7 +16,11 @@ internal sealed partial class ExplorerView
         public DestinationProfile? Profile;
         public IDeliveryTarget? Target;
         public DestinationCapabilities? Caps;
+        /// <summary>Why it couldn't connect, until it is tried again.</summary>
+        public string? Problem;
         public string Folder = "";
+        /// <summary>The folder its listing is of; null while it has never been listed.</summary>
+        public string? Shown;
         public IReadOnlyList<RemoteEntry> Items = Array.Empty<RemoteEntry>();
     }
 
@@ -65,6 +69,7 @@ internal sealed partial class ExplorerView
         t.Target = _target;
         t.Profile = _profile ?? t.Profile;
         t.Folder = _remoteShown ?? _remotePath.Text;
+        t.Shown = _remoteShown;
         t.Items = _remoteItems;
     }
 
@@ -74,11 +79,13 @@ internal sealed partial class ExplorerView
         _target = t.Target;
         _profile = t.Profile;
         _remotePath.Text = t.Folder;
-        _remoteShown = t.Folder;
+        _remoteShown = t.Shown;
         _remoteItems = t.Items;
         _remoteName.Text = t.Profile?.Name ?? "Server";
         FillQuickConnect(t.Profile);
         RenderRemote();
+        /* Connected while another tab was open: its folder is read now, or it would stand there empty. */
+        if (_target != null && _remoteShown == null) _ = LoadRemoteAsync(RemoteFolder);
     }
 
     private void SwitchTab(int index)
@@ -87,7 +94,7 @@ internal sealed partial class ExplorerView
         SaveTab();
         _tab = index;
         LoadTab(_tabs[index]);
-        _status.Text = _target == null ? "Type a server above and press Enter, or pick one from Saved." : $"{_profile?.Name} · {_remotePath.Text}";
+        _status.Text = _target == null ? "Type a server above and press Enter, or pick one from Saved." : $"{_profile?.Name} · {RemoteFolder}";
         RenderTabs();
     }
 
@@ -124,10 +131,10 @@ internal sealed partial class ExplorerView
     private void RenderTabs()
     {
         SaveTab();
-        _tabStrip.SetTabs(_tabs.Select(t => (t.Target != null && t.Profile != null ? t.Profile.Name : "New tab", t.Profile?.Protocol == DeliveryProtocol.RemotePc ? "your PC" : t.Profile?.Host ?? "", t.Target != null)).ToList(), _tab);
+        _tabStrip.SetTabs(_tabs.Select(t => (t.Profile != null ? t.Profile.Name : "New tab", t.Profile?.Protocol == DeliveryProtocol.RemotePc ? "your PC" : t.Profile?.Host ?? "", t.Target != null)).ToList(), _tab);
         var open = _tabs[_tab];
         _tabStrip.Info = open.Target != null && open.Profile is { } p
-            ? (p.Protocol == DeliveryProtocol.RemotePc ? "Your PC" : $"{p.Protocol.ToString().ToUpperInvariant()} · {p.Host}:{p.Port}{(p.ViaPc == null ? "" : $" via {p.ViaPcName}")}") + (open.Caps?.Security is { Length: > 0 } sec ? $" · {sec}" : "")
+            ? (p.Protocol == DeliveryProtocol.RemotePc ? "Your PC" : p.Protocol == DeliveryProtocol.Share ? "Network share or folder" : $"{p.Protocol.ToString().ToUpperInvariant()} · {p.Host}:{p.Port}{(p.ViaPc == null ? "" : $" via {p.ViaPcName}")}") + (open.Caps?.Security is { Length: > 0 } sec ? $" · {sec}" : "")
               + (open.Caps?.HostKeyFingerprint is { Length: > 0 } ? " · host key checked" : "")
             : "";
         _qcGo.Text = _target != null ? "Reconnect" : "Connect";

@@ -78,6 +78,9 @@ public static class RemoteFiles
     /// <summary>Files keep execute only where they already had it (a script stays runnable; a text file isn't made runnable).</summary>
     public static int FileMode(int mode, int? current) => (mode & 0x1B6) | (mode & (current ?? 0) & 0x49);
 
+    /// <summary>The mode bits as the number people type: 0x1ED (0755) becomes 755, which is how SSH.NET and FluentFTP want it.</summary>
+    public static int OctalDigits(int mode) => int.Parse(Convert.ToString(mode & 0xFFF, 8), CultureInfo.InvariantCulture);
+
     /// <summary>"rwxr-xr-x" for 0755.</summary>
     public static string FormatMode(int mode)
     {

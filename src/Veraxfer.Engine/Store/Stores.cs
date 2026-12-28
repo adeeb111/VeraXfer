@@ -64,7 +64,7 @@ internal static class JsonFile
     /// </summary>
     public static T LoadOr<T>(string path, Func<T> fallback)
     {
-        if (!File.Exists(path)) return fallback();
+        if (!File.Exists(path) && !BackAgain(path)) return LastGood<T>(path) is { } last ? last : fallback();
         try
         {
             return JsonSerializer.Deserialize<T>(ReadWithRetry(path), Options) ?? fallback();
@@ -95,6 +95,29 @@ internal static class JsonFile
             StoreNotices.Add($"{Path.GetFileName(path)} could not be read ({ex.Message}). It is left as it is, and changes to it are not saved until VeraXfer starts again.");
         }
         return fallback();
+    }
+
+    /// <summary>A save by another VeraXfer process swaps the files, and for a moment only the .bak is there: a short wait, then the answer.</summary>
+    private static bool BackAgain(string path)
+    {
+        for (var i = 0; i < 5 && File.Exists(path + ".bak"); i++)
+        {
+            if (File.Exists(path)) return true;
+            Thread.Sleep(100);
+        }
+        return File.Exists(path);
+    }
+
+    /// <summary>The file is gone but its .bak isn't: a save was cut off half-way (a power cut, a virus scanner), so the copy is used and said.</summary>
+    private static T? LastGood<T>(string path)
+    {
+        try
+        {
+            if (!File.Exists(path + ".bak") || JsonSerializer.Deserialize<T>(ReadWithRetry(path + ".bak"), Options) is not { } good) return default;
+            StoreNotices.Add($"{Path.GetFileName(path)} was missing. The last good copy was restored; the newest change may not be in it.");
+            return good;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { return default; }
     }
 
     /// <summary>Files that could not be read at load time: never overwritten by this run.</summary>
@@ -208,6 +231,8 @@ public sealed class WindowPlacement
     public int Height { get; set; }
     public bool Maximized { get; set; }
     public string? Section { get; set; }
+    /// <summary>The details beside the transfers were closed.</summary>
+    public bool DetailsClosed { get; set; }
 }
 
 public sealed class Settings
@@ -434,11 +459,14 @@ public sealed class HistoryStore
             JsonFile.Exclusive(AppPaths.History, () =>
             {
                 var current = JsonFile.ReadQuiet<List<TransferRecord>>(AppPaths.History) ?? _records.ToList();
+                /* Records an earlier save couldn't write go in first, so removing them works too. */
+                foreach (var late in _pending) Put(current, late);
                 change(current);
                 Trim(current);
                 /* Memory never claims a write that did not happen: it changes only after the save. */
-                if (!JsonFile.Save(AppPaths.History, current))
+                if (!SaveWithRetry(current))
                     throw new IOException("History could not be read when VeraXfer started, so nothing is written to it until VeraXfer starts again.");
+                _pending.Clear();
                 _records.Clear();
                 _records.AddRange(current);
                 return 0;
@@ -464,11 +492,37 @@ public sealed class HistoryStore
         }
     }
 
-    public void Upsert(TransferRecord record) => Change(list =>
+    /// <summary>Records not written yet because the file was held by another program: the next change writes them too.</summary>
+    private readonly List<TransferRecord> _pending = new();
+
+    private static void Put(List<TransferRecord> list, TransferRecord record)
     {
         var i = list.FindIndex(r => r.Id == record.Id);
         if (i >= 0) list[i] = record; else list.Add(record);
-    });
+    }
+
+    /// <summary>A virus scanner or a backup may hold the file for a moment: tried for about a second.</summary>
+    private static bool SaveWithRetry(List<TransferRecord> records)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try { return JsonFile.Save(AppPaths.History, records); }
+            catch (Exception ex) when (attempt < 5 && ex is IOException or UnauthorizedAccessException) { Thread.Sleep(200); }
+        }
+    }
+
+    public void Upsert(TransferRecord record)
+    {
+        lock (_lock) Put(_pending, record);
+        Change(_ => { });
+    }
+
+    /// <summary>One more try for records that couldn't be written; nothing to do when there are none.</summary>
+    internal void SavePending()
+    {
+        lock (_lock) if (_pending.Count == 0) return;
+        Change(_ => { });
+    }
 
     /// <summary>Deletes these records from History for good. Files on disk are not touched.</summary>
     public int Remove(IEnumerable<Guid> ids)
@@ -506,6 +560,10 @@ public sealed class HistoryStore
         started = r.Started,
         finished = r.Finished,
         durationSeconds = Math.Max(0, (int)(r.Finished - r.Started).TotalSeconds),
-        deliveries = r.Deliveries,
+        /* Named one by one: the command run after a delivery and what it printed can hold secrets, and a receipt is handed to others. */
+        deliveries = r.Deliveries.Select(d => new
+        {
+            d.Destination, d.RemotePath, d.Outcome, d.Verification, d.AtomicPublish, d.BackupPath, d.Protocol, d.HostKey, d.Attempts, d.At, d.ReusedBlocks,
+        }).ToList(),
     }, JsonFile.Options);
 }

@@ -35,8 +35,8 @@ public static class HashVerifier
     private const int MaxSidecarBytes = 1_000_000;
 
     /// <summary>
-    /// Hashes the file once, on a low-priority background thread so a 10 GB hash
-    /// never makes the PC feel slow. With no trusted expected hash the result is NotChecked
+    /// Hashes the file once, on one thread of its own, so a 10 GB hash leaves the other processor cores free. Not at low
+    /// priority: on a busy PC Windows then gives it almost no time, and 64 MB took over a minute instead of two seconds. With no trusted expected hash the result is NotChecked
     /// (the hash is still recorded for History and receipts).
     /// </summary>
     public static Task<VerificationResult> VerifyAsync(string path, string? expectedSha256, CancellationToken ct,
@@ -45,7 +45,8 @@ public static class HashVerifier
         return Task.Factory.StartNew(() =>
         {
             var previous = Thread.CurrentThread.Priority;
-            Thread.CurrentThread.Priority = ThreadPriority.Lowest;
+            /* With one or two cores it does step back a little. */
+            if (Environment.ProcessorCount <= 2) Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
             try
             {
                 var expected = expectedSha256?.Trim().ToLowerInvariant();

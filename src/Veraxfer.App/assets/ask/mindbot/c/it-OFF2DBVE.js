@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var i={italian:["of or pertaining to or characteristic of Italy or its people or culture or"],italicize:["print in italics"],itch:["scrape or rub as if to relieve itching"],item:["also"],itemize:["specify individually"]};export{i as default};

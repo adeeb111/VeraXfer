@@ -110,7 +110,7 @@ public static class FlowFiles
     /// A download through VeraXfer's queue: it shows in Transfers, uses every link, and goes on where it stopped. Stopping the
     /// flow pauses it; running the step again takes the same one up.
     /// </summary>
-    public static Func<DownloadRequest, Action<double?, string>, CancellationToken, Task<string>> Through(JobManager manager) => async (request, say, ct) =>
+    public static Func<DownloadRequest, Action<double?, string>, CancellationToken, Task<FlowFetched>> Through(JobManager manager) => async (request, say, ct) =>
     {
         var job = manager.Jobs.FirstOrDefault(j => j.Kind == JobKind.Download && j.Request is { } r && r.Url == request.Url
             && string.Equals(r.OutputFolder, request.OutputFolder, StringComparison.OrdinalIgnoreCase) && j.State != JobState.Completed);
@@ -122,8 +122,9 @@ public static class FlowFiles
             if (job.Removed) throw new InvalidOperationException("The download was removed from Transfers.");
             switch (job.State)
             {
-                case JobState.Completed when job.LocalPath is { } path: return path;
-                case JobState.VerificationFailed: throw new InvalidDataException("The download doesn't match its SHA-256.");
+                case JobState.Completed when job.LocalPath is { } path: return new FlowFetched(path, job.Verification);
+                case JobState.VerificationFailed:
+                    throw new InvalidDataException(job.Verification?.State == VerificationState.VerificationFailed || job.Error == null ? "The download doesn't match its SHA-256." : job.Error);
                 case JobState.Failed: throw new IOException(job.Error ?? "The download failed.");
                 default:
                     say(job.TotalBytes is > 0 and var all ? Math.Min(1, job.ProgressBytes / (double)all) : null,
@@ -131,7 +132,17 @@ public static class FlowFiles
                     break;
             }
             try { await Task.Delay(250, ct).ConfigureAwait(false); }
-            catch (OperationCanceledException) { manager.Pause(job); throw; }
+            catch (OperationCanceledException)
+            {
+                manager.Pause(job);
+                /* Until it has let go of its files: gone on with sooner, the step would find it still stopping, and then wait for a paused download. */
+                if (job.Running is { } stopping)
+                {
+                    try { await stopping.WaitAsync(TimeSpan.FromSeconds(15), CancellationToken.None).ConfigureAwait(false); }
+                    catch (Exception) { /* Slow to stop, or it ended badly: either way the flow stops now. */ }
+                }
+                throw;
+            }
         }
     };
 }

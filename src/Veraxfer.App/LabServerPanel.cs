@@ -75,12 +75,13 @@ internal sealed class LabServerPanel : Panel
         _state.Set("Off", Theme.Muted, Theme.RowLine, null);
 
         /* Left: how it serves. */
-        var settings = new Panel { Dock = DockStyle.Left, Width = 440, BackColor = Theme.Surface, Padding = new Padding(14, 10, 14, 8) };
+        var settings = new Panel { Dock = DockStyle.Left, Width = LogicalToDeviceUnits(440), BackColor = Theme.Surface, AutoScroll = true };
+        _start.Size = new Size(Math.Max(LogicalToDeviceUnits(96), _start.PreferredWidthFor()), LogicalToDeviceUnits(34));
         settings.Paint += (_, e) => { using var p = new Pen(Theme.Border); e.Graphics.DrawLine(p, settings.Width - 1, 0, settings.Width - 1, settings.Height); };
-        var copyDhcp = new PillButton { Text = "Copy DHCP lines", Height = 30, IconGlyph = Glyph.Copy, BackColor = Theme.Surface };
+        var copyDhcp = new PillButton { Text = "Copy DHCP lines", Height = LogicalToDeviceUnits(30), IconGlyph = Glyph.Copy, BackColor = Theme.Surface };
         copyDhcp.Width = copyDhcp.PreferredWidthFor();
         _tips.SetToolTip(copyDhcp, "Options 66 and 67 for the selected file, for zero-touch provisioning.");
-        copyDhcp.Click += (_, _) => { if (Ztp() is { } lines && Ui.TrySetClipboard(lines)) _status.Text = "DHCP lines copied."; };
+        copyDhcp.Click += (_, _) => { if (Ztp() is { } lines) _status.Text = Ui.TrySetClipboard(lines) ? "DHCP lines copied." : Ui.ClipboardBusy; };
         _start.Click += async (_, _) =>
         {
             /* One start or stop at a time: a second click while stopping never starts a new server. */
@@ -98,16 +99,18 @@ internal sealed class LabServerPanel : Panel
         {
             _state, _start, serveOn, _adapter, protocol, _tftp, _tftpPort, _http, _httpPort, stops, _duration, copyDhcp, onlyFrom, _onlyFrom, _status,
         });
-        settings.Resize += (_, _) =>
+        void LaySettings()
         {
             /* Laid out from the controls' real sizes at this screen's scaling, row by row, so nothing overlaps at 125% or 150%. */
             int P(int v) => (int)Math.Round(v * DeviceDpi / 96f);
             var left = P(14);
-            var w = settings.Width - 2 * left;
+            var w = settings.ClientSize.Width - 2 * left;
+            /* A short panel scrolls: everything is placed from where it is scrolled to. */
+            var top = settings.AutoScrollPosition.Y;
             var col = left + new Control[] { serveOn, protocol, stops, onlyFrom }.Max(c => c.PreferredSize.Width) + P(12);
             var right = left + w;
-            _state.Location = new Point(left, P(14));
-            _start.Location = new Point(right - _start.Width, P(8));
+            _state.Location = new Point(left, top + P(14));
+            _start.Location = new Point(right - _start.Width, top + P(8));
             var y = Math.Max(_state.Bottom, _start.Bottom) + P(8);
             void Row(Control caption, int height) => caption.Location = new Point(left, y + (height - caption.PreferredSize.Height) / 2);
 
@@ -137,12 +140,14 @@ internal sealed class LabServerPanel : Panel
 
             var need = TextRenderer.MeasureText(_status.Text.Length > 0 ? _status.Text : "X", _status.Font, new Size(Math.Max(1, w), 0), TextFormatFlags.WordBreak).Height;
             _status.SetBounds(left, y, w, Math.Max(P(34), need + P(4)));
-        };
+        }
+        settings.ClientSizeChanged += (_, _) => LaySettings();
+        _status.TextChanged += (_, _) => LaySettings();
 
         /* Middle: the files it serves. */
-        var files = new Panel { Dock = DockStyle.Left, Width = 300, BackColor = Theme.Surface, Padding = new Padding(12, 8, 12, 6) };
+        var files = new Panel { Dock = DockStyle.Left, Width = LogicalToDeviceUnits(300), BackColor = Theme.Surface, Padding = new Padding(12, 8, 12, 6) };
         files.Paint += (_, e) => { using var p = new Pen(Theme.Border); e.Graphics.DrawLine(p, files.Width - 1, 0, files.Width - 1, files.Height); };
-        var filesHead = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = Theme.Surface };
+        var filesHead = new Panel { Dock = DockStyle.Top, Height = LogicalToDeviceUnits(30), BackColor = Theme.Surface };
         _add = new LinkLabel { Text = "Add…", AutoSize = true, LinkColor = Theme.AccentHover, LinkBehavior = LinkBehavior.HoverUnderline, Font = Theme.BodyStrong, BackColor = Theme.Surface };
         _remove = new LinkLabel { Text = "Remove", AutoSize = true, LinkColor = Theme.Muted, LinkBehavior = LinkBehavior.HoverUnderline, Font = Theme.BodyStrong, BackColor = Theme.Surface };
         var add = _add;
@@ -168,7 +173,7 @@ internal sealed class LabServerPanel : Panel
 
         /* Right: who fetched what. */
         var log = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(12, 8, 12, 6) };
-        var logHead = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = Theme.Surface };
+        var logHead = new Panel { Dock = DockStyle.Top, Height = LogicalToDeviceUnits(30), BackColor = Theme.Surface };
         var saveLog = new LinkLabel { Text = "Save log", AutoSize = true, LinkColor = Theme.AccentHover, LinkBehavior = LinkBehavior.HoverUnderline, Font = Theme.BodyStrong, BackColor = Theme.Surface };
         saveLog.LinkClicked += (_, _) => SaveLog();
         var fetches = Caption("FETCHES");
@@ -356,7 +361,8 @@ internal sealed class LabServerPanel : Panel
     /// <summary>Options 66 and 67 for the chosen file: HTTP when only HTTP is on, else TFTP.</summary>
     private string? Ztp()
     {
-        if (SelectedFile() is not { } f || _adapter.SelectedItem is not AdapterChoice a) { _status.Text = "Add a file first."; return null; }
+        if (SelectedFile() is not { } f) { _status.Text = "Add a file first."; return null; }
+        if (_adapter.SelectedItem is not AdapterChoice a) { _status.Text = "Choose the adapter to serve on first."; return null; }
         var http = _http.Checked && !_tftp.Checked;
         try { return ZtpHints.DhcpdLines(a.Address, f.Name, http, (int)_httpPort.Value); }
         catch (ArgumentException ex) { _status.Text = ex.Message; return null; }

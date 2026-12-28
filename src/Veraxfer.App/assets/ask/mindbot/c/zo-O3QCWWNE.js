@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var o={zone:["regulate housing in; of certain areas of towns","separate or apportion into sections"],zoom:["move along very quickly","move with a low humming noise"]};export{o as default};

@@ -29,10 +29,11 @@ internal sealed partial class ExplorerView
         _remote.SelectedIndexChanged += (_, _) => Soon(ref _remoteFooterQueued, () => { _remoteFooterQueued = false; RemoteFooter(); });
         _local.ShowItemToolTips = _remote.ShowItemToolTips = true;
         _remote.KeyDown += async (_, e) => await RemoteKeyAsync(e);
+        /* Windows gives up on a menu that was empty when it was asked for: these are filled just then, so it is told. */
         _local.ContextMenuStrip = new ContextMenuStrip();
-        _local.ContextMenuStrip.Opening += (_, _) => BuildLocalMenu(_local.ContextMenuStrip);
+        _local.ContextMenuStrip.Opening += (_, e) => { BuildLocalMenu(_local.ContextMenuStrip); e.Cancel = _local.ContextMenuStrip.Items.Count == 0; };
         _remote.ContextMenuStrip = new ContextMenuStrip();
-        _remote.ContextMenuStrip.Opening += (_, _) => BuildRemoteMenu(_remote.ContextMenuStrip);
+        _remote.ContextMenuStrip.Opening += (_, e) => { BuildRemoteMenu(_remote.ContextMenuStrip); e.Cancel = _remote.ContextMenuStrip.Items.Count == 0; };
         SetUpTabsAndFilters();
     }
 
@@ -110,6 +111,11 @@ internal sealed partial class ExplorerView
         if (sel.Count > 0) text += $" · {sel.Count} selected" + (sel.Where(e => !e.IsDirectory).Sum(e => e.Size) is > 0 and var bytes ? $" ({TransferRow.Format(bytes)})" : "");
         if (_target != null && _tabs[_tab].Caps?.FreeBytes is { } free) text += $" · {TransferRow.Format(free)} free";
         _remoteFooter.Text = text;
+        /* In the empty list itself, where people look: what to do, what it is doing, or why it didn't work. */
+        var problem = _tabs[_tab].Problem;
+        _remoteHint.Text = problem ?? (_profile == null ? "Type a server above and press Connect, or pick one from Saved." : $"Connecting to {_profile.Name}…");
+        _remoteHint.ForeColor = problem == null ? Theme.Muted : Theme.Failure;
+        _remoteHint.Visible = _target == null;
     }
 
     private List<FileSystemInfo> LocalSelection() => _local.SelectedItems.Cast<ListViewItem>().Select(i => i.Tag).OfType<FileSystemInfo>().ToList();
@@ -121,7 +127,7 @@ internal sealed partial class ExplorerView
         {
             case Keys.F2: RenameLocal(); break;
             case Keys.Delete: DeleteLocal(); break;
-            case Keys.F5: LoadLocal(_localPath.Text); break;
+            case Keys.F5: LoadLocal(LocalFolder); break;
             case Keys.F7: NewLocalFolder(); break;
             case Keys.Back: LocalUp(); break;
             case Keys.Enter: if (LocalSelection() is [DirectoryInfo d]) LoadLocal(d.FullName); break;
@@ -141,12 +147,12 @@ internal sealed partial class ExplorerView
         }
         if (sel.Count > 0) menu.Items.Add("Upload →", null, async (_, _) => await UploadAsync(sel));
         if (sel.Count == 1) menu.Items.Add(Item("Rename", "F2", RenameLocal));
-        if (sel.Count > 0) menu.Items.Add(Item("Delete (Recycle Bin)", "Del", DeleteLocal));
+        if (sel.Count > 0) menu.Items.Add(Item(sel.All(HasRecycleBin) ? "Delete (Recycle Bin)" : "Delete permanently…", "Del", DeleteLocal));
         menu.Items.Add(Item("New folder", "F7", NewLocalFolder));
-        if (sel.Count > 0) menu.Items.Add("Copy path", null, (_, _) => Ui.TrySetClipboard(string.Join(Environment.NewLine, sel.Select(s => s.FullName))));
+        if (sel.Count > 0) menu.Items.Add("Copy path", null, (_, _) => CopyPaths(sel.Select(s => s.FullName)));
         if (sel is [FileInfo file]) menu.Items.Add("Show in File Explorer", null, (_, _) => Shell.Reveal(file.FullName));
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(Item("Refresh", "F5", () => LoadLocal(_localPath.Text)));
+        menu.Items.Add(Item("Refresh", "F5", () => LoadLocal(LocalFolder)));
         menu.Items.Add(HiddenToggle());
     }
 
@@ -171,33 +177,75 @@ internal sealed partial class ExplorerView
                 else File.Move(item.FullName, to);
             }
             else if (item is DirectoryInfo) Directory.Move(item.FullName, to); else File.Move(item.FullName, to);
-            LoadLocal(_localPath.Text);
+            LoadLocal(LocalFolder);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { _status.Text = ex.Message; }
     }
 
-    private void DeleteLocal()
+    private void CopyPaths(IEnumerable<string> paths) =>
+        _status.Text = Ui.TrySetClipboard(string.Join(Environment.NewLine, paths)) ? "Path copied." : Ui.ClipboardBusy;
+
+    /// <summary>Windows has a Recycle Bin for this PC's own drives only: on a network folder or a USB stick a delete is final.</summary>
+    private static bool HasRecycleBin(FileSystemInfo item)
+    {
+        var root = Path.GetPathRoot(item.FullName);
+        if (string.IsNullOrEmpty(root) || root.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+        try { return new DriveInfo(root).DriveType == DriveType.Fixed; }
+        catch (ArgumentException) { return false; }
+    }
+
+    private bool _deleting;
+
+    private async void DeleteLocal()
     {
         var sel = LocalSelection();
-        if (sel.Count == 0) return;
+        if (sel.Count == 0 || _deleting) return;
         var what = sel.Count == 1 ? sel[0].Name : $"{sel.Count} items";
-        if (MessageBox.Show(this, $"Move {what} to the Recycle Bin?", "Delete", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+        var recycle = sel.All(HasRecycleBin);
+        var answer = recycle
+            ? MessageBox.Show(this, $"Move {what} to the Recycle Bin?", "Delete", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2)
+            : MessageBox.Show(this, $"Delete {what} permanently?\n\nThis drive has no Recycle Bin, so this can't be undone.", "Delete", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+        if (answer != DialogResult.OK) return;
+        _deleting = true;
+        _status.Text = $"Deleting {what}…";
         try
         {
-            foreach (var i in sel)
+            await OnShellThread(() =>
             {
-                /* The Recycle Bin, so it can be restored; a link is removed as a link, never what it points to. */
-                if (i is DirectoryInfo && !LocalFiles.IsLink(i.FullName))
-                    Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(i.FullName, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-                else if (i is DirectoryInfo)
-                    /* A folder link or junction: only the link goes (not recursive), what it points to stays. */
-                    Directory.Delete(i.FullName);
-                else
-                    Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(i.FullName, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-            }
+                /* A folder with files in it goes only where it can come back. Looked at before anything is deleted. */
+                if (!recycle && sel.OfType<DirectoryInfo>().FirstOrDefault(d => !LocalFiles.IsLink(d.FullName) && d.EnumerateFileSystemInfos().Any()) is { } full)
+                    throw new IOException($"{full.Name} isn't empty and this drive has no Recycle Bin. Delete what is in it first. Nothing was deleted.");
+                foreach (var i in sel)
+                {
+                    /* The Recycle Bin, so it can be restored; a link is removed as a link, never what it points to. */
+                    if (i is DirectoryInfo && (!recycle || LocalFiles.IsLink(i.FullName))) Directory.Delete(i.FullName);
+                    else if (!recycle) File.Delete(i.FullName);
+                    else if (i is DirectoryInfo)
+                        Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(i.FullName, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                    else
+                        Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(i.FullName, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                }
+            });
+            if (!IsDisposed) _status.Text = recycle ? $"Moved {what} to the Recycle Bin." : $"Deleted {what}.";
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException) { _status.Text = ex.Message; }
-        LoadLocal(_localPath.Text);
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException) { if (!IsDisposed) _status.Text = ex.Message; }
+        finally { _deleting = false; }
+        if (!IsDisposed) LoadLocal(LocalFolder);
+    }
+
+    /// <summary>Runs work on a thread of its own, so a big folder never freezes the window. Windows' Recycle Bin needs the STA kind.</summary>
+    private static Task OnShellThread(Action work)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            /* Whatever went wrong is given to the caller, which says it. */
+            try { work(); done.SetResult(); }
+            catch (Exception ex) { done.SetException(ex); }
+        }) { IsBackground = true, Name = "Delete" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return done.Task;
     }
 
     private void NewLocalFolder()
@@ -206,10 +254,10 @@ internal sealed partial class ExplorerView
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         try
         {
-            var path = LocalNames.Inside(_localPath.Text, dlg.Value);
+            var path = LocalNames.Inside(LocalFolder, dlg.Value);
             if (Directory.Exists(path) || File.Exists(path)) throw new IOException($"{dlg.Value} already exists here.");
             Directory.CreateDirectory(path);
-            LoadLocal(_localPath.Text);
+            LoadLocal(LocalFolder);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { _status.Text = ex.Message; }
     }
@@ -244,9 +292,9 @@ internal sealed partial class ExplorerView
         {
             Keys.F2 => RenameRemoteAsync,
             Keys.Delete => DeleteRemoteAsync,
-            Keys.F5 => () => LoadRemoteAsync(_remotePath.Text),
+            Keys.F5 => () => LoadRemoteAsync(RemoteFolder),
             Keys.F7 => NewRemoteFolderAsync,
-            Keys.Back => () => LoadRemoteAsync(RemotePath.Folder(_remotePath.Text)),
+            Keys.Back => () => LoadRemoteAsync(RemotePath.Folder(RemoteFolder)),
             Keys.Enter => () => RemoteSelection() is [{ IsDirectory: true } d] ? LoadRemoteAsync(d.FullPath) : Task.CompletedTask,
             _ => null,
         };
@@ -271,11 +319,11 @@ internal sealed partial class ExplorerView
         if (sel.Count > 0) menu.Items.Add(Item("Delete (moved aside)", "Del", async () => await DeleteRemoteAsync()));
         menu.Items.Add(Item("New folder", "F7", async () => await NewRemoteFolderAsync()));
         if (sel is [var one] && _target is IRemotePermissions) menu.Items.Add("Permissions…", null, async (_, _) => await PermissionsAsync(one));
-        if (sel.Count > 0) menu.Items.Add("Copy path", null, (_, _) => Ui.TrySetClipboard(string.Join(Environment.NewLine, sel.Select(s => s.FullPath))));
+        if (sel.Count > 0) menu.Items.Add("Copy path", null, (_, _) => CopyPaths(sel.Select(s => s.FullPath)));
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(Item("Refresh", "F5", async () => await LoadRemoteAsync(_remotePath.Text)));
+        menu.Items.Add(Item("Refresh", "F5", async () => await LoadRemoteAsync(RemoteFolder)));
         menu.Items.Add(HiddenToggle());
-        menu.Items.Add("Clean up backups here…", null, (_, _) => { using var dlg = new CleanupDialog(_target, _remotePath.Text); dlg.ShowDialog(this); });
+        menu.Items.Add("Clean up backups here…", null, (_, _) => { using var dlg = new CleanupDialog(_target, RemoteFolder); dlg.ShowDialog(this); });
         var abandoned = StagedUploads.Abandoned(_remoteItems, DateTime.Now, TimeSpan.FromDays(1));
         if (abandoned.Count > 0)
             menu.Items.Add($"Remove {abandoned.Count} unfinished upload{(abandoned.Count == 1 ? "" : "s")} here…", null, async (_, _) => await RemoveAbandonedAsync(abandoned));
@@ -315,8 +363,8 @@ internal sealed partial class ExplorerView
         if (sel.Count == 0) return;
         var what = sel.Count == 1 ? sel[0].Name : $"{sel.Count} items";
         if (MessageBox.Show(this, $"Delete {what}?\n\nThey're moved into {FolderSync.RemovedFolder} in this folder, so you can move them back. Clean up backups empties it for good.",
-                "Delete on server", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-        var folder = _remotePath.Text;
+                "Delete on server", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+        var folder = RemoteFolder;
         await RunRemoteAsync(async () =>
         {
             var batch = await RemoteFiles.MoveAsideAsync(_target, folder, sel, DateTime.UtcNow, CancellationToken.None);
@@ -329,7 +377,7 @@ internal sealed partial class ExplorerView
         if (_target == null) return;
         using var dlg = new NameDialog("New folder", "Name", "New folder");
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        var folder = _remotePath.Text;
+        var folder = RemoteFolder;
         await RunRemoteAsync(async () => { await RemoteFiles.NewFolderAsync(_target, folder, dlg.Value, CancellationToken.None); return $"Made {dlg.Value}."; });
     }
 
@@ -382,7 +430,7 @@ internal sealed partial class ExplorerView
     {
         var menu = Ui.OneShot();
         if (_profile is not { } p) { menu.Items.Add(new ToolStripMenuItem("Open a server first") { Enabled = false }); menu.Show(anchor, 0, anchor.Height); return; }
-        var here = _remotePath.Text;
+        var here = RemoteFolder;
         if (p.OneOffId != null)
             menu.Items.Add(new ToolStripMenuItem("Bookmarks are for saved servers (add it under Servers)") { Enabled = false });
         else if (_target != null && here.Length > 0 && !p.Bookmarks.Contains(here))
@@ -404,9 +452,9 @@ internal sealed partial class ExplorerView
     private void LocalUp()
     {
         DirectoryInfo? parent = null;
-        try { if (!string.IsNullOrWhiteSpace(_localPath.Text)) parent = Directory.GetParent(_localPath.Text.Trim()); }
+        try { if (!string.IsNullOrWhiteSpace(LocalFolder)) parent = Directory.GetParent(LocalFolder.Trim()); }
         catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException or System.Security.SecurityException) { }
         if (parent != null) LoadLocal(parent.FullName);
-        else if (string.IsNullOrWhiteSpace(_localPath.Text) || !Directory.Exists(_localPath.Text)) LoadLocal(AppPaths.DefaultDownloads);
+        else if (string.IsNullOrWhiteSpace(LocalFolder) || !Directory.Exists(LocalFolder)) LoadLocal(AppPaths.DefaultDownloads);
     }
 }

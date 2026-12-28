@@ -160,6 +160,8 @@ internal sealed class FlowCanvas : ScrollableControl
 
         var (mark, colour) = record?.State switch
         {
+            StepState.Done when record!.IsUndone => (Glyph.Refresh, Theme.Warning),
+            StepState.Done when record!.Added.ToArray().Any(f => f.Unchecked) => (Glyph.Check, Theme.Warning),
             StepState.Done => (Glyph.Check, Theme.Success), StepState.Failed => (Glyph.Cancel, Theme.Failure),
             StepState.Running => (step.Kind == FlowKind.Approval ? Glyph.Question : Glyph.Sync, Theme.Accent), _ => ("", Theme.Muted),
         };

@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var a={yacht:["travel in a yacht"],yak:["talk profusely"],yank:["pull, or move with a sudden movement"],yap:["bark in a high-pitched tone"],yarn:["tell or spin a yarn"],yawn:["utter a yawn, as from lack of oxygen or when one is tired"]};export{a as default};

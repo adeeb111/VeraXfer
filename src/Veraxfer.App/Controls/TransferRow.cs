@@ -63,8 +63,10 @@ internal static class TransferText
             JobState.Paused when d?.CanResume == false => "Resume starts over (the server can't continue)",
             JobState.Paused => total > 0 ? $"{TransferRow.Format(done)} of {TransferRow.Format(total)}" : source,
             JobState.Completed => Checked(job) ?? (targets.Length > 0 ? $"To {targets}" : source),
-            JobState.PartlyDelivered => "Some servers failed · Resume retries those",
-            JobState.VerificationFailed => "SHA-256 doesn't match · kept as .part, not delivered",
+            JobState.PartlyDelivered => "Some servers failed · Send the rest goes to those only",
+            JobState.VerificationFailed when job.Verification?.State == VerificationState.VerificationFailed => "SHA-256 doesn't match · kept as .part, not delivered",
+            /* Held back for another reason: no SHA-256 to check, or another signer. */
+            JobState.VerificationFailed => job.Error ?? "Held back, not delivered",
             JobState.Failed => job.Error ?? "Failed",
             _ => "",
         };
@@ -146,12 +148,24 @@ internal static class TransferActions
         else if (job.State != JobState.Completed) manager.Resume(job);
     }
 
-    /// <summary>Pause, Resume, Download again, or nothing for a finished transfer.</summary>
+    /// <summary>The button on its row: pauses, goes on, or puts right what stopped it.</summary>
+    public static void Toggle(JobManager manager, TransferJob job, TransferHandlers? h)
+    {
+        /* The old link would only be refused again. */
+        if (job.LinkExpired && h != null) h.AwaitRefresh(job);
+        else TogglePause(manager, job);
+    }
+
+    /// <summary>Pause, Resume, what puts a stopped one right, or nothing for a finished transfer.</summary>
     public static string? ToggleText(TransferJob job) => job.State switch
     {
         JobState.Running or JobState.Delivering or JobState.Queued => "Pause",
         JobState.Completed => null,
-        JobState.VerificationFailed => "Download again",
+        JobState.Failed when job.LinkExpired => "Refresh link",
+        /* The file itself was wrong, so it is fetched (or sent) anew; after a partly sent one only the servers without it get it. */
+        JobState.VerificationFailed => job.Kind == JobKind.Upload ? "Send again" : "Download again",
+        JobState.PartlyDelivered => "Send the rest",
+        JobState.Failed => "Retry",
         _ => "Resume",
     };
 
@@ -159,12 +173,18 @@ internal static class TransferActions
     {
         var menu = Ui.OneShot();
         if (ToggleText(job) is { } toggle)
-            menu.Items.Add(toggle, null, (_, _) => { TogglePause(manager, job); h.Changed(); });
+            menu.Items.Add(toggle, null, (_, _) => { Toggle(manager, job, h); h.Changed(); });
+        if (job.LinkExpired) menu.Items.Add("Retry with the old link", null, (_, _) => { TogglePause(manager, job); h.Changed(); });
         menu.Items.Add("What's happening", null, (_, _) => h.Inspect(job));
-        if (job.LocalPath != null && File.Exists(job.LocalPath))
-            menu.Items.Add("Show in folder", null, (_, _) => Shell.Reveal(job.LocalPath));
-        if (job.LocalSha256 != null)
-            menu.Items.Add("Copy SHA-256", null, (_, _) => Ui.TrySetClipboard(job.LocalSha256));
+        /* Looked for when pressed, off the window's thread: a sleeping share would hold the menu back for seconds. */
+        if (job.LocalPath is { } file)
+            menu.Items.Add("Show in folder", null, async (_, _) =>
+            {
+                if (await Task.Run(() => File.Exists(file))) Shell.Reveal(file);
+                else if (!owner.IsDisposed) MessageBox.Show(owner, "The file isn't there any more.", "VeraXfer");
+            });
+        if (job.LocalSha256 is { } sha)
+            menu.Items.Add("Copy SHA-256", null, (_, _) => { if (!Ui.TrySetClipboard(sha)) MessageBox.Show(owner, Ui.ClipboardBusy, "VeraXfer"); });
         if (job.State == JobState.Queued)
         {
             menu.Items.Add(new ToolStripSeparator());
@@ -175,8 +195,8 @@ internal static class TransferActions
         if (job.Kind == JobKind.Download && job.State is JobState.Failed or JobState.Paused)
             menu.Items.Add(job.LinkExpired ? "Continue with copied link" : "Continue with a new link (copied)", null,
                 (_, _) => { ContinueWithCopiedLink(owner, manager, job); h.Changed(); });
-        if (job.Kind == JobKind.Download && job.State is not (JobState.Completed or JobState.PartlyDelivered or JobState.Delivering))
-            menu.Items.Add("Refresh address…", null, (_, _) =>
+        if (job.Kind == JobKind.Download && !job.LinkExpired && job.State is not (JobState.Completed or JobState.PartlyDelivered or JobState.Delivering))
+            menu.Items.Add("Refresh link…", null, (_, _) =>
             {
                 /* Stopped first, so the fresh link continues it from where it got to. */
                 if (job.State is JobState.Running or JobState.Queued) manager.Pause(job);
@@ -186,7 +206,15 @@ internal static class TransferActions
             menu.Items.Add("Transfer Doctor…", null, (_, _) => h.Doctor(job));
         menu.Items.Add(new ToolStripSeparator());
         var removeText = JobManager.Leftovers(job).Count > 0 ? "Remove and delete the unfinished file" : "Remove from list";
-        menu.Items.Add(removeText, null, (_, _) => { manager.Remove(job); h.Changed(); });
+        menu.Items.Add(removeText, null, (_, _) =>
+        {
+            /* Hours of a download can be in that file: asked first, once something has arrived. */
+            if (JobManager.Leftovers(job).Count > 0 && TransferText.Progress(job).Done is > 0 and var arrived
+                && MessageBox.Show(owner, $"Remove {job.DisplayName} and delete the {TransferRow.Format(arrived)} already downloaded?\n\nThis can't be undone.", "Remove transfer",
+                    MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            manager.Remove(job);
+            h.Changed();
+        });
         return menu;
     }
 

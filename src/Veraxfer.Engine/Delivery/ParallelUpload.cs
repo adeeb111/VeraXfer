@@ -68,7 +68,8 @@ public sealed class UploadRecord
 
     public static UploadRecord LoadOrNew(string key, long size, long pieceSize)
     {
-        var r = JsonFile.LoadOr(PathOf(key), () => new UploadRecord());
+        /* Never from a .bak alone: that one belongs to an upload that is over. */
+        var r = File.Exists(PathOf(key)) ? JsonFile.LoadOr(PathOf(key), () => new UploadRecord()) : new UploadRecord();
         if (r.Key != key || r.Size != size || r.PieceSize != pieceSize) r = new UploadRecord { Key = key, Size = size, PieceSize = pieceSize };
         return r;
     }
@@ -81,7 +82,8 @@ public sealed class UploadRecord
 
     public void Delete()
     {
-        try { File.Delete(PathOf(Key)); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        foreach (var f in new[] { PathOf(Key), PathOf(Key) + ".bak" })
+            try { File.Delete(f); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 }
 
@@ -333,10 +335,11 @@ public static class StagedUploads
         var folder = Path.Combine(AppPaths.Root, "uploads");
         if (!Directory.Exists(folder)) return 0;
         var removed = 0;
-        foreach (var f in new DirectoryInfo(folder).EnumerateFiles("*.json"))
+        foreach (var f in new DirectoryInfo(folder).EnumerateFiles().Where(f => f.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || f.Name.EndsWith(".json.bak", StringComparison.OrdinalIgnoreCase)))
         {
             if (DateTime.UtcNow - f.LastWriteTimeUtc <= olderThan) continue;
-            try { f.Delete(); removed++; }
+            /* A record and its .bak are one upload. */
+            try { f.Delete(); if (f.Extension != ".bak") removed++; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
         return removed;

@@ -31,6 +31,7 @@ public sealed class DeliveryTests : IDisposable
         {
             Name = "ci-" + protocol, Protocol = protocol, Host = host, Port = int.Parse(Env("VX_SFTP_PORT") ?? "22"),
             Username = Env("VX_SFTP_USER")!, RemoteFolder = Env("VX_SFTP_FOLDER") ?? folder, MinimumCheck = RemoteCheckLevel.Verified,
+            Auth = Env("VX_SFTP_KEY") is { Length: > 0 } ? AuthMethod.PrivateKey : AuthMethod.Password, KeyPath = Env("VX_SFTP_KEY"),
         };
         _secrets.Set(p.SecretKey, Env("VX_SFTP_PASSWORD"));
         return p;
@@ -59,6 +60,13 @@ public sealed class DeliveryTests : IDisposable
     {
         if (Sftp() is not { } p) return;
         var keys = TrustingStore();
+        /* A part file somebody else's interrupted upload left to continue from is not this test's. */
+        var before = new HashSet<string>(StringComparer.Ordinal);
+        await using (var look = DeliveryTargets.Factory(_secrets, keys)(p))
+        {
+            await look.PreflightAsync(0, CancellationToken.None);
+            foreach (var e in await look.ListAsync(p.RemoteFolder, CancellationToken.None)) before.Add(e.Name);
+        }
         var (path, sha) = LocalFile($"firmware-{Guid.NewGuid():N}.bin");
 
         var first = await Deliver(p, path, sha, keys);
@@ -79,7 +87,7 @@ public sealed class DeliveryTests : IDisposable
         await t.PreflightAsync(0, CancellationToken.None);
         Assert.Equal(newSha, await t.RemoteSha256Async(first.RemotePath!, CancellationToken.None));
         Assert.True(await t.ExistsAsync(replaced.BackupPath!, CancellationToken.None));
-        var leftovers = (await t.ListAsync(p.RemoteFolder, CancellationToken.None)).Where(e => e.Name.StartsWith(".vx-")).ToList();
+        var leftovers = (await t.ListAsync(p.RemoteFolder, CancellationToken.None)).Where(e => e.Name.StartsWith(".vx-") && !before.Contains(e.Name)).ToList();
         Assert.Empty(leftovers); /* no staged or probe files left behind */
     }
 

@@ -9,6 +9,7 @@ namespace Veraxfer.App;
 internal sealed class RecipesDialog : Form
 {
     private readonly JobManager _manager;
+    private readonly Action _enable;
     private readonly ListView _list = Ui.List(("Name", 150), ("Save to", 200), ("SHA-256", 90), ("Deliver to", 200), ("Backup", 110));
 
     public RecipesDialog(JobManager manager)
@@ -32,7 +33,10 @@ internal sealed class RecipesDialog : Form
         remove.Click += (_, _) =>
         {
             if (Selected() is not { } r) return;
-            if (MessageBox.Show(this, $"Remove the recipe {r.Name}?", "Remove recipe", MessageBoxButtons.YesNo,
+            /* A watched folder without its recipe delivers nothing any more: said before it goes. */
+            var folders = _manager.Settings.WatchFolders.Where(w => string.Equals(w.Recipe, r.Name, StringComparison.OrdinalIgnoreCase)).Select(w => w.Folder).ToList();
+            var used = folders.Count == 0 ? "" : $"\n\nWatched folders that use it will stop delivering:\n{string.Join("\n", folders)}";
+            if (MessageBox.Show(this, $"Remove the recipe {r.Name}?" + used, "Remove recipe", MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             _manager.Settings.Recipes.Remove(r);
             if (string.Equals(_manager.Settings.BrowserRecipe, r.Name, StringComparison.OrdinalIgnoreCase)) _manager.Settings.BrowserRecipe = null;
@@ -44,6 +48,7 @@ internal sealed class RecipesDialog : Form
         var export = Ui.Button("Export…", width: 90, icon: Glyph.Upload);
         var import = Ui.Button("Import…", width: 90, icon: Glyph.Import);
         Ui.Tip(export, "Save the selected recipe (or all) with the servers they use. No passwords or keys are included.");
+        _enable = Ui.OnSelection(_list, edit, remove);
         export.Click += (_, _) => Export();
         import.Click += (_, _) => Import();
         var buttons = Ui.Row();
@@ -69,6 +74,7 @@ internal sealed class RecipesDialog : Form
                 r.Destinations.Count == 0 ? "-" : string.Join(", ", r.Destinations),
                 r.KeepBackup switch { true => "Always", false => "Never", _ => "Server's setting" },
             }) { Tag = r });
+        _enable();
     }
 
     private void Export()
@@ -141,7 +147,7 @@ internal sealed class RecipeDialog : FormDialog
         _folder = FolderField("Save to", existing?.Folder ?? "");
         _folder.PlaceholderText = "Empty: the folder chosen when adding";
         _requireHash = Field("", new CheckBox { Text = "Deliver only if it matches a SHA-256", Checked = existing?.RequireSha256 ?? false, AutoSize = true });
-        Ui.Tip(_requireHash, "The SHA-256 can come from the publisher's .sha256 file, an imported list, or one you paste.");
+        Ui.Tip(_requireHash, "Paste the SHA-256 or import a list. One from the same site as the file doesn't count.");
         _deliver = Field("Deliver to", new CheckedListBox { Height = 110, CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle });
         foreach (var d in manager.Settings.Destinations)
             _deliver.Items.Add(d.Name, existing?.Destinations.Contains(d.Name, StringComparer.OrdinalIgnoreCase) == true);
@@ -186,6 +192,9 @@ internal sealed class RecipeDialog : FormDialog
         /* Renaming keeps the browser choice pointing at it. */
         if (_existing != null && string.Equals(_manager.Settings.BrowserRecipe, oldName, StringComparison.OrdinalIgnoreCase))
             _manager.Settings.BrowserRecipe = name;
+        /* And so do the watch folders that use it. */
+        if (_existing != null)
+            foreach (var w in _manager.Settings.WatchFolders.Where(w => string.Equals(w.Recipe, oldName, StringComparison.OrdinalIgnoreCase))) w.Recipe = name;
         Recipe = r;
         return true;
     }

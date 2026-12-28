@@ -41,12 +41,15 @@ internal sealed class AppsDialog : FormDialog
         var add = Ui.Button("Add this app", width: 140);
         add.Margin = new Padding(0, 2, 0, 4);
         Field("", add);
+        _list.SelectedIndexChanged += (_, _) => remove.Enabled = _list.SelectedIndex >= 0;
+        remove.Enabled = false;
         Draw();
         remove.Click += (_, _) =>
         {
             if (_list.SelectedIndex < 0) return;
             _apps.RemoveAt(_list.SelectedIndex);
             Draw();
+            remove.Enabled = _list.SelectedIndex >= 0;
         };
         add.Click += (_, _) =>
         {
@@ -55,6 +58,7 @@ internal sealed class AppsDialog : FormDialog
             _apps.Add(new AskApp { Name = _name.Text.Trim(), Program = _program.Text.Trim(), Arguments = _args.Text.Trim(), Access = _access.SelectedIndex == 1 ? "act" : "look" });
             _name.Text = _program.Text = _args.Text = "";
             Draw();
+            remove.Enabled = _list.SelectedIndex >= 0;
         };
     }
 

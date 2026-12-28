@@ -19,6 +19,13 @@ public class OneProgramTests
     [InlineData("QUEUE")]
     public void Commands_run_in_the_terminal(string first) => Assert.True(CommandLine.Handles(first));
 
+    [Fact]
+    public async Task A_mistyped_command_is_an_error()
+    {
+        Assert.True(CommandLine.Handles("gte"));
+        Assert.Equal(2, await CommandLine.RunAsync(new[] { "gte", "https://example.com/a.bin" }));
+    }
+
     [Theory]
     [InlineData("https://example.com/a.zip")]
     [InlineData("veraxfer://links")]

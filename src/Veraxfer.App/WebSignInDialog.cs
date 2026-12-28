@@ -57,6 +57,7 @@ internal sealed class WebSignInDialog : Form
         }
 
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 54, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(16, 10, 16, 10), BackColor = Theme.Background };
+        bottom.FitsButtons();
         var cancel = Ui.Button("Cancel", width: 90);
         cancel.DialogResult = DialogResult.Cancel;
         ok.Click += (_, _) => { if (_user.Text.Length > 0) DialogResult = DialogResult.OK; };

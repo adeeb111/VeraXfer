@@ -93,15 +93,20 @@ internal sealed partial class PageRenderer(Func<string, bool> mayBeLocal, Func<s
             {
                 var errors = p.StandardError.ReadToEndAsync(limit.Token);
                 var text = await ReadAsync(p.StandardOutput, limit.Token).ConfigureAwait(false);
-                await p.WaitForExitAsync(limit.Token).ConfigureAwait(false);
-                var said = await errors.ConfigureAwait(false);
-                if (text is not { Length: > 30 } || !text.Contains("</html>", StringComparison.OrdinalIgnoreCase)) return No($"the browser gave no page (exit {p.ExitCode}): {said[..Math.Min(said.Length, 600)]}");
+                if (text == null) return No("the page is too big");
+                if (!Whole(text))
+                {
+                    await p.WaitForExitAsync(limit.Token).ConfigureAwait(false);
+                    var said = await errors.ConfigureAwait(false);
+                    if (text.Length <= 30 || !text.Contains("</html>", StringComparison.OrdinalIgnoreCase)) return No($"the browser gave no page (exit {p.ExitCode}): {said[..Math.Min(said.Length, 600)]}");
+                }
                 return text.Contains("id=\"main-frame-error\"", StringComparison.Ordinal) ? No("the browser couldn't open the page") : text;
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return No("the browser took too long"); }
             finally
             {
-                try { if (!p.HasExited) p.Kill(entireProcessTree: true); }
+                /* Gone before the next page: the profile is one browser's at a time. */
+                try { if (!p.HasExited) { p.Kill(entireProcessTree: true); p.WaitForExit(5000); } }
                 catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
             }
         }
@@ -127,16 +132,29 @@ internal sealed partial class PageRenderer(Func<string, bool> mayBeLocal, Func<s
     }
 
     /// <summary>At most 32 MB: a page that writes itself without end is given up.</summary>
-    private static async Task<string?> ReadAsync(StreamReader from, CancellationToken ct)
+    private static bool Whole(string text) => text.Length > 30 && text.AsSpan().TrimEnd().EndsWith("</html>", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// What the browser prints, null when it is too much. Edge 159 stays open for half a minute after it printed the page, so
+    /// a page that ends, with nothing after it for a second, is taken as it is.
+    /// </summary>
+    internal static async Task<string?> ReadAsync(TextReader from, CancellationToken ct)
     {
         var b = new StringBuilder();
         var buffer = new char[1 << 15];
-        int n;
-        while ((n = await from.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        while (true)
         {
+            var next = from.ReadAsync(buffer.AsMemory(), ct).AsTask();
+            if (b.Length > 30 && Whole(b.ToString(Math.Max(0, b.Length - 64), Math.Min(64, b.Length)))
+                && await Task.WhenAny(next, Task.Delay(1000, ct)).ConfigureAwait(false) != next)
+            {
+                ct.ThrowIfCancellationRequested();
+                return b.ToString();
+            }
+            var n = await next.ConfigureAwait(false);
+            if (n == 0) return b.ToString();
             b.Append(buffer, 0, n);
             if (b.Length > 32 << 20) return null;
         }
-        return b.ToString();
     }
 }

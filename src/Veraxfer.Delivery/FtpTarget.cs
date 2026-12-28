@@ -64,6 +64,7 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
     public Task CreateFolderAsync(string remotePath, CancellationToken ct) => One(() => CreateFolderCore(remotePath, ct), ct);
     public Task DeleteEmptyFolderAsync(string remotePath, CancellationToken ct) => One(() => DeleteEmptyFolderCore(remotePath, ct), ct);
     public Task SetModeAsync(string remotePath, int mode, CancellationToken ct) => One(() => SetModeCore(remotePath, mode, ct), ct);
+    public Task<int?> GetModeAsync(string remotePath, CancellationToken ct) => One(() => GetModeCore(remotePath, ct), ct);
     public Task<IReadOnlyList<RemoteEntry>> ListAsync(string folder, CancellationToken ct) => One(() => ListCore(folder, ct), ct);
     public Task DownloadAsync(string remotePath, string localPath, IProgress<long>? progress, CancellationToken ct, long resumeFrom = 0) => One(() => DownloadCore(remotePath, localPath, progress, ct, resumeFrom), ct);
     public Task<DateTime?> RemoteModifiedAsync(string remotePath, CancellationToken ct) => One(() => RemoteModifiedCore(remotePath, ct), ct);
@@ -114,6 +115,8 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
             var password = _secrets.Obtain(Profile.SecretKey, $"Password for {Profile.Username}@{Profile.Host} ({Profile.Name})")
                            ?? throw new UnauthorizedAccessException($"No password for {Profile.Name}. VeraXfer asks for it only when someone is there to type it.");
             /* Not on the caller's thread: the way through another PC may still have to be opened. */
+            bool? answered = null;
+        again:
             var client = await Task.Run(() => NewClient(password), ct).ConfigureAwait(false);
             client.Config.ConnectTimeout = 20000;
             client.Config.ReadTimeout = 20000;              /* a server that stops answering cannot hold VeraXfer forever */
@@ -147,8 +150,11 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
                 var fingerprint = "TLS:" + e.Certificate.GetCertHashString(HashAlgorithmName.SHA256);
                 _certFingerprint = fingerprint;
                 // A publicly valid certificate passes; anything else must be approved once by the user.
-                e.Accept = e.PolicyErrors == System.Net.Security.SslPolicyErrors.None
-                           || _hostKeys.Check(Profile.KeyHost, Profile.Port, fingerprint);
+                e.Accept = e.PolicyErrors == System.Net.Security.SslPolicyErrors.None;
+                if (e.Accept) return;
+                var asks = _hostKeys.Known(Profile.KeyHost, Profile.Port) == null;
+                e.Accept = _hostKeys.Check(Profile.KeyHost, Profile.Port, fingerprint);
+                if (asks) answered = e.Accept;
             };
             try
             {
@@ -159,6 +165,14 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
                 client.Dispose();
                 _secrets.Reject(Profile.SecretKey);
                 throw new UnauthorizedAccessException($"Login to {Profile.Name} was refused. Check the user name and password.");
+            }
+            /* The server gave up while the question about its certificate was open. The yes counts, however long it took: once more, and
+               now nothing is asked. */
+            catch (Exception) when (answered == true && !ct.IsCancellationRequested)
+            {
+                client.Dispose();
+                answered = false;
+                goto again;
             }
             catch (System.Security.Authentication.AuthenticationException ex) when (Encrypted)
             {
@@ -264,14 +278,17 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
     private async Task<bool> PublishCore(string stagedPath, string finalPath, CancellationToken ct)
     {
         string? aside = null;
-        if (await Client.FileExists(finalPath, ct).ConfigureAwait(false))
-        {
-            aside = finalPath + ".vx-old-" + Guid.NewGuid().ToString("N")[..8];
-            if (!await Client.MoveFile(finalPath, aside, FtpRemoteExists.NoCheck, ct).ConfigureAwait(false))
-                throw new IOException($"Could not move the current {finalPath} aside on {Profile.Name}; nothing was replaced.");
-        }
+        var moved = false;
         try
         {
+            if (await Client.FileExists(finalPath, ct).ConfigureAwait(false))
+            {
+                aside = finalPath + ".vx-old-" + Guid.NewGuid().ToString("N")[..8];
+                /* From here on a pause waits: stopped between the two renames, the server would have no file under this name. */
+                if (!await Client.MoveFile(finalPath, aside, FtpRemoteExists.NoCheck, CancellationToken.None).ConfigureAwait(false))
+                    throw new IOException($"Could not move the current {finalPath} aside on {Profile.Name}; nothing was replaced.");
+                moved = true;
+            }
             /* Not cut off by a pause: a rename stopped half-way leaves the connection out of step with the server. */
             if (!await Client.MoveFile(stagedPath, finalPath, FtpRemoteExists.NoCheck, CancellationToken.None).ConfigureAwait(false))
                 throw new IOException($"Could not put the new file in place on {Profile.Name}.");
@@ -283,15 +300,21 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
                 /* The rename may have worked even though its answer was lost: then the new file is in place, and the
                    old one is not put back over it. Otherwise the original goes back under its name. */
                 var landed = false;
-                try { landed = !await Client.FileExists(stagedPath, CancellationToken.None).ConfigureAwait(false) && await Client.FileExists(finalPath, CancellationToken.None).ConfigureAwait(false); }
+                try { landed = moved && !await Client.FileExists(stagedPath, CancellationToken.None).ConfigureAwait(false) && await Client.FileExists(finalPath, CancellationToken.None).ConfigureAwait(false); }
                 catch (Exception) { }
                 if (landed)
                 {
                     try { await Client.DeleteFile(aside, CancellationToken.None).ConfigureAwait(false); } catch (Exception) { }
                     return false;
                 }
-                try { await Client.MoveFile(aside, finalPath, FtpRemoteExists.NoCheck, CancellationToken.None).ConfigureAwait(false); }
-                catch (Exception restore) { throw new IOException($"The new file couldn't take its place and the old one couldn't be put back: it is at {aside} on {Profile.Name}. ({restore.Message})"); }
+                try
+                {
+                    /* Still at its own name when the first rename never happened. */
+                    if (!await Client.FileExists(finalPath, CancellationToken.None).ConfigureAwait(false)
+                        && !await Client.MoveFile(aside, finalPath, FtpRemoteExists.NoCheck, CancellationToken.None).ConfigureAwait(false))
+                        throw new IOException("the server didn't rename it");
+                }
+                catch (Exception restore) { throw new IOException($"The new file couldn't take its place. If {finalPath} is missing on {Profile.Name}, the old one is at {aside}: rename it back. ({restore.Message})"); }
             }
             throw;
         }
@@ -325,8 +348,18 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
     /// <summary>SITE CHMOD; servers without it (most Windows FTP servers) answer with an error that is shown as it is.</summary>
     private async Task SetModeCore(string remotePath, int mode, CancellationToken ct)
     {
-        var digits = int.Parse(Convert.ToString(mode & 0x1FF, 8), System.Globalization.CultureInfo.InvariantCulture);
-        await Client.Chmod(remotePath, digits, ct).ConfigureAwait(false);
+        await Client.Chmod(remotePath, RemoteFiles.OctalDigits(mode & 0x1FF), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>From the server's listing; null when it gives no permissions (most Windows FTP servers) or it isn't a plain file.</summary>
+    private async Task<int?> GetModeCore(string remotePath, CancellationToken ct)
+    {
+        try
+        {
+            if (!await Client.FileExists(remotePath, ct).ConfigureAwait(false)) return null;
+            return await Client.GetFilePermissions(remotePath, ct).ConfigureAwait(false) is { Type: FtpObjectType.File } i ? ModeOf(i) : null;
+        }
+        catch (FtpCommandException) { return null; }
     }
 
     private static int? ModeOf(FtpListItem i) =>

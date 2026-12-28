@@ -73,6 +73,11 @@ function typeWanted(name, types) {
 const NO_OBJECTION = new Set(["safe", "accepted", "allowlistedByPolicy", "deepScannedSafe"]);
 const browserObjects = item => item.danger && !NO_OBJECTION.has(item.danger);
 
+function tooSmall(item, s) {
+  const size = item.fileSize > 0 ? item.fileSize : item.totalBytes;
+  return size > 0 && size < s.minMb * 1024 * 1024;
+}
+
 api.downloads.onCreated.addListener(async item => {
   /* Private windows stay private: never handed to the app (it keeps a History and would use the normal profile's cookies). */
   if (item.incognito) return;
@@ -85,15 +90,19 @@ api.downloads.onCreated.addListener(async item => {
     const until = key && keepInBrowser.get(key);
     if (until && until > Date.now()) { keepInBrowser.delete(key); return; }
   }
-  const size = item.fileSize > 0 ? item.fileSize : item.totalBytes;
-  if (size > 0 && size < s.minMb * 1024 * 1024) return;
+  if (tooSmall(item, s)) return;
   if (!typeWanted(fileName(item), s.types)) return;
   if (browserObjects(item)) return;
   /* Pause at once so the browser does not race the app, then look again: a verdict that arrived meanwhile
      wins, and the browser carries on with its own warning. */
   try { await api.downloads.pause(item.id); } catch (e) {}
   const [latest] = await api.downloads.search({ id: item.id }).catch(() => []);
-  if (latest && browserObjects(latest)) {
+  /* Done already (it was too quick to pause), or stopped by you: the app must not fetch it a second time.
+     Firefox calls a download we paused "interrupted" too, with paused set: that one goes on. */
+  const held = latest && latest.state === "interrupted" && latest.paused === true;
+  if (latest && latest.state && latest.state !== "in_progress" && !held) return;
+  /* The size is often known only now. One the site never tells can't be measured, and goes to the app. */
+  if (!latest || browserObjects(latest) || tooSmall(latest, s)) {
     try { await api.downloads.resume(item.id); } catch (e) {}
     return;
   }
@@ -115,6 +124,15 @@ api.runtime.onInstalled.addListener(() => {
 
 api.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!info.linkUrl || !/^https?:/i.test(info.linkUrl)) return;
+  /* Private windows stay private here too. A download started from here would land in the normal profile, so neither
+     choice does anything, and the icon says why. */
+  if (tab && tab.incognito) {
+    try {
+      await api.action.setBadgeText({ text: "!", tabId: tab.id });
+      await api.action.setTitle({ title: "Private window: VeraXfer stays out. Use the browser's own \"Save link as\".", tabId: tab.id });
+    } catch (e) {}
+    return;
+  }
   if (info.menuItemId === "vx-link") await sendToApp(info.linkUrl, tab && tab.url, null);
   if (info.menuItemId === "vx-browser") {
     keepInBrowser.set(info.linkUrl, Date.now() + 60_000);

@@ -225,6 +225,8 @@ internal static class Glyph
     public const string Copy = "\uE8C8";
     public const string Refresh = "\uE72C";
     public const string Add = "\uE710";
+    public const string ChevronLeft = "\uE76B";
+    public const string Tools = "\uE90F";
     public const string ChevronDown = "\uE70D";
     public const string ChevronUp = "\uE70E";
     public const string Up = "\uE74A";

@@ -76,6 +76,8 @@ public sealed partial class SegmentedDownloader
         var speedBeforeProbation = 0.0;
         var droppedAtProbation = 0;
         var droppedSeen = 0;
+        /* links that work but added no speed: set aside, and brought back if every other link fails */
+        var spare = new List<LinkInfo?>();
         try
         {
         while (!_plan.AllDone)
@@ -88,6 +90,14 @@ public sealed partial class SegmentedDownloader
                 if (Tasks().Where(t => t.IsFaulted).Select(t => t.Exception?.InnerException).OfType<SourceChangedException>().FirstOrDefault() is { } sce) throw sce;
                 if (_plan.AllDone) break;
                 var alive = links.Where(l => !IsDropped(l)).ToList();
+                if (alive.Count == 0 && spare.Count > 0)
+                {
+                    lock (_droppedLinks) foreach (var l in spare) _droppedLinks.Remove(l?.Id ?? "default");
+                    droppedSeen = DroppedLinks.Count;
+                    Tell($"{string.Join(", ", spare.Select(LinkName))} came back: the other links failed.", StoryKind.Link);
+                    alive = spare.ToList();
+                    spare.Clear();
+                }
                 if (alive.Count == 0)
                     throw faulted?.Exception?.InnerException
                           ?? new IOException("All links failed" + (_lastLinkError is { } why ? ": " + why : "."));
@@ -125,6 +135,7 @@ public sealed partial class SegmentedDownloader
                 else if (total < speedBeforeProbation * 1.05)
                 {
                     DropLink(probation.Id);
+                    spare.Add(probation);
                     droppedSeen = DroppedLinks.Count;
                     Tell($"{probation.Name} added less than 5% speed (it likely shares the same uplink), so it was dropped.", StoryKind.Link);
                 }

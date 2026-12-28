@@ -259,7 +259,9 @@ internal sealed class TransferTable : Control
 
         var (nx, nw) = cols[Col.Name];
         TextRenderer.DrawText(g, look.Name, Theme.BodyStrong, new Rectangle((int)nx, y + Px(5), (int)nw, Px(20)), Theme.Text, flags);
-        TextRenderer.DrawText(g, look.Detail, Theme.Small, new Rectangle((int)nx, y + Px(23), (int)nw, Px(17)),
+        /* Why it stopped may use the size's place while there is no size. */
+        var dw = look.Problem && total <= 0 && cols.TryGetValue(Col.Progress, out var upTo) ? upTo.X - nx - Px(10) : nw;
+        TextRenderer.DrawText(g, look.Detail, Theme.Small, new Rectangle((int)nx, y + Px(23), (int)dw, Px(17)),
             look.Problem ? Theme.Failure : Theme.Muted, flags);
 
         void Cell(Col c, string text, Color colour, Font? font = null)
@@ -277,15 +279,16 @@ internal sealed class TransferTable : Control
         if (cols.TryGetValue(Col.Progress, out var pr))
         {
             var share = job.State == JobState.Completed ? 1f : total > 0 ? (float)Math.Clamp((double)done / total, 0, 1) : 0f;
+            var plain = !look.Problem;
             var bar = new RectangleF(pr.X, y + RowH / 2f - Px(3), pr.W - Px(44), Px(6));
-            using (var track = Theme.Rounded(bar, 3))
-            using (var tb = new SolidBrush(Theme.CellEmpty)) g.FillPath(tb, track);
-            if (share > 0)
+            if (plain)
+                using (var track = Theme.Rounded(bar, 3))
+                using (var tb = new SolidBrush(Theme.CellEmpty)) g.FillPath(tb, track);
+            if (plain && share > 0)
             {
                 var colour = job.State switch
                 {
                     JobState.Completed => Theme.Success,
-                    JobState.Failed or JobState.VerificationFailed or JobState.PartlyDelivered => Color.FromArgb(240, 163, 163),
                     JobState.Paused or JobState.Queued => Color.FromArgb(148, 163, 184),
                     _ => Theme.Accent,
                 };
@@ -310,11 +313,26 @@ internal sealed class TransferTable : Control
             }
         }
 
+        /* What puts a stopped one right stands beside the reason, with its name, instead of the bar. */
+        if (look.Problem && look.Toggle is { } fix && cols.TryGetValue(Col.Progress, out var fr))
+        {
+            var area = FixArea(y, fr.X, fix);
+            using (var path = Theme.Rounded(area, area.Height / 2))
+            {
+                using var fb = new SolidBrush(index == _hover && _hoverButton == 1 ? Theme.SurfaceHover : Theme.Surface);
+                g.FillPath(fb, path);
+                using var fp = new Pen(Theme.Border);
+                g.DrawPath(fp, path);
+            }
+            TextRenderer.DrawText(g, Glyph.Refresh, Theme.IconSmall, new Rectangle((int)area.X + Px(8), (int)area.Y, Px(18), (int)area.Height), Theme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, fix, Theme.Small, new Rectangle((int)area.X + Px(28), (int)area.Y, (int)area.Width - Px(32), (int)area.Height), Theme.Text, flags);
+        }
+
         /* Row actions: pause/resume and the menu. Drawn quiet; the hovered one gets a tile. */
         var (toggle, more) = ActionAreas(y);
         var toggleText = look.Toggle;
-        if (toggleText != null)
-            ActionGlyph(g, toggle, toggleText == "Pause" ? Glyph.Pause : toggleText == "Resume" ? Glyph.Play : Glyph.Refresh, index == _hover && _hoverButton == 1);
+        if (toggleText != null && !look.Problem)
+            ActionGlyph(g, toggle, toggleText == "Pause" ? Glyph.Pause : Glyph.Play, index == _hover && _hoverButton == 1);
         ActionGlyph(g, more, Glyph.More, index == _hover && _hoverButton == 2);
     }
 
@@ -337,6 +355,17 @@ internal sealed class TransferTable : Control
         var more = new RectangleF(right - b, y + (RowH - b) / 2f, b, b);
         var toggle = new RectangleF(more.Left - b - Px(2), more.Top, b, b);
         return (toggle, more);
+    }
+
+    private RectangleF FixArea(int y, float x, string text) =>
+        new(x, y + (RowH - Px(28)) / 2f, Math.Min(Px(156), TextRenderer.MeasureText(text, Theme.Small).Width + Px(38)), Px(28));
+
+    /// <summary>Whether this point is on the row's own button: pause and resume by the menu, or what puts a stopped one right.</summary>
+    private bool OnToggle(Point p, int row, RectangleF toggle)
+    {
+        var job = _rows[row];
+        if (TransferActions.ToggleText(job) is not { } text) return false;
+        return TransferText.IsProblem(job) ? FixArea(HeadH + row * RowH - Offset, Columns()[Col.Progress].X, text).Contains(p) : toggle.Contains(p);
     }
 
     private int RowAt(Point p)
@@ -426,7 +455,7 @@ internal sealed class TransferTable : Control
         if (row >= 0)
         {
             var (toggle, more) = ActionAreas(HeadH + row * RowH - Offset);
-            button = toggle.Contains(e.Location) && TransferActions.ToggleText(_rows[row]) != null ? 1 : more.Contains(e.Location) ? 2 : 0;
+            button = OnToggle(e.Location, row, toggle) ? 1 : more.Contains(e.Location) ? 2 : 0;
         }
         Cursor = _showAll.Contains(e.Location) || button > 0 ? Cursors.Hand : Cursors.Default;
         if (row != _hover || button != _hoverButton)
@@ -455,9 +484,10 @@ internal sealed class TransferTable : Control
         if (row < 0) return;
         /* Which button was pressed is decided where the row was when clicked, before selecting scrolls it into view. */
         var (toggle, more) = ActionAreas(HeadH + row * RowH - Offset);
+        var onToggle = OnToggle(e.Location, row, toggle);
         Select(row);
         var job = _rows[row];
-        if (e.Button == MouseButtons.Left && toggle.Contains(e.Location) && TransferActions.ToggleText(job) != null) ToggleRequested?.Invoke(this, job);
+        if (e.Button == MouseButtons.Left && onToggle) ToggleRequested?.Invoke(this, job);
         else if (e.Button == MouseButtons.Left && more.Contains(e.Location))
         {
             var (_, moreNow) = ActionAreas(HeadH + row * RowH - Offset);
@@ -472,7 +502,7 @@ internal sealed class TransferTable : Control
         var row = RowAt(e.Location);
         if (row < 0) return;
         var (toggle, more) = ActionAreas(HeadH + row * RowH - Offset);
-        if (!toggle.Contains(e.Location) && !more.Contains(e.Location)) OpenRequested?.Invoke(this, _rows[row]);
+        if (!toggle.Contains(e.Location) && !more.Contains(e.Location) && !OnToggle(e.Location, row, toggle)) OpenRequested?.Invoke(this, _rows[row]);
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)

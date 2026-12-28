@@ -24,6 +24,8 @@ internal sealed class ReleaseDialog : Form
         MinimizeBox = false;
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);
+        _title.Height = LogicalToDeviceUnits(30);
+        _note.Height = LogicalToDeviceUnits(26);
         _list.CheckBoxes = true;
         _title.Text = $"{owner}/{repo}";
         _note.Text = "Reading the release…";
@@ -37,6 +39,7 @@ internal sealed class ReleaseDialog : Form
         };
         _list.ItemChecked += (_, _) => _ok.Enabled = _list.CheckedItems.Count > 0;
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 10, 0, 0), BackColor = Theme.Surface };
+        bottom.FitsButtons();
         bottom.Controls.AddRange(new Control[] { cancel, _ok });
         AcceptButton = _ok;
         CancelButton = cancel;

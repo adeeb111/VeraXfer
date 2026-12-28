@@ -73,6 +73,9 @@ public sealed partial class SegmentedDownloader
                 }
                 if (!mirror && _probe.StrongETag is { } etag && resp.Headers.ETag is { IsWeak: false } got && got.Tag != etag)
                     throw new SourceChangedException();
+                /* Without an ETag the date is what tells two versions apart. */
+                if (!mirror && _probe.StrongETag == null && _probe.SafeLastModified is { } dated && resp.Content.Headers.LastModified is { } now && now != dated)
+                    throw new SourceChangedException();
 
                 await using var body = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                 var offset = seg.Next;

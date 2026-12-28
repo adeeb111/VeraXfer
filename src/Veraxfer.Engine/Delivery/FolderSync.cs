@@ -171,12 +171,16 @@ public static class FolderSync
     public static async Task<List<RemovedBatch>> ListRemovedAsync(IDeliveryTarget target, string remoteRoot, CancellationToken ct)
     {
         var top = RemotePath.Combine(remoteRoot, RemovedFolder);
-        if (!await target.ExistsAsync(top, ct).ConfigureAwait(false)) return new();
+        /* On a share, by FTP and on another PC "exists" means a file, so a folder is looked for in the listing. */
+        if (!await target.ExistsAsync(top, ct).ConfigureAwait(false)
+            && !(await target.ListAsync(remoteRoot, ct).ConfigureAwait(false)).Any(e => e.IsDirectory && !e.IsLink && e.Name == RemovedFolder)) return new();
         var batches = new List<RemovedBatch>();
         foreach (var e in await target.ListAsync(top, ct).ConfigureAwait(false))
         {
             /* Only folders this code named; anything else someone put there is left alone. */
-            if (!e.IsDirectory || e.IsLink || !DateTime.TryParseExact(e.Name, "yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture,
+            /* A flow adds a part nobody can guess after the time. */
+            var time = e.Name.Length > 16 && e.Name[15] == '-' && e.Name.Skip(16).All(char.IsAsciiHexDigitLower) ? e.Name[..15] : e.Name;
+            if (!e.IsDirectory || e.IsLink || !DateTime.TryParseExact(time, "yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture,
                     System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var when)) continue;
             var (files, bytes) = await CountAsync(target, RemotePath.Combine(top, e.Name), 1, ct).ConfigureAwait(false);
             batches.Add(new RemovedBatch(RemotePath.Combine(top, e.Name), when, files, bytes));

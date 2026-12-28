@@ -62,6 +62,7 @@ internal sealed class FleetCheckDialog : Form
     {
         _manager = manager;
         DevicePicker.Window(this, "Check devices", 820, 560);
+        _summary.Height = LogicalToDeviceUnits(26);
         _group = DevicePicker.Groups(manager);
         var browse = Ui.Button("Choose…", width: 100, icon: Glyph.Folder);
         browse.Click += (_, _) =>
@@ -162,8 +163,7 @@ internal sealed class BackupsDialog : Form
     {
         _manager = manager;
         DevicePicker.Window(this, "Config backups", 860, 640);
-        /* Said up front: configs often hold passwords and community strings. */
-        _status.Text = "Copies stay on this PC in your Windows profile, readable by your account (and the PC's administrators). Configs can hold passwords: keep the PC locked.";
+        _status.Height = LogicalToDeviceUnits(46);
         var add = Ui.Button("New…", width: 90, icon: Glyph.Add);
         var remove = Ui.Button("Remove", width: 100, icon: Glyph.Delete);
         var now = Ui.Button("Back up now", primary: true, width: 140, icon: Glyph.Download);
@@ -172,7 +172,8 @@ internal sealed class BackupsDialog : Form
         add.Click += (_, _) => NewPlan();
         remove.Click += (_, _) =>
         {
-            if (_plans.SelectedItems.Count == 0 || _plans.SelectedItems[0].Tag is not BackupPlan p) return;
+            if (_plans.SelectedItems.Count == 0 || _plans.SelectedItems[0].Tag is not BackupPlan p) { _status.Text = "Choose a backup first."; return; }
+            if (MessageBox.Show(this, $"Stop the backup {p.Name}? The copies already made stay.", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
             _manager.Settings.Backups.Remove(p);
             _manager.SaveSettings();
             LoadPlans();
@@ -189,7 +190,7 @@ internal sealed class BackupsDialog : Form
         {
             var folder = Path.Combine(Engine.Store.AppPaths.Root, "backups");
             Directory.CreateDirectory(folder);
-            Shell.Reveal(folder);
+            Shell.OpenFolder(folder);
         };
         _plans.SelectedIndexChanged += (_, _) => LoadCopies();
         _copies.DoubleClick += (_, _) => Compare();
@@ -207,15 +208,19 @@ internal sealed class BackupsDialog : Form
         Controls.Add(plansCard);
         Controls.Add(DevicePicker.Row(add, remove, now));
         LoadPlans();
-        _status.Text = "Copies stay on this PC. Backups run while VeraXfer is open.";
+        /* Said up front: configs often hold passwords and community strings. */
+        _status.Text = "Backups run while VeraXfer is open. Copies stay on this PC in your Windows profile, readable by your account and the PC's administrators. Configs can hold passwords: keep the PC locked.";
     }
 
     private void LoadPlans()
     {
+        /* The one you were on stays chosen, also after it has run. */
+        var chosen = _plans.SelectedItems.Count > 0 ? _plans.SelectedItems[0].Tag : null;
         _plans.Items.Clear();
         foreach (var p in _manager.Settings.Backups)
             _plans.Items.Add(new ListViewItem(new[] { p.Name, p.Group, $"{p.EveryHours} h", p.LastRun?.ToString("g") ?? "never", p.Command }) { Tag = p });
-        if (_plans.Items.Count > 0) _plans.Items[0].Selected = true;
+        if (_plans.Items.Count > 0) (_plans.Items.Cast<ListViewItem>().FirstOrDefault(i => ReferenceEquals(i.Tag, chosen)) ?? _plans.Items[0]).Selected = true;
+        else _copies.Items.Clear();
     }
 
     private void LoadCopies()
@@ -402,6 +407,7 @@ internal sealed class DeviceImportDialog : Form
     {
         _manager = manager;
         DevicePicker.Window(this, "Import lab devices", 820, 520);
+        _status.Height = LogicalToDeviceUnits(26);
         _list.CheckBoxes = true;
         var choose = Ui.Button("Choose file…", width: 140, icon: Glyph.Folder);
         var import = Ui.Button("Add ticked", primary: true, width: 130, icon: Glyph.Add);
@@ -500,6 +506,8 @@ internal sealed class ScriptRunDialog : Form
     private readonly Label _fileLabel = DevicePicker.Caption("Script");
     private readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Top, Height = 26, ForeColor = Theme.Muted, BackColor = Theme.Surface };
     private readonly Button _run = Ui.Button("Run", primary: true, width: 90, icon: Glyph.Play);
+    private readonly Button _preview = Ui.Button("Preview", width: 100, icon: Glyph.Eye);
+    private readonly Button _open = Ui.Button("Open results", width: 130, icon: Glyph.Folder);
     private readonly FlowLayoutPanel _variableRow;
     private string? _lastFolder;
 
@@ -507,6 +515,7 @@ internal sealed class ScriptRunDialog : Form
     {
         _manager = manager;
         DevicePicker.Window(this, "Run script", 900, 640);
+        _status.Height = LogicalToDeviceUnits(26);
         MinimizeBox = true;
         _group = DevicePicker.Groups(manager);
         var browse = Ui.Button("Choose…", width: 100, icon: Glyph.Folder);
@@ -519,8 +528,7 @@ internal sealed class ScriptRunDialog : Form
         };
         _onDevice.CheckedChanged += (_, _) => ModeChanged();
         _preset.SelectedIndexChanged += (_, _) => ApplyPreset();
-        var preview = Ui.Button("Preview", width: 100, icon: Glyph.Eye);
-        preview.Click += (_, _) => ShowPreview();
+        _preview.Click += (_, _) => ShowPreview();
         /* While it runs, Run is Stop: devices not started yet are held; one already running finishes. */
         _run.Click += async (_, _) => { if (_running != null) _running.Cancel(); else await RunAsync(); };
         FormClosing += (_, e) =>
@@ -533,8 +541,8 @@ internal sealed class ScriptRunDialog : Form
             _running.Cancel();
             _status.Text = "Stopping… the window closes when the devices already running have finished.";
         };
-        var open = Ui.Button("Open results", width: 130, icon: Glyph.Folder);
-        open.Click += (_, _) => { if (_lastFolder != null) Shell.Reveal(Path.Combine(_lastFolder, "summary.csv")); };
+        _open.Enabled = false;
+        _open.Click += (_, _) => { if (_lastFolder != null) Shell.Reveal(Path.Combine(_lastFolder, "summary.csv")); };
         _list.DoubleClick += (_, _) => ShowOutput();
         _variableRow = DevicePicker.Row(DevicePicker.Caption("Password in variable"), _variable,
             DevicePicker.Caption("  only for this program, never saved"));
@@ -542,7 +550,7 @@ internal sealed class ScriptRunDialog : Form
         Controls.Add(Ui.Card(_list));
         Controls.Add(_status);
         Controls.Add(DevicePicker.Row(DevicePicker.Caption("At once"), _atOnce, DevicePicker.Caption("  First, alone"), _first,
-            DevicePicker.Caption("  Time limit (s)"), _timeout, preview, _run, open));
+            DevicePicker.Caption("  Time limit (s)"), _timeout, _preview, _run, _open));
         Controls.Add(_variableRow);
         Controls.Add(DevicePicker.Row(DevicePicker.Caption("Command"), _command));
         Controls.Add(DevicePicker.Row(_fileLabel, _file, browse));
@@ -622,6 +630,8 @@ internal sealed class ScriptRunDialog : Form
                 Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
         _running = new CancellationTokenSource();
         _run.Text = "Stop";
+        /* Preview would clear the list the results are coming into. */
+        _preview.Enabled = false;
         _list.Items.Clear();
         var rows = devices.ToDictionary(d => d.Name, d =>
         {
@@ -661,7 +671,7 @@ internal sealed class ScriptRunDialog : Form
         {
             _running.Dispose();
             _running = null;
-            if (!IsDisposed) _run.Text = "Run";
+            if (!IsDisposed) { _run.Text = "Run"; _preview.Enabled = true; _open.Enabled = _lastFolder != null; }
         }
         if (_closeWhenDone && !IsDisposed) Close();
     }

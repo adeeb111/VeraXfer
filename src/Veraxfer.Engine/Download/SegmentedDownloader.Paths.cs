@@ -68,13 +68,13 @@ public sealed partial class SegmentedDownloader
     /// folder, a link (even a dangling one), another running download or a server fetch's resumable part (.part.vxfetch).
     /// A leftover download .part of the same name is not "taken": it is resumed or replaced, never a finished file.
     /// With <paramref name="partsTaken"/> (a new fetch from a server) any .part of the name is taken, so two fetches
-    /// never write into one.
+    /// never write into one. <paramref name="partOwned"/> says whether a .part is another listed transfer's.
     /// </summary>
-    public static string UniquePath(string path, bool reserve = false, string? ownerUrl = null, bool partsTaken = false)
+    public static string UniquePath(string path, bool reserve = false, string? ownerUrl = null, bool partsTaken = false, string? ownerQuery = null, Func<string, bool>? partOwned = null)
     {
         bool Taken(string p) => File.Exists(p) || Directory.Exists(p) || LocalFiles.IsLink(p) || PathsInUse.Contains(p)
                                 || File.Exists(p + ".part.vxfetch") || (partsTaken && File.Exists(p + ".part"))
-                                || PartOfAnother(p, ownerUrl);
+                                || PartOfAnother(p, ownerUrl, ownerQuery) || partOwned?.Invoke(p + ".part") == true;
         lock (PathsInUse)
         {
             var chosen = path;
@@ -98,8 +98,20 @@ public sealed partial class SegmentedDownloader
     /// A paused or stopped download of a different address left its resumable .part at this name:
     /// that name is taken, so the two never write into (or reset) the same partial file.
     /// </summary>
-    private static bool PartOfAnother(string finalPath, string? ownerUrl) =>
-        ownerUrl != null && Checkpoint.TryLoad(finalPath + ".part") is { } cp && !string.Equals(cp.Url, ownerUrl, StringComparison.Ordinal);
+    private static bool PartOfAnother(string finalPath, string? ownerUrl, string? ownerQuery) =>
+        ownerUrl != null && Checkpoint.TryLoad(finalPath + ".part") is { } cp
+        && (!string.Equals(cp.Url, ownerUrl, StringComparison.Ordinal)
+            /* ?id=A and ?id=B are two files; an older checkpoint without the key counts as the same. */
+            || (ownerQuery != null && cp.QueryKey != null && cp.QueryKey != ownerQuery));
+
+    /// <summary>The final path for this transfer's own .part, held for it; null when that .part is gone or the name is taken now.</summary>
+    private static string? TakeBack(string? part)
+    {
+        if (part == null || !part.EndsWith(".part", StringComparison.OrdinalIgnoreCase) || !File.Exists(part)) return null;
+        var final = part[..^".part".Length];
+        lock (PathsInUse)
+            return File.Exists(final) || Directory.Exists(final) || LocalFiles.IsLink(final) || !PathsInUse.Add(final) ? null : final;
+    }
 
     /// <summary>
     /// Holds this exact path for a job brought back after a restart, so its .part is resumed; if a job of this run

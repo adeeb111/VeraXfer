@@ -66,7 +66,8 @@ internal sealed partial class MainForm
     {
         bool Ask() => MessageBox.Show(this,
             $"First connection to {host}.\n\nServer key fingerprint:\n{fingerprint}\n\nTrust this server? If you are not sure, check the fingerprint with the server's administrator.",
-            "VeraXfer — new server key", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+            /* No is the default: Enter pressed without reading never trusts an unknown server. */
+            "VeraXfer — new server key", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         return OnWindow(Ask, false);
     }
 

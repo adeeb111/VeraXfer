@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={eulogize:["praise formally and eloquently"],european:["of or relating to or characteristic of Europe or the people of Europe"],europeanize:["make European in customs, character, or ideas"]};export{e as default};

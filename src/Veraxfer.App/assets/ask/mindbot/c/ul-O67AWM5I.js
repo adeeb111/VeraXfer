@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={ultimate:["furthest or highest in degree or order; utmost or extreme"],ultimately:["as the end result of a succession or process"],ultra:["far beyond the norm"]};export{e as default};

@@ -55,15 +55,24 @@ public sealed class WebDavTarget : IDeliveryTarget
             foreach (var scheme in new[] { "Basic", "Digest", "NTLM", "Negotiate" }) cache.Add(Base, scheme, credential);
             var handler = new SocketsHttpHandler { Credentials = cache, PreAuthenticate = true, AllowAutoRedirect = false, UseCookies = false };
             NetworkProxy.Apply(handler);
-            return _http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(30) };
+            /* No limit on a whole request: a big file may take hours. Send ends one that stands still. */
+            return _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         }
     }
 
-    private async Task<HttpResponseMessage> Send(HttpMethod method, Uri uri, CancellationToken ct, Action<HttpRequestMessage>? setup = null, bool allow404 = false)
+    /// <summary>How long a request may stand still: an upload, a copy or a move the server is still busy with, and anything small.</summary>
+    private static readonly TimeSpan LongQuiet = TimeSpan.FromMinutes(30), ShortQuiet = TimeSpan.FromMinutes(5);
+
+    /// <param name="quiet">The caller's own time limit, moved on as bytes go; without it one is set here.</param>
+    private async Task<HttpResponseMessage> Send(HttpMethod method, Uri uri, CancellationToken ct, Action<HttpRequestMessage>? setup = null, bool allow404 = false, CancellationTokenSource? quiet = null)
     {
         using var req = new HttpRequestMessage(method, uri);
         setup?.Invoke(req);
-        var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var own = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        own.CancelAfter(method.Method is "PUT" or "COPY" or "MOVE" ? LongQuiet : ShortQuiet);
+        HttpResponseMessage resp;
+        try { resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, (quiet ?? own).Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new TimeoutException($"{Profile.Name} stopped answering."); }
         if (resp.StatusCode == HttpStatusCode.Unauthorized)
         {
             resp.Dispose();
@@ -120,12 +129,18 @@ public sealed class WebDavTarget : IDeliveryTarget
     public async Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct)
     {
         await using var file = File.OpenRead(localPath);
-        var counting = new ProgressStream(ThrottledStream.Wrap(file, UploadLimiter, ct), progress);
+        using var quiet = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        quiet.CancelAfter(LongQuiet);
+        var counting = new ProgressStream(ThrottledStream.Wrap(file, UploadLimiter, ct), progress, () =>
+        {
+            /* The server may have answered early (a refusal) while the last bytes were still being read. */
+            try { quiet.CancelAfter(LongQuiet); } catch (ObjectDisposedException) { }
+        });
         using (await Send(HttpMethod.Put, UriOf(remotePath), ct, r =>
                {
                    r.Content = new StreamContent(counting, 1 << 20);
                    r.Content.Headers.ContentLength = file.Length;
-               }).ConfigureAwait(false)) { }
+               }, quiet: quiet).ConfigureAwait(false)) { }
     }
 
     public async Task CopyAsync(string from, string to, CancellationToken ct)
@@ -144,18 +159,26 @@ public sealed class WebDavTarget : IDeliveryTarget
     public async Task<bool> PublishAsync(string stagedPath, string finalPath, CancellationToken ct)
     {
         string? aside = null;
-        if (await ExistsAsync(finalPath, ct).ConfigureAwait(false))
+        try
         {
-            aside = finalPath + ".vx-old-" + Guid.NewGuid().ToString("N")[..8];
-            await MoveAsync(finalPath, aside, ct).ConfigureAwait(false);
+            if (await ExistsAsync(finalPath, ct).ConfigureAwait(false))
+            {
+                aside = finalPath + ".vx-old-" + Guid.NewGuid().ToString("N")[..8];
+                /* From here on a pause waits: stopped between the two moves, the server would have no file under this name. */
+                await MoveAsync(finalPath, aside, CancellationToken.None).ConfigureAwait(false);
+            }
+            await MoveAsync(stagedPath, finalPath, aside == null ? ct : CancellationToken.None).ConfigureAwait(false);
         }
-        try { await MoveAsync(stagedPath, finalPath, ct).ConfigureAwait(false); }
         catch
         {
             if (aside != null)
             {
-                try { await MoveAsync(aside, finalPath, CancellationToken.None).ConfigureAwait(false); }
-                catch (Exception restore) { throw new IOException($"The new file couldn't be put in place and the old one couldn't be put back: it is at {aside} on {Profile.Name}. ({restore.Message})"); }
+                try
+                {
+                    /* Something is there when the first move never happened, or when the second did and only its answer was lost. */
+                    if (!await ExistsAsync(finalPath, CancellationToken.None).ConfigureAwait(false)) await MoveAsync(aside, finalPath, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception restore) { throw new IOException($"The new file couldn't take its place. If {finalPath} is missing on {Profile.Name}, the old one is at {aside}: rename it back. ({restore.Message})"); }
             }
             throw;
         }
@@ -254,14 +277,15 @@ public sealed class WebDavTarget : IDeliveryTarget
     }
 }
 
-/// <summary>Reports how many bytes were read, for upload progress.</summary>
-internal sealed class ProgressStream(Stream inner, IProgress<long>? progress) : Stream
+/// <summary>Reports how many bytes were read, for upload progress; <paramref name="moving"/> is told each time some were.</summary>
+internal sealed class ProgressStream(Stream inner, IProgress<long>? progress, Action? moving = null) : Stream
 {
     private long _total;
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
     {
         var n = await inner.ReadAsync(buffer, ct).ConfigureAwait(false);
         _total += n;
+        moving?.Invoke();
         progress?.Report(_total);
         return n;
     }
@@ -269,6 +293,7 @@ internal sealed class ProgressStream(Stream inner, IProgress<long>? progress) : 
     {
         var n = inner.Read(buffer, offset, count);
         _total += n;
+        moving?.Invoke();
         progress?.Report(_total);
         return n;
     }

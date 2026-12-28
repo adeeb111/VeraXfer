@@ -75,7 +75,7 @@ internal sealed class DeploymentStudio : Form
         _sigDelay.Tick += async (_, _) => { _sigDelay.Stop(); await ShowSignatureAsync(); };
         _file.TextChanged += (_, _) => { _sigDelay.Stop(); _sigDelay.Start(); };
         _sigDelay.Start();
-        FormClosed += (_, _) => _sigDelay.Dispose();
+        FormClosed += (_, _) => { _sigDelay.Dispose(); _cts?.Cancel(); };
 
         foreach (var p in manager.Settings.Destinations) _devices.Items.Add(new DeviceItem(p));
         _group.Items.Add("(tick devices below)");
@@ -94,7 +94,15 @@ internal sealed class DeploymentStudio : Form
         Controls.Add(BuildPlan());
         Padding = new Padding(14);
 
-        _deploy.Click += async (_, _) => await DeployAsync();
+        /* A second click while the first still reads the signature would ask, and deploy, twice. */
+        var starting = false;
+        _deploy.Click += async (_, _) =>
+        {
+            if (starting) return;
+            starting = true;
+            try { await DeployAsync(); }
+            finally { starting = false; }
+        };
         _stop.Click += (_, _) => _cts?.Cancel();
         _rollbackBtn.Click += async (_, _) => await RollBackAsync();
         _report.Click += (_, _) => SaveReport();
@@ -104,7 +112,9 @@ internal sealed class DeploymentStudio : Form
         UpdateStrip();
         FormClosing += (_, e) =>
         {
-            /* Windows signing out or shutting down (or the main window closing) is never held up: the work is told to stop and the window goes. */
+            /* The main window asks for both. Answered No, this goes on: so nothing is stopped before it really closes. */
+            if (e.CloseReason == CloseReason.FormOwnerClosing) return;
+            /* Windows signing out or shutting down is never held up: the work is told to stop and the window goes. */
             if (e.CloseReason != CloseReason.UserClosing) { _cts?.Cancel(); return; }
             /* The window stays until the work has ended: installs already running finish, and their results,
                rollback data and report must still have somewhere to go. */
@@ -124,6 +134,17 @@ internal sealed class DeploymentStudio : Form
         };
     }
 
+    /// <summary>Devices are being worked on right now.</summary>
+    public bool Busy => _cts != null || _rollingBack;
+
+    /// <summary>Another file to deploy. False while devices are being worked on: the file on screen is the one they get.</summary>
+    public bool Take(string file)
+    {
+        if (Busy) return false;
+        _file.Text = file;
+        return true;
+    }
+
     private sealed record DeviceItem(DestinationProfile Profile)
     {
         public override string ToString() => $"{Profile.Name}   {Profile.Host}";
@@ -135,6 +156,10 @@ internal sealed class DeploymentStudio : Form
         var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, Text = command, AccessibleName = name + " command" };
         foreach (var p in presets.Distinct()) combo.Items.Add(p);
         combo.Text = command;
+        /* Windows selects the whole text each time such a box gets another size: highlighted, and unreadable when it is off. */
+        void Plain() { if (!combo.IsDisposed && !combo.Focused) combo.Select(0, 0); }
+        combo.HandleCreated += (_, _) => combo.BeginInvoke(new Action(Plain));
+        combo.SizeChanged += (_, _) => { if (combo.IsHandleCreated) combo.BeginInvoke(new Action(Plain)); };
         return (box, combo);
     }
 
@@ -221,10 +246,12 @@ internal sealed class DeploymentStudio : Form
         logCard.Controls.Add(logHead);
         _table.SelectedIndexChanged += (_, _) => logHead.Text = Selected() is { } dd ? $"  LOG · {dd.Device.Name.ToUpperInvariant()}" : "  LOG · select a device";
 
-        var bar = new Panel { Dock = DockStyle.Bottom, Height = 54, BackColor = Theme.Background };
-        var preview = new PillButton { Text = "Preview", IconGlyph = Glyph.Eye, Height = 38 };
+        int P(int v) => LogicalToDeviceUnits(v);
+        /* The result has a line of its own: beside five buttons there was only room for its first letter. */
+        var bar = new Panel { Dock = DockStyle.Bottom, Height = P(80), BackColor = Theme.Background };
+        var preview = new PillButton { Text = "Preview", IconGlyph = Glyph.Eye };
         preview.Click += (_, _) => ShowPreview();
-        foreach (var b in new[] { preview, _deploy, _stop, _rollbackBtn, _report }) { b.Width = b.PreferredWidthFor(); bar.Controls.Add(b); }
+        foreach (var b in new[] { preview, _deploy, _stop, _rollbackBtn, _report }) { b.Height = P(38); b.Width = b.PreferredWidthFor(); bar.Controls.Add(b); }
         bar.Controls.Add(_summary);
         bar.Resize += (_, _) =>
         {
@@ -232,12 +259,12 @@ internal sealed class DeploymentStudio : Form
             foreach (var b in new[] { _deploy, _stop, preview })
             {
                 x -= b.Width;
-                b.Location = new Point(x, 12);
-                x -= 8;
+                b.Location = new Point(x, P(38));
+                x -= P(8);
             }
-            _rollbackBtn.Location = new Point(0, 12);
-            _report.Location = new Point(_rollbackBtn.Right + 8, 12);
-            _summary.SetBounds(_report.Right + 14, 12, Math.Max(0, x - _report.Right - 20), 38);
+            _rollbackBtn.Location = new Point(0, P(38));
+            _report.Location = new Point(_rollbackBtn.Right + P(8), P(38));
+            _summary.SetBounds(0, P(8), bar.Width, P(26));
         };
 
         right.Controls.Add(tableCard);
@@ -379,6 +406,7 @@ internal sealed class DeploymentStudio : Form
         _run = null;
         _summary.ForeColor = Theme.Text;
         _strip.Failed = false;
+        _at.Clear();
         _rows.Clear();
         _table.Items.Clear();
         _log.Clear();
@@ -386,10 +414,11 @@ internal sealed class DeploymentStudio : Form
         SetRunning(true);
         _strip.Active = 0;
         _summary.Text = "Checking the file's SHA-256…";
-        var progress = new Progress<DeviceDeployment>(UpdateRow);
+        var progress = new Steps(dd => { if (StripStep(dd.Stage, dd.Canary || plan.Canary == 0) is { } at) _at[dd] = at; }, new Progress<DeviceDeployment>(UpdateRow));
         var ask = _askAfterCanary.Checked;
         try
         {
+            _size = new FileInfo(plan.File).Length;
             _run = await Deployment.RunAsync(plan, devices, connect, progress, ask ? AskToContinue : null, _cts.Token);
             foreach (var dd in _run.Devices) UpdateRow(dd);
         }
@@ -413,6 +442,27 @@ internal sealed class DeploymentStudio : Form
     }
 
     private bool _closeWhenDone;
+    /// <summary>The file's size, read once: progress comes several times a second for each device.</summary>
+    private long _size;
+    /// <summary>The step each device got to, for the strip when one failed.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<DeviceDeployment, int> _at = new();
+
+    /// <summary>Notes the step at once, on the device's own thread: by the time the window hears of it, the device may have moved on or failed.</summary>
+    private sealed class Steps(Action<DeviceDeployment> note, IProgress<DeviceDeployment> show) : IProgress<DeviceDeployment>
+    {
+        public void Report(DeviceDeployment value)
+        {
+            note(value);
+            show.Report(value);
+        }
+    }
+
+    /// <summary>Where on the strip a device at work is; null: it isn't working.</summary>
+    private static int? StripStep(DeployStage stage, bool first) => stage switch
+    {
+        DeployStage.Checking => first ? 1 : 6, DeployStage.BackingUp => first ? 2 : 6, DeployStage.Sending => first ? 3 : 6,
+        DeployStage.Installing => first ? 4 : 6, DeployStage.Testing => first ? 5 : 6, _ => null,
+    };
 
     /// <summary>The canary passed: ask before the rest. Closing the window or Stop counts as No; it never hangs.</summary>
     private Task<bool> AskToContinue(DeploymentRun run)
@@ -452,7 +502,7 @@ internal sealed class DeploymentStudio : Form
             _rows[dd] = item;
             _table.Items.Add(item);
         }
-        var size = _run?.Size ?? (File.Exists(_plan?.File) ? new FileInfo(_plan!.File).Length : 0);
+        var size = _run?.Size ?? _size;
         item.SubItems[1].Text = StageText(dd.Stage);
         item.SubItems[2].Text = dd.Stage == DeployStage.Sending && size > 0 ? $"{Math.Min(100, dd.Sent * 100 / size)}%" : dd.Passed ? "100%" : "";
         item.SubItems[3].Text = dd.Note;
@@ -463,11 +513,7 @@ internal sealed class DeploymentStudio : Form
             DeployStage.Held => Theme.Muted,
             _ => Theme.Text,
         };
-        _strip.Active = dd.Stage switch
-        {
-            DeployStage.Checking => 1, DeployStage.BackingUp => 2, DeployStage.Sending => dd.Canary ? 3 : 6,
-            DeployStage.Installing => dd.Canary ? 4 : 6, DeployStage.Testing => dd.Canary ? 5 : 6, _ => _strip.Active,
-        };
+        _strip.Active = StripStep(dd.Stage, dd.Canary || _plan?.Canary == 0) ?? _strip.Active;
         if (Selected() == dd) ShowLog();
         var done = _rows.Keys.Count(d => d.Passed);
         _summary.Text = $"{done} of {_rows.Count} done";
@@ -489,7 +535,9 @@ internal sealed class DeploymentStudio : Form
         var failed = _run.Devices.Count(d => d.Stage == DeployStage.Failed);
         _summary.Text = $"{done} of {_run.Devices.Count} done" + (failed > 0 ? $" · {failed} failed" : "") + (_run.StoppedBecause != null ? $" · {_run.StoppedBecause}" : "");
         _summary.ForeColor = failed > 0 ? Theme.Failure : Theme.Success;
-        _strip.Active = 7;
+        /* A tick only for what was really done: the strip ends at the step where a device failed, or where the rest never started. */
+        _strip.Active = failed > 0 ? _run.Devices.Where(d => d.Stage == DeployStage.Failed).Min(d => _at.GetValueOrDefault(d, 1))
+            : _run.StoppedBecause != null ? (_run.Plan.Canary > 0 && done > 0 ? 6 : 1) : 7;
         _strip.Failed = failed > 0;
     }
 
@@ -507,7 +555,8 @@ internal sealed class DeploymentStudio : Form
     {
         if (_rollingBack || _cts != null || Selected() is not { Changed: true } dd || _plan == null || _manager.TargetFactory is not { } connect) return;
         var what = (_plan.RollbackCommand != null ? $"run: {_plan.RollbackCommand}\nthen " : "")
-                   + (dd.PreviousCopy != null ? "put the previous file back in place" : "remove the new file (there was no previous one)");
+                   + (dd.RemotePath == null ? "leave the file as it is (it was already there before)"
+                       : dd.PreviousCopy != null ? "put the previous file back in place" : "remove the new file (there was no previous one)");
         if (MessageBox.Show(this, $"Roll back {dd.Device.Name}? VeraXfer will {what}.\n\nThe configuration backup is not pushed back; it stays on this PC.",
                 Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
         /* One rollback at a time, and no new deployment while it runs: a rollback command must never run twice. */

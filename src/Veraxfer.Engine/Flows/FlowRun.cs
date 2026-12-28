@@ -16,6 +16,8 @@ public sealed class FlowFile
     public long Size { get; set; }
     /// <summary>Where it came from and what vouched for it, in words.</summary>
     public string From { get; set; } = "";
+    /// <summary>Downloaded with no SHA-256 to compare it with: the question before it is sent says so.</summary>
+    public bool Unchecked { get; set; }
     [JsonIgnore] public string Leaf => Name[(Name.LastIndexOf('/') + 1)..];
 }
 
@@ -38,6 +40,9 @@ public sealed class FlowDelivery
     public string Check { get; set; } = "";
     public string Note { get; set; } = "";
     public bool RolledBack { get; set; }
+    /// <summary>Which go of the step this belongs to (see <see cref="FlowStepRun.Round"/>).</summary>
+    public int Round { get; set; }
+    [JsonIgnore] public bool CanRollBack => (Ok || MaybePlaced) && !AlreadyThere && !RolledBack;
 }
 
 public sealed class FlowStepRun
@@ -50,6 +55,8 @@ public sealed class FlowStepRun
     /// <summary>Files this step added to the flow.</summary>
     public List<FlowFile> Added { get; set; } = new();
     public List<FlowDelivery> Deliveries { get; set; } = new();
+    /// <summary>Folders this step made ("server, new line, path"), so a roll back can take the empty ones away.</summary>
+    public List<string> MadeFolders { get; set; } = new();
     /// <summary>Approval: who said yes, and to which files.</summary>
     public string? ApprovedBy { get; set; }
     /// <summary>Website: what the yes covers, each file with its SHA-256 ("remove": moved away).</summary>
@@ -70,6 +77,19 @@ public sealed class FlowStepRun
     /// <summary>GitHub: the files' public addresses, for the check afterwards.</summary>
     [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
     public Dictionary<string, string> PublicUrls { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>One more each time the step is run again from the start. What an earlier round sent stays on record for a roll back, but never counts as sent now.</summary>
+    public int Round { get; set; }
+    /// <summary>When this round began (null: with the run). The old pages it keeps get a folder of this time.</summary>
+    public DateTime? RoundAt { get; set; }
+    /// <summary>Part of the name of the folder a website's old pages go into, so nobody can guess their address.</summary>
+    public string? KeepKey { get; set; }
+    /// <summary>A roll back took back something this step did, and the step hasn't run since.</summary>
+    public bool Undone { get; set; }
+    [JsonIgnore] public bool CanRollBack => OnGitHub || Deliveries.Any(d => d.CanRollBack);
+    /// <summary>The second half is for runs an older version rolled back.</summary>
+    [JsonIgnore] public bool IsUndone => Undone || Deliveries.Any(d => d.RolledBack && d.Round == Round);
+    /// <summary>What to call its state: a step that was rolled back isn't "Done" any more.</summary>
+    [JsonIgnore] public string Word => !IsUndone ? State.ToString() : CanRollBack ? "Partly rolled back" : "Rolled back";
 }
 
 public sealed record HealthLine(string What, bool? Ok, string Note);
@@ -101,15 +121,36 @@ public sealed class FlowRun
     public List<FlowStepRun> Steps { get; set; } = new();
     public List<HealthCheck> Health { get; set; } = new();
     public List<DateTime> RecheckAt { get; set; } = new();
+    /// <summary>What was looked at before this no longer says what people get.</summary>
+    public DateTime? RolledBackAt { get; set; }
     public bool FilesRemoved { get; set; }
 
     [JsonIgnore] public bool Done => Steps.Count > 0 && Steps.All(s => s.State is StepState.Done or StepState.Skipped);
     [JsonIgnore] public bool Failed => Steps.Any(s => s.State == StepState.Failed);
     [JsonIgnore] public IEnumerable<FlowFile> Files => Steps.SelectMany(s => s.Added);
-    [JsonIgnore] public bool CanRollBack => Steps.Any(s => s.OnGitHub || s.Deliveries.Any(d => (d.Ok || d.MaybePlaced) && !d.AlreadyThere && !d.RolledBack));
+    [JsonIgnore] public bool CanRollBack => Steps.Any(s => s.CanRollBack);
     public FlowStepRun For(FlowStep s) => Steps.First(r => r.StepId == s.Id);
 
-    public string Summary => Steps.Any(s => s.Deliveries.Any(d => d.RolledBack)) && !CanRollBack ? "Rolled back" : Done ? "Done" : Failed ? "Stopped, see step" : Steps.Any(s => s.State == StepState.Running) ? "Running" : "Stopped";
+    public string Summary => Steps.Any(s => s.State == StepState.Running) ? "Running" : Steps.Any(s => s.IsUndone) ? CanRollBack ? "Partly rolled back" : "Rolled back" : Done ? "Done" : Failed ? "Stopped, see step" : "Stopped";
+
+    /// <summary>The newest look that still says what people get: one from before a roll back doesn't.</summary>
+    [JsonIgnore] public HealthCheck? LatestHealth => Health.LastOrDefault(h => RolledBackAt is not { } undone || h.At > undone);
+
+    /// <summary>A server got another name: this run's own copy of the flow and its record go by the new one, so it can still go on and be rolled back.</summary>
+    public bool ServerRenamed(string from, string to)
+    {
+        lock (this)
+        {
+            var any = Plan.ServerRenamed(from, to);
+            foreach (var s in Steps)
+            {
+                foreach (var d in s.Deliveries.Where(d => string.Equals(d.Server, from, StringComparison.OrdinalIgnoreCase))) (d.Server, any) = (to, true);
+                for (var i = 0; i < s.MadeFolders.Count; i++)
+                    if (s.MadeFolders[i].StartsWith(from + "\n", StringComparison.OrdinalIgnoreCase)) (s.MadeFolders[i], any) = (to + s.MadeFolders[i][from.Length..], true);
+            }
+            return any;
+        }
+    }
 }
 
 /// <summary>Flows (flows.json) and their runs (flows\run id\run.json, with the files a run downloaded or made beside it).</summary>
@@ -168,6 +209,28 @@ public sealed class FlowStore
             }
         return ids.Where(i => _known.TryGetValue(i, out var k) && (plan == null || k.Plan == plan)).OrderByDescending(i => _known.TryGetValue(i, out var k) ? k.Started : default)
             .Take(most).Select(i => read.GetValueOrDefault(i) ?? Run(i)).OfType<FlowRun>().ToList();
+    }
+
+    /// <summary>A server got another name: every saved run that names it goes by the new one. Runs held in memory are left to whoever holds them.</summary>
+    public void ServerRenamed(string from, string to, IReadOnlyCollection<FlowRun> held)
+    {
+        foreach (var run in Runs().Where(r => held.All(h => h.Id != r.Id)))
+            if (run.ServerRenamed(from, to)) SaveRun(run);
+    }
+
+    /// <summary>A finished run needs no half downloads any more: they are only for going on where one stopped.</summary>
+    public void RemoveParts(FlowRun run)
+    {
+        var dir = new DirectoryInfo(FilesOf(run));
+        if (!dir.Exists || dir.LinkTarget != null) return;
+        foreach (var f in dir.EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
+                     .Where(f => f.Name.EndsWith(".part", StringComparison.OrdinalIgnoreCase) || f.Name.EndsWith(".vxstate", StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            /* One the flow holds under such a name is a real file. */
+            if (run.Files.Any(k => string.Equals(k.Path, f.FullName, StringComparison.OrdinalIgnoreCase))) continue;
+            try { f.Delete(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* in use: it goes with the run's files later */ }
+        }
     }
 
     /// <summary>One run as it is on disk now; null when it isn't there or can't be read.</summary>

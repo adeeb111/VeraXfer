@@ -9,7 +9,7 @@ internal sealed class ChecksumDialog : Form
 {
     private readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Top, Height = 28, ForeColor = Theme.Muted, BackColor = Theme.Surface, AutoEllipsis = true };
     private readonly SummaryBar _bar = new() { Dock = DockStyle.Top, Height = 34 };
-    private readonly ListView _list = Ui.List(("File", 380), ("Result", 120), ("SHA-256 found", 260));
+    private readonly ListView _list = Ui.List(("File", 380), ("Result", 120), ("SHA-256 found", 260)).MakesRoom();
     private readonly CancellationTokenSource _stop = new();
 
     private ChecksumDialog(string title)

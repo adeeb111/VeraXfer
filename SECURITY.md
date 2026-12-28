@@ -11,7 +11,8 @@ publicly, and the reporter is credited unless they ask not to be.
 
 ## Supported versions
 
-Only the latest release receives security fixes. Every published release keeps its SBOM, and those SBOMs are
+Only the latest release receives security fixes. VeraXfer doesn't look for its own updates: new versions are on the
+[releases page](https://github.com/adeeb111/VeraXfer/releases). Every published release keeps its SBOM, and those SBOMs are
 rescanned every six hours against new advisories ([status](https://github.com/adeeb111/VeraXfer/blob/security-status/SECURITY-STATUS.md),
 written by the scheduled scan on the `main` branch).
 
@@ -19,7 +20,7 @@ written by the scheduled scan on the `main` branch).
 
 - No telemetry. VeraXfer listens on the network only while you turn on one of two things, each for a limited time: the
   Lab server (read-only, one adapter) and Remote control (TCP and UDP 7444, on the one network you choose). Whether
-  anybody can reach them also depends on your firewall. What Remote control opens, and what keeps it closed, is in
+  anybody can reach them also depends on your firewall. Remote control has had no outside security test yet; what it opens, and what keeps it closed, is in
   [docs/security/REMOTE-CONTROL.md](docs/security/REMOTE-CONTROL.md). While it runs, VeraXfer watches the clipboard for copied download
   links (Settings can turn this off) and accepts browser hand-offs on a local named pipe for the current Windows
   user only, checked from both ends. A jump-host tunnel binds 127.0.0.1 only, for the life of the transfer.

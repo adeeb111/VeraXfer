@@ -17,7 +17,9 @@ internal sealed class CertificatesView : Panel
     private readonly JobManager _manager;
     private readonly ListView _list = Ui.List(("Name", 230), ("Kind", 120), ("Expires", 110), ("Left", 90), ("Issued by", 180), ("Where", 300));
     private readonly Label _status = Ui.Note("");
-    private bool _loading;
+    private const string WatchedFolder = "Watched folder";
+    private readonly Action _enable;
+    private bool _loading, _again;
 
     public CertificatesView(JobManager manager)
     {
@@ -40,7 +42,7 @@ internal sealed class CertificatesView : Panel
         addSite.Click += (_, _) =>
         {
             using var ask = new SecretPrompt("Site to watch (host or host:port, for example portal.example.com or 10.0.0.5:8443)", "Watch a site's certificate",
-                "VeraXfer connects to it when this list refreshes and reads its certificate's dates. Nothing is sent.", "Watch");
+                "VeraXfer connects to it when this list refreshes and reads its certificate's dates. Nothing is sent.", "Watch", hidden: false);
             if (ask.ShowDialog(this) != DialogResult.OK) return;
             if (CertificateCalendar.SplitSite(ask.Secret).Host == null) { _status.Text = "That isn't a host name or address."; return; }
             if (!_manager.Settings.Certificates.Sites.Contains(ask.Secret.Trim(), StringComparer.OrdinalIgnoreCase)) _manager.Settings.Certificates.Sites.Add(ask.Secret.Trim());
@@ -60,8 +62,11 @@ internal sealed class CertificatesView : Panel
             if (Selected() is not { } e) return;
             var w = _manager.Settings.Certificates;
             /* An unreachable site is listed with the text as typed (no port), so that counts too. */
-            w.Sites.RemoveAll(s => s.Trim() == e.Source || (CertificateCalendar.SplitSite(s) is var (h, p) && $"{h}:{p}" == e.Source));
-            w.Folders.RemoveAll(f => e.Source.StartsWith(f.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
+            var gone = w.Sites.RemoveAll(s => s.Trim() == e.Source || (CertificateCalendar.SplitSite(s) is var (h, p) && $"{h}:{p}" == e.Source));
+            var folders = w.Folders.Where(f => (e.Source.TrimEnd('\\') + "\\").StartsWith(f.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (gone == 0 && folders.Count == 0) { MessageBox.Show(this, "This one comes from your downloads, not from a folder or site you watch.", "Stop watching"); return; }
+            if (folders.Count > 0 && MessageBox.Show(this, $"Stop watching this whole folder?\n\n{string.Join("\n", folders)}", "Stop watching", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            w.Folders.RemoveAll(folders.Contains);
             _manager.SaveSettings();
             _ = ReloadAsync();
         };
@@ -74,6 +79,16 @@ internal sealed class CertificatesView : Panel
         top.Controls.Add(_status);
         Controls.Add(Ui.Card(_list));
         Controls.Add(top);
+        /* Each button only where it can do something. */
+        _enable = () =>
+        {
+            var e = Selected();
+            remove.Enabled = e != null;
+            reveal.Enabled = e != null && e.Kind != WatchedFolder && Path.IsPathRooted(e.Source);
+            redownload.Enabled = e?.FromUrl != null;
+        };
+        _list.SelectedIndexChanged += (_, _) => _enable();
+        _enable();
         VisibleChanged += (_, _) => { if (Visible) _ = ReloadAsync(); };
     }
 
@@ -89,11 +104,19 @@ internal sealed class CertificatesView : Panel
             foreach (var r in manager.History.All.Where(r => r.LocalPath != null && CertificateCalendar.LooksLikeCertificate(r.LocalPath)).Take(2000))
                 if (File.Exists(r.LocalPath) && seen.Add(r.LocalPath!))
                     entries.AddRange(CertificateCalendar.ReadFile(r.LocalPath!, r.Source.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? r.Source : null));
-            foreach (var folder in manager.Settings.Certificates.Folders.Where(Directory.Exists))
+            foreach (var folder in manager.Settings.Certificates.Folders)
             {
+                /* A folder with nothing in it, or that isn't there now, has a line of its own: you see it is watched and can stop it. */
+                void Alone() => entries.Add(new CertEntry(folder, Path.GetFileName(folder.TrimEnd('\\')) is { Length: > 0 } name ? name : folder, WatchedFolder, DateTime.MaxValue, null, null, null));
+                if (!Directory.Exists(folder)) { Alone(); continue; }
+                var before = entries.Count;
+                var known = false;
                 var files = Directory.EnumerateFiles(folder, "*", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 2, IgnoreInaccessible = true })
                     .Where(CertificateCalendar.LooksLikeCertificate).Take(2000);
-                foreach (var f in files) if (seen.Add(f)) entries.AddRange(CertificateCalendar.ReadFile(f));
+                foreach (var f in files)
+                    if (seen.Add(f)) entries.AddRange(CertificateCalendar.ReadFile(f));
+                    else known = true;
+                if (entries.Count == before && !known) Alone();
             }
         }, ct);
         foreach (var site in manager.Settings.Certificates.Sites.Take(100))
@@ -106,7 +129,8 @@ internal sealed class CertificatesView : Panel
 
     public async Task ReloadAsync()
     {
-        if (_loading) return;
+        /* Something added while it reads: it reads once more afterwards, or the new one wouldn't show. */
+        if (_loading) { _again = true; return; }
         _loading = true;
         _status.Text = "Reading certificates…";
         try
@@ -123,13 +147,14 @@ internal sealed class CertificatesView : Panel
                 var item = new ListViewItem(new[]
                 {
                     e.Name, e.Kind, unknown ? "" : e.Expires.ToString("yyyy-MM-dd"),
-                    unknown ? "unreachable" : left < 0 ? $"expired {-left} d ago" : $"{left} days",
+                    e.Kind == WatchedFolder ? (Directory.Exists(e.Source) ? "none found" : "not there") : unknown ? "unreachable" : left < 0 ? $"expired {-left} d ago" : $"{left} days",
                     e.Issuer ?? "", e.Source,
                 }) { Tag = e, UseItemStyleForSubItems = false, ToolTipText = e.Source };
                 item.SubItems[3].ForeColor = unknown ? Theme.Muted : left <= 7 ? Theme.Failure : left <= 30 ? Theme.Warning : Theme.Success;
                 _list.Items.Add(item);
             }
             _list.EndUpdate();
+            _enable();
             var soon = entries.Count(e => e.Expires != DateTime.MaxValue && e.DaysLeft(now) <= 30);
             _status.Text = entries.Count == 0 ? "Nothing yet: download a certificate, or watch a folder or a site."
                 : soon > 0 ? $"{soon} expire within 30 days (or already have)." : $"{entries.Count} watched; none expire within 30 days.";
@@ -137,5 +162,6 @@ internal sealed class CertificatesView : Panel
         /* Whatever fails is said here, never left as "Reading certificates…". */
         catch (Exception ex) { if (!IsDisposed) _status.Text = "Couldn't read the certificates: " + ex.Message; }
         finally { _loading = false; }
+        if (_again && !IsDisposed) { _again = false; await ReloadAsync(); }
     }
 }

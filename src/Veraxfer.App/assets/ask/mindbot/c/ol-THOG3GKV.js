@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={old:["having lived for a relatively long time or attained a specific age"],older:["advanced in years;"],olympic:["of or relating to the Olympic Games"]};export{e as default};

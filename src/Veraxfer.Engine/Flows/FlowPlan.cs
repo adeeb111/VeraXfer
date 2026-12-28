@@ -92,8 +92,9 @@ public sealed class FlowPlan
                 case FlowKind.Zip or FlowKind.Checksums when s.Get("name").Length > 0 && LocalNames.Problem(Fill(s.Get("name"), "1", "1")) is { } p:
                     bad.Add(at + p);
                     break;
-                case FlowKind.Website when s.Get("folder").Length == 0 && !haveFiles:
-                    bad.Add(at + "choose the website's folder.");
+                /* Without a folder it publishes what an unzip or a build unpacked; plain files give it nothing. */
+                case FlowKind.Website when s.Get("folder").Length == 0 && !on.Take(i).Any(b => b.Kind is FlowKind.Extract or FlowKind.GitHubBuild):
+                    bad.Add(at + "choose the website's folder, or put an Unzip step before it.");
                     break;
                 case FlowKind.PublicCheck:
                     foreach (var u in Lines(s.Get("files")).Concat(Lines(s.Get("pages")).Select(l => PageRule(l).Url)))
@@ -131,6 +132,23 @@ public sealed class FlowPlan
         return list.Count == 0 || list.Any(p => Wild(p, name));
     }
 
+    /// <summary>A server got another name: the steps that send to it go by the new one. True when one did.</summary>
+    public bool ServerRenamed(string from, string to)
+    {
+        var any = false;
+        foreach (var s in Steps)
+            foreach (var key in new[] { "servers", "server" })
+            {
+                var names = Split(s.Get(key));
+                var at = names.FindIndex(n => string.Equals(n, from, StringComparison.OrdinalIgnoreCase));
+                if (at < 0) continue;
+                names[at] = to;
+                s.With[key] = string.Join("; ", names);
+                any = true;
+            }
+        return any;
+    }
+
     /// <summary>* and ? only. Linear matching, so no pattern can make it slow.</summary>
     public static bool Wild(string pattern, string text) =>
         System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern, text, ignoreCase: true);
@@ -151,7 +169,8 @@ public static class FlowBlocks
             new FlowField("workflow", "Workflow file", "ci.yml", Needed: true), new FlowField("artifact", "Artifact", "*   (empty: all)"),
             new FlowField("checks", "Must have passed", "build; CodeQL   (empty: every workflow)")),
         new(FlowKind.Download, "Web address", "Get", "Downloads one file.", false,
-            new FlowField("url", "Address", "https://…", Needed: true), new FlowField("sha256", "Expected SHA-256", "optional")),
+            new FlowField("url", "Address", "https://…", Needed: true), new FlowField("sha256", "Expected SHA-256", "empty: looks for one next to the file"),
+            new FlowField("must", "Stop without a SHA-256", "", FieldKind.YesNo)),
         new(FlowKind.Check, "Check files", "Prepare", "Stops the flow if something is missing or not signed.", false,
             new FlowField("need", "Files that must be there", "App.exe; *.zip"), new FlowField("signer", "Signed by", "a name in the signature"), Which),
         new(FlowKind.Extract, "Unzip", "Prepare", "Unpacks zip files. The contents join the flow's files.", false, Which),
@@ -164,7 +183,7 @@ public static class FlowBlocks
         new(FlowKind.Deliver, "Send to servers", "Publish", "Sends, verifies and keeps the file it replaces.", true,
             new FlowField("servers", "Servers", "", FieldKind.Servers, true), new FlowField("folder", "Folder there", "empty: the server's own", FieldKind.RemoteFolder), Which),
         new(FlowKind.Website, "Publish a website", "Publish", "Sends only what changed. Old pages are kept on the server.", true,
-            new FlowField("server", "Server", "", FieldKind.Server, true), new FlowField("folder", "Website folder on this PC", "empty: the flow's files", FieldKind.Folder),
+            new FlowField("server", "Server", "", FieldKind.Server, true), new FlowField("folder", "Website folder on this PC", "empty: what was unzipped", FieldKind.Folder),
             new FlowField("to", "Folder there", "empty: the server's own", FieldKind.RemoteFolder), new FlowField("skip", "Never send", "drafts; *.psd"),
             new FlowField("remove", "Move away pages that are gone here", "", FieldKind.YesNo)),
         new(FlowKind.GitHubPublish, "Publish on GitHub", "Publish", "Makes a draft, uploads, checks every file, then publishes. Needs a GitHub token.", true,
@@ -220,6 +239,11 @@ public static class FlowTemplates
             Name = "Publish a website", Recheck = true,
             Steps = { S(FlowKind.Approval), S(FlowKind.Website), S(FlowKind.PublicCheck, ("wait", "5")) },
         }),
+        ("Download, check, send", "Checked here, sent, checked again on the server", () => new FlowPlan
+        {
+            Name = "Download, check, send",
+            Steps = { S(FlowKind.Download, ("must", "yes")), S(FlowKind.Approval), S(FlowKind.Deliver) },
+        }),
         ("Download, unzip, send", "A file from the web, unpacked, to a server", () => new FlowPlan
         {
             Name = "Download, unzip, send",
@@ -240,7 +264,12 @@ public static class FlowTemplates
             /* The next release has another number in its name: the version part becomes a *. */
             plan.Steps.Add(S(FlowKind.GitHubRelease, ("repo", $"{owner}/{repo}"), ("files", Regex.Replace(asset, @"\d+(?:[._]\d+)+", "*", RegexOptions.None, TimeSpan.FromSeconds(1)))));
         else if (Uri.TryCreate(r.Source, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp))
-            plan.Steps.Add(S(FlowKind.Download, ("url", TransferRecord.Redact(u))));
+        {
+            var step = S(FlowKind.Download, ("url", TransferRecord.Redact(u)));
+            /* The hash given by hand for that file goes along: the flow must not check less than the transfer did. */
+            if (r is { HashSource: nameof(HashSource.UserPasted), State: nameof(Jobs.JobState.Completed), Sha256: { } given }) step.With["sha256"] = given;
+            plan.Steps.Add(step);
+        }
         else if (r.LocalPath != null && r.Deliveries.Count > 0) plan.Steps.Add(S(FlowKind.Files, ("path", r.LocalPath)));
         else return null;
         var servers = r.Deliveries.Select(d => d.Destination).Distinct(StringComparer.OrdinalIgnoreCase).ToList();

@@ -34,6 +34,7 @@ internal sealed class RemoteView : Panel
     private readonly CheckBox _control = new() { Text = "Let PCs use what you allowed (off: they can only look)", Checked = true, AutoSize = true, Margin = new Padding(0, 6, 0, 8) };
     private readonly ListView _devices = Ui.List(("PC", 200), ("May use", 340), ("Last connected", 150));
     private readonly Button _back = Ui.Button("Let back in", width: 130, icon: Glyph.Check);
+    private readonly Action _enable;
     private RemoteBar? _bar;
     private RemoteViewer? _shown;
     private RemoteAskForm? _ask;
@@ -68,13 +69,15 @@ internal sealed class RemoteView : Panel
         FillNetworks();
         _network.DropDown += (_, _) => FillNetworks();
         _switch.Click += (_, _) => { if (On) _link.Stop(); else TurnOn(); };
-        _copy.Click += (_, _) => { if (Ui.TrySetClipboard(_address.Text)) _note.Text = "Address copied."; };
+        _copy.Click += (_, _) => _note.Text = Ui.TrySetClipboard(_address.Text) ? "Address copied." : Ui.ClipboardBusy;
         _control.CheckedChanged += (_, _) => _link.AllowControl(_control.Checked);
 
         var forget = Ui.Button("Forget PC", width: 130, icon: Glyph.Delete);
         forget.Click += (_, _) =>
         {
             if (_devices.SelectedItems.Count == 0 || _devices.SelectedItems[0].Tag is not RemoteDevice d) { _note.Text = "Choose a PC in the list first."; return; }
+            if (MessageBox.Show(this, $"Forget {d.Name}? It can't connect until you allow it here again.", "Forget PC",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             _link.Forget(d.Id);
         };
         var change = Ui.Button("What it may use", width: 150, icon: Glyph.Eye);
@@ -92,6 +95,7 @@ internal sealed class RemoteView : Panel
             if ((chosen is { Stopped: true } ? chosen : stopped.Count == 1 ? stopped[0] : null) is not { } d) { _note.Text = "Choose the stopped PC in the list first."; return; }
             _link.LetBack(d.Id);
         };
+        _enable = Ui.OnSelection(_devices, change, forget);
         var first = Ui.Row();
         first.Controls.AddRange(new Control[] { _state, new Label { Text = "Off after", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 10, 6, 0) }, _length, new Label { Text = "On", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 10, 6, 0) }, _network, _switch });
         _addressRow.Controls.AddRange(new Control[] { _address, _copy });
@@ -206,10 +210,12 @@ internal sealed class RemoteView : Panel
                 : $"On your other PC choose \"Control other PCs\" and add this one. If Windows asks about the network, allow it. Off at {_link.Until:HH:mm}."
             : _link.Starting ? "Starting…" : _link.Why;
 
+        var chosen = _devices.SelectedItems.Count > 0 ? (_devices.SelectedItems[0].Tag as RemoteDevice)?.Id : null;
         _devices.BeginUpdate();
         _devices.Items.Clear();
-        foreach (var d in _link.Devices) _devices.Items.Add(new ListViewItem(new[] { d.Name, d.Stopped ? "Stopped by you, can't connect" : d.May.InWords, d.LastSeen.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.CurrentCulture) }) { Tag = d });
+        foreach (var d in _link.Devices) _devices.Items.Add(new ListViewItem(new[] { d.Name, d.Stopped ? "Stopped by you, can't connect" : d.May.InWords, d.LastSeen.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.CurrentCulture) }) { Tag = d, Selected = d.Id == chosen });
         _devices.EndUpdate();
+        _enable();
         _back.Visible = _link.On && _link.Devices.Any(d => d.Stopped);
 
         if (_bar != null && viewer != _shown) { _bar.Close(); _bar.Dispose(); _bar = null; }

@@ -76,6 +76,17 @@ public sealed class FlowTests : IDisposable
     private static void Good(FlowRun run) => Assert.True(run.Done, string.Join(" | ", run.Steps.Select(s => $"{s.State}: {s.Note}")));
 
     [Fact]
+    public void A_flow_made_from_a_transfer_keeps_the_hash_given_for_it()
+    {
+        var sha = new string('a', 64);
+        TransferRecord R(string source, string state) => new() { Source = "https://example.com/tool.bin", FileName = "tool.bin", Sha256 = sha, HashSource = source, State = state };
+        Assert.Equal(sha, FlowTemplates.FromTransfer(R("UserPasted", "Completed"))!.Steps[0].Get("sha256"));
+        /* Only one given by hand: the site's own is looked up again each time. A file that didn't match gives nothing to hold on to. */
+        Assert.Equal("", FlowTemplates.FromTransfer(R("Sidecar", "Completed"))!.Steps[0].Get("sha256"));
+        Assert.Equal("", FlowTemplates.FromTransfer(R("UserPasted", "VerificationFailed"))!.Steps[0].Get("sha256"));
+    }
+
+    [Fact]
     public async Task Files_go_to_a_server_and_come_back_with_a_roll_back()
     {
         Put("out/App.exe", "new");
@@ -91,6 +102,60 @@ public sealed class FlowTests : IDisposable
         Assert.Equal("old", File.ReadAllText(At("live", "App.exe")));
         Assert.False(File.Exists(At("live", "SHA256SUMS")));
         Assert.False(saved.CanRollBack);
+    }
+
+    private string Zip(params (string Name, string Text)[] entries)
+    {
+        var path = Path.Combine(_dir, "pages.zip");
+        using var z = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create);
+        foreach (var (name, text) in entries) { using var w = new StreamWriter(z.CreateEntry(name).Open()); w.Write(text); }
+        return path;
+    }
+
+    [Fact]
+    public async Task Unpacked_files_keep_their_folders_and_the_zip_stays_here()
+    {
+        var zip = Zip(("index.html", "home"), ("docs/index.html", "docs"), ("docs/img/deep/a.txt", "a"));
+        var run = await Run(Plan(S(FlowKind.Files, "path", zip), S(FlowKind.Extract), S(FlowKind.Approval), S(FlowKind.Deliver, "servers", "live; test")));
+        Good(run);
+        foreach (var server in new[] { "live", "test" })
+        {
+            Assert.Equal(("home", "docs", "a"), (File.ReadAllText(At(server, "index.html")), File.ReadAllText(At(server, "docs/index.html")), File.ReadAllText(At(server, "docs/img/deep/a.txt"))));
+            Assert.False(File.Exists(At(server, "pages.zip")));
+        }
+        Assert.DoesNotContain(_asked.Single().Files, f => f.Name == "pages.zip");
+        Assert.Contains("is replaced", _asked.Single().Next.Single());
+        Assert.All(await Runner().RollBackAsync(run, _ => { }, default), l => Assert.Equal((true, "3 files removed"), (l.Ok, l.Note)));
+        Assert.False(File.Exists(At("live", "docs/index.html")));
+        /* The folders this run made go too, the server's own stays. */
+        Assert.False(Directory.Exists(At("live", "docs")));
+        Assert.True(Directory.Exists(Path.GetDirectoryName(At("live", "index.html"))));
+        Assert.Equal("Rolled back", run.Summary);
+    }
+
+    [Fact]
+    public async Task A_partial_roll_back_says_so_and_keeps_folders_that_are_in_use()
+    {
+        Directory.CreateDirectory(At("live", "docs"));
+        var run = await Run(Plan(S(FlowKind.Files, "path", Zip(("docs/a.txt", "a"), ("new/b.txt", "b"))), S(FlowKind.Extract), S(FlowKind.Deliver, "servers", "live")));
+        Good(run);
+        File.WriteAllText(At("live", "new/b.txt"), "somebody changed it");
+        var line = Assert.Single(await Runner().RollBackAsync(run, _ => { }, default));
+        Assert.False(line.Ok);
+        Assert.Contains("1 file removed; ", line.Note);
+        Assert.Contains("was changed since", line.Note);
+        Assert.Equal("Partly rolled back", run.Summary);
+        /* "docs" was there before this run; "new" still holds somebody's file. */
+        Assert.True(Directory.Exists(At("live", "docs")) && File.Exists(At("live", "new/b.txt")));
+    }
+
+    [Fact]
+    public async Task The_zip_goes_too_when_it_is_asked_for()
+    {
+        var run = await Run(Plan(S(FlowKind.Files, "path", Zip(("a.txt", "a"))), S(FlowKind.Extract), S(FlowKind.Approval), S(FlowKind.Deliver, "servers", "live", "files", "*.zip; a.txt")));
+        Good(run);
+        Assert.True(File.Exists(At("live", "pages.zip")) && File.Exists(At("live", "a.txt")));
+        Assert.Contains(_asked.Single().Files, f => f.Name == "pages.zip");
     }
 
     [Fact]

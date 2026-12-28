@@ -128,6 +128,9 @@ export function statusLines(st) {
   return lines;
 }
 
+/** "how fast is my download?", "how long is left?": VeraXfer's own figures, not something to look up. */
+export const SPEED_Q = /^(?:(?:hey|hi|ok|so|please|and)[, ]+)*(?:how fast (?:is|are) (?:it|this|that|(?:(?:my|the) )?(?:\S+ )?(?:downloads?|uploads?|transfers?|sending))(?: going| running)?|how fast (?:am i|is it|are we) (?:downloading|sending|uploading)|what(?:'s| is) (?:my|the) (?:current )?(?:download|upload|transfer) (?:speed|rate))(?: right)?(?: now)?\s*[?.!]*$/i;
+
 /** MindBot's host: what only VeraXfer has. reg() gives the registry as it is now. */
 /* "how do I …?": VeraXfer's own steps, from START-HERE.txt and the labels on its screens. Told, never run from chat. */
 function inOrder(id, title, said, confirm = []) {
@@ -245,6 +248,10 @@ export function askBot({ mindbot, registry, bridge, store, docs }) {
     if (SERVERS_Q.test(t) && !SEND.test(t)) {
       const l = reg.servers || [];
       return say(l.length ? 'Your servers: ' + l.map(x => `${x.name} (${x.kind}, ${x.host})`).join(', ') + '.' : 'You have no servers yet. Add one under Servers.', 'veraxfer', 'Read now from VeraXfer\'s servers.', s, t0);
+    }
+    if (SPEED_Q.test(t)) {
+      const r = await bridge.call('measure', {});
+      if (r && r.ok) { const m = measured(r.data); return say([m.lead, ...m.lines].join('\n'), 'veraxfer', 'Measured now by VeraXfer; nothing was sent.', s, t0); }
     }
     const gap = missing(t, reg);
     if (gap) return say(gap, 'veraxfer', 'A send was asked, but a piece of it was missing; nothing was started.', s, t0);

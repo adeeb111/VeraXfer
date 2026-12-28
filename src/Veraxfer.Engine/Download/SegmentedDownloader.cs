@@ -278,8 +278,8 @@ public sealed partial class SegmentedDownloader
             Directory.CreateDirectory(_request.OutputFolder);
             if (FinalPath == null)
             {
-                FinalPath = UniquePath(Path.Combine(_request.OutputFolder, SafeName(_request.FileName ?? _probe.FileName ?? NameFromUrl(_probe.FinalUri))), reserve: true,
-                    ownerUrl: Store.TransferRecord.Redact(_probe.FinalUri));
+                FinalPath = TakeBack(OwnPart) ?? UniquePath(Path.Combine(_request.OutputFolder, SafeName(_request.FileName ?? _probe.FileName ?? NameFromUrl(_probe.FinalUri))), reserve: true,
+                    ownerUrl: Store.TransferRecord.Redact(_probe.FinalUri), ownerQuery: Checkpoint.QueryKeyOf(_request.Url), partOwned: PartOwned);
                 _reservedPath = FinalPath;
             }
             PartPath = FinalPath + ".part";
@@ -339,6 +339,11 @@ public sealed partial class SegmentedDownloader
             _disk.Dispose();
         }
     }
+
+    /// <summary>The .part an earlier run of this transfer left: this run goes on in it, whatever other names are free now.</summary>
+    internal string? OwnPart { get; init; }
+    /// <summary>Whether a .part belongs to another transfer on the list (a stopped one doesn't hold its name).</summary>
+    internal Func<string, bool>? PartOwned { get; init; }
 
     private string? _reservedPath;
     private DiskReservation _disk = DiskReservation.None;

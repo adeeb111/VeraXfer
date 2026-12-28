@@ -21,6 +21,8 @@ internal sealed class TransferDetails : Control
     private readonly PillButton _toggle = new() { Kind = PillKind.Secondary, Height = 34, IconGlyph = Glyph.Pause, Text = "Pause" };
     private readonly PillButton _folder = new() { Kind = PillKind.Secondary, Height = 34, IconGlyph = Glyph.Folder, Text = "Folder" };
     private readonly PillButton _more = new() { Kind = PillKind.Secondary, Height = 34, IconGlyph = Glyph.Info, Text = "What's happening", Compact = true };
+    private readonly PillButton _close = new() { Kind = PillKind.Ghost, IconGlyph = Glyph.Cancel, Text = "Close details", Compact = true };
+    public event EventHandler? CloseRequested;
     private readonly Dictionary<string, int> _linkIndex = new();
     private readonly float[] _fill = new float[GridCols * GridRows];
     private readonly int[] _link = new int[GridCols * GridRows];
@@ -39,7 +41,7 @@ internal sealed class TransferDetails : Control
         _toggle.Click += (_, _) =>
         {
             if (_job == null) return;
-            TransferActions.TogglePause(_manager, _job);
+            TransferActions.Toggle(_manager, _job, Handlers);
             Handlers?.Changed();
             Refresh(_job);
         };
@@ -49,7 +51,8 @@ internal sealed class TransferDetails : Control
             else if (_job?.Request?.OutputFolder is { } f && Directory.Exists(f)) Shell.OpenFolder(f);
         };
         _more.Click += (_, _) => { if (_job != null) Handlers?.Inspect(_job); };
-        foreach (var b in new[] { _toggle, _folder, _more }) { b.BackColor = Theme.Surface; Controls.Add(b); }
+        _close.Click += (_, _) => CloseRequested?.Invoke(this, EventArgs.Empty);
+        foreach (var b in new[] { _close, _toggle, _folder, _more }) { b.BackColor = Theme.Surface; Controls.Add(b); }
         LayoutButtons();
     }
 
@@ -66,7 +69,8 @@ internal sealed class TransferDetails : Control
             var toggle = TransferActions.ToggleText(job);
             _toggle.Enabled = toggle != null;
             _toggle.Text = toggle ?? "Done";
-            _toggle.IconGlyph = toggle == "Pause" ? Glyph.Pause : toggle == null ? Glyph.Check : Glyph.Play;
+            LayoutButtons();
+            _toggle.IconGlyph = toggle == "Pause" ? Glyph.Pause : toggle == null ? Glyph.Check : toggle == "Resume" ? Glyph.Play : Glyph.Refresh;
             /* Asked of the disk only when the transfer or its state changes, not twice a second (a sleeping share can take seconds). */
             if (_folderCheckedFor != (job, job.State))
             {
@@ -85,6 +89,16 @@ internal sealed class TransferDetails : Control
     private int _paintedLook;
     private TransferJob? _paintedJob;
 
+    /// <summary>What holds it back or stopped it, whole: the list has room for the first words only.</summary>
+    private static string? HeldBackBy(TransferJob job) => job.State switch
+    {
+        JobState.Running or JobState.Paused => job.CurrentVerdict()?.Text,
+        JobState.Failed => job.CurrentVerdict()?.Text ?? job.Error,
+        JobState.VerificationFailed => job.Verification?.State == Veraxfer.Engine.Verify.VerificationState.VerificationFailed
+            ? "SHA-256 doesn't match. The file is kept as .part and was not delivered." : job.Error,
+        _ => null,
+    };
+
     /// <summary>Everything the panel draws for this transfer, as one number.</summary>
     private int Fingerprint(TransferJob job)
     {
@@ -98,7 +112,7 @@ internal sealed class TransferDetails : Control
         foreach (var f in _fill) h.Add((int)(f * 256));
         foreach (var l in _link) h.Add(l);
         foreach (var (_, v) in Stats(job, done, total)) h.Add(v);
-        if (job.State is JobState.Running or JobState.Paused or JobState.Failed) h.Add(job.CurrentVerdict()?.Text);
+        h.Add(HeldBackBy(job));
         if (job.Downloader is { } d)
             foreach (var (id, bps) in ShownSpeed.LinksOf(job)) { h.Add(id); h.Add(Units.Speed(bps)); }
         foreach (var r in job.Deliveries) { h.Add(r.Step); h.Add(r.Destination.Name); h.Add(TransferText.DeliveryLine(r)); }
@@ -113,14 +127,17 @@ internal sealed class TransferDetails : Control
         var d = job.Downloader;
         var speed = ShownSpeed.Of(job);
         var started = d?.Started is { } s && s != default ? s : job.Added;
-        var end = job.FinishedAt ?? DateTime.Now;
+        /* Counts only while it runs, or up to when it stopped. Back from a restart and not started again there is no such run:
+           what is left is the time it took before, and never the time since. */
+        var moving = job.State is JobState.Running or JobState.Delivering;
+        var elapsed = job.EarlierRuns + (job.FinishedAt is { } stopped && job.State != JobState.Queued ? stopped - started : moving ? DateTime.Now - started : TimeSpan.Zero);
         return new (string K, string V)[]
         {
             ("SPEED", speed > 0 ? Units.Speed(speed).Trim() : "—"),
             ("TIME LEFT", TransferText.Left(done, total, speed) is { Length: > 0 } left ? left : "—"),
             ("CONNECTIONS", d != null && job.State == JobState.Running ? $"{d.ActiveWorkers}" : job.State == JobState.Delivering ? $"{job.Deliveries.Count(r => !r.Succeeded)}" : "—"),
             ("RETRIES", job.AutoRetries.ToString()),
-            ("ELAPSED", job.State == JobState.Queued && job.EarlierRuns == TimeSpan.Zero ? "—" : TransferText.Elapsed(job.EarlierRuns + (job.State == JobState.Queued ? TimeSpan.Zero : end - started))),
+            ("ELAPSED", elapsed <= TimeSpan.Zero && !moving ? "—" : TransferText.Elapsed(elapsed)),
             ("DISK WRITE", d?.DiskBytesPerSecond is { } disk && disk > 0 ? $"{disk / 1e6:0} MB/s" : "—"),
         };
     }
@@ -131,9 +148,12 @@ internal sealed class TransferDetails : Control
     {
         var w = Width - Pad * 2;
         int y = Pad + P(48), gap = P(8), moreW = P(42), h = P(34);
-        var half = (w - moreW - gap * 2) / 2;
-        _toggle.SetBounds(Pad, y, half, h);
-        _folder.SetBounds(Pad + half + gap, y, half, h);
+        var both = w - moreW - gap * 2;
+        /* Equal halves, unless the first one's words ("Download again") need more; the second always keeps room for its own. */
+        var first = Math.Max(both / 2, Math.Min(_toggle.PreferredWidthFor(), both - _folder.PreferredWidthFor() + P(16)));
+        _close.SetBounds(Width - P(38), P(8), P(30), P(30));
+        _toggle.SetBounds(Pad, y, first, h);
+        _folder.SetBounds(Pad + first + gap, y, both - first, h);
         _more.SetBounds(Pad + w - moreW, y, moreW, h);
     }
 
@@ -200,7 +220,7 @@ internal sealed class TransferDetails : Control
         var w = Width - Pad * 2;
         if (_job is not { } job)
         {
-            TextRenderer.DrawText(g, "Select a transfer to see its details.", Theme.Small, new Rectangle(Pad, Pad + P(10), w, P(40)), Theme.Muted, flags | TextFormatFlags.WordBreak);
+            TextRenderer.DrawText(g, "Select a transfer to see its details.", Theme.Small, new Rectangle(Pad, Pad + P(10), w - P(30), P(40)), Theme.Muted, flags | TextFormatFlags.WordBreak);
             return;
         }
 
@@ -210,8 +230,8 @@ internal sealed class TransferDetails : Control
         using (var path = Theme.Rounded(tile, P(9)))
         using (var tb = new SolidBrush(up ? Theme.RowLine : Theme.AccentTint)) g.FillPath(tb, path);
         TextRenderer.DrawText(g, up ? "↑" : "↓", Theme.Title, Rectangle.Round(tile), up ? Theme.Muted : Theme.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-        TextRenderer.DrawText(g, job.DisplayName, Theme.Title, new Rectangle(Pad + P(46), Pad - 1, w - P(46), P(22)), Theme.Text, flags);
-        TextRenderer.DrawText(g, Route(job), Theme.Small, new Rectangle(Pad + P(46), Pad + P(20), w - P(46), P(18)), Theme.Muted, flags | TextFormatFlags.PathEllipsis);
+        TextRenderer.DrawText(g, job.DisplayName, Theme.Title, new Rectangle(Pad + P(46), Pad - 1, w - P(74), P(22)), Theme.Text, flags);
+        TextRenderer.DrawText(g, Route(job), Theme.Small, new Rectangle(Pad + P(46), Pad + P(20), w - P(74), P(18)), Theme.Muted, flags | TextFormatFlags.PathEllipsis);
 
         var y = Pad + P(48) + P(34) + P(18);
 
@@ -257,9 +277,9 @@ internal sealed class TransferDetails : Control
         y += boxH * 3 + P(14);
 
         /* The Doctor, only when something is holding it back. */
-        if (job.State is JobState.Running or JobState.Paused or JobState.Failed && job.CurrentVerdict() is { } verdict)
+        if (HeldBackBy(job) is { Length: > 0 } verdict)
         {
-            var size = TextRenderer.MeasureText(g, verdict.Text, Theme.Small, new Size(w - P(40), P(200)), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            var size = TextRenderer.MeasureText(g, verdict, Theme.Small, new Size(w - P(40), P(200)), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
             var verdictH = Math.Min(P(96), size.Height + P(18));
             /* On a short window the Doctor's verdict is kept in view, drawn over the bottom of the figures above it. */
             if (y + verdictH > Height - Pad) y = Math.Max(P(48), Height - Pad - verdictH);
@@ -273,7 +293,7 @@ internal sealed class TransferDetails : Control
                 g.DrawPath(p, path);
             }
             TextRenderer.DrawText(g, Glyph.Info, Theme.IconSmall, new Rectangle(Pad + P(8), y + P(9), P(18), P(18)), Theme.Warning, TextFormatFlags.HorizontalCenter);
-            TextRenderer.DrawText(g, verdict.Text, Theme.Small, new Rectangle(textRect.X, textRect.Y, textRect.Width, (int)box.Height - P(14)), Theme.Text,
+            TextRenderer.DrawText(g, verdict, Theme.Small, new Rectangle(textRect.X, textRect.Y, textRect.Width, (int)box.Height - P(14)), Theme.Text,
                 TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
             y += (int)box.Height + P(14);
         }

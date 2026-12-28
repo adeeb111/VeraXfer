@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={etch:["make an etching of"],eternally:["for a limitless time"],ethnic:["denoting or deriving from or distinctive of the ways of living built up by"]};export{e as default};

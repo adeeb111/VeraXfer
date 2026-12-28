@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={owe:["be obliged to pay or repay"],own:["have ownership or possession of","belonging to or on behalf of a specified person ; preceded by a possessive"],owned:["having an owner; often used in combination"]};export{e as default};

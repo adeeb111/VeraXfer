@@ -1,7 +1,18 @@
 name: release
-# Push a tag vX.Y.Z to release. Nothing is published unless every gate passes:
+# Push a tag vX.Y.Z to prepare a release. It ends as a DRAFT only the owner sees: a person publishes it, after signing.
+# No draft is made unless every gate passes:
 #  CI (unit, protocol security tests on real SSH/FTP/FTPS servers, smoke test), the vulnerability gate (critical,
 #  unexcepted high, known-exploited), scanner health, the secret scan of the actual package, and the SBOM's presence.
+#
+# Signing happens on the owner's PC (the certificate never comes here), with tools/package.ps1. The order matters, because
+# signing changes the files' bytes:
+#  1. Sign VeraXfer.exe and appdoor.dll in the package folder, with a timestamp.
+#  2. Only then write SHA256SUMS.txt in the package, and make the zip.
+#  3. Build the setup from that folder with signing on: Inno Setup signs the uninstaller inside it, then the setup itself.
+#  4. Write the outer SHA256SUMS over the signed zip and setup.
+#  5. Replace the draft's zip, setup and SHA256SUMS with those (gh release upload <tag> <files> --clobber), take
+#     "UNSIGNED DRAFT" out of its title, check the signatures once more, and publish by hand.
+# The build attestations below are for the unsigned files of this run: they do not match the signed ones.
 on:
   push:
     tags: ['v[0-9]*.[0-9]*.[0-9]*']
@@ -31,6 +42,10 @@ jobs:
         run: |
           version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -1)
           [ "$TAG" = "v$version" ] || { echo "::error::tag $TAG does not match version $version"; exit 2; }
+      - name: The changelog must have this version's section (it becomes the release notes)
+        run: |
+          awk -v v="${TAG#v}" 'index($0, "## [" v "]") == 1 {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::CHANGELOG.md has no section ## [${TAG#v}], or it is empty"; exit 2; }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: VeraXfer-win-x64
@@ -64,10 +79,8 @@ jobs:
           subject-path: |
             assets/*.zip
             assets/*.exe
-      - name: Create the release
+      - name: Create the draft release
         run: |
-          # Notes: what changed (this version's CHANGELOG section), then the security status.
-          awk -v v="${TAG#v}" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
-          [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+          # Notes: what changed (this version's CHANGELOG section, read above), then the security status.
           { echo; echo "---"; echo; cat "assets/SECURITY-STATUS-$TAG.md"; } >> notes.md
-          gh release create "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --title "VeraXfer $TAG" --notes-file notes.md --verify-tag
+          gh release create "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --draft --title "VeraXfer $TAG - UNSIGNED DRAFT" --notes-file notes.md --verify-tag

@@ -138,10 +138,10 @@ internal class PillButton : Button
             return;
         }
         var textSize = TextRenderer.MeasureText(g, Text, Font, Size.Empty, flags);
-        var iconW = IconGlyph != null ? 20 : 0;
+        var iconW = IconGlyph != null ? LogicalToDeviceUnits(20) : 0;
         var x = Math.Max(4, (Width - textSize.Width - iconW) / 2);
         if (IconGlyph != null)
-            TextRenderer.DrawText(g, IconGlyph, Theme.IconSmall, new Rectangle(x, textRect.Y, 18, textRect.Height), text, flags | TextFormatFlags.HorizontalCenter);
+            TextRenderer.DrawText(g, IconGlyph, Theme.IconSmall, new Rectangle(x, textRect.Y, LogicalToDeviceUnits(18), textRect.Height), text, flags | TextFormatFlags.HorizontalCenter);
         TextRenderer.DrawText(g, Text, Font, new Rectangle(x + iconW, textRect.Y, Width - x - iconW, textRect.Height), text, flags);
     }
 }
@@ -186,7 +186,7 @@ internal sealed class StatusPill : Control
     }
 }
 
-/// <summary>Two-option segmented switch (MB/s | Mbps) made of real buttons. Instant, no animation.</summary>
+/// <summary>A segmented switch (MB/s | Mbps, or the tools) made of real buttons. Instant, no animation.</summary>
 internal sealed class SegmentedToggle : Panel
 {
     private readonly SegButton[] _buttons;
@@ -205,18 +205,22 @@ internal sealed class SegmentedToggle : Panel
         }
     }
 
-    public SegmentedToggle(params string[] options)
+    public SegmentedToggle(params string[] options) : this(72, "Show speeds in ", options) { }
+
+    /// <param name="each">Width of one option at 100%.</param>
+    /// <param name="says">What a screen reader says before the option's name.</param>
+    public SegmentedToggle(int each, string says, params string[] options)
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         /* Sizes at 100%, grown with this screen's scale. */
         int P(int v) => LogicalToDeviceUnits(v);
-        Size = new Size(P(72) * options.Length + P(6), P(38));
+        Size = new Size(P(each) * options.Length + P(6), P(38));
         BackColor = Theme.Background;
-        _buttons = options.Select((o, i) => new SegButton { Text = o, On = i == 0, AccessibleName = "Show speeds in " + o }).ToArray();
+        _buttons = options.Select((o, i) => new SegButton { Text = o, On = i == 0, AccessibleName = says + o }).ToArray();
         for (var i = 0; i < _buttons.Length; i++)
         {
             var index = i;
-            _buttons[i].SetBounds(P(3) + i * P(72), P(3), P(72), Height - P(6));
+            _buttons[i].SetBounds(P(3) + i * P(each), P(3), P(each), Height - P(6));
             _buttons[i].Click += (_, _) => SelectedIndex = index;
             Controls.Add(_buttons[i]);
         }
@@ -248,7 +252,14 @@ internal sealed class SegmentedToggle : Panel
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Theme.CellEmpty);
+            /* The first and last stand on the track's round ends: what is outside them is the window's colour. */
+            g.Clear(Parent?.Parent?.BackColor ?? Theme.Background);
+            if (Parent is { } track)
+            {
+                using var whole = Theme.Rounded(new RectangleF(0.5f - Left, 0.5f - Top, track.Width - 1.5f, track.Height - 1.5f), (track.Height - 1.5f) / 2f);
+                using var under = new SolidBrush(Theme.CellEmpty);
+                g.FillPath(under, whole);
+            }
             var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 2.5f);
             if (_on)
             {

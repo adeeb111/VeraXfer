@@ -47,7 +47,7 @@ internal sealed partial class ExplorerView
         };
     }
 
-    private enum Conflict { Replace, Skip, KeepBoth }
+    private enum Conflict { Replace, Skip, KeepBoth, Cancel }
 
     // ---- upload: files and folders to the open server folder ----------------------------------
 
@@ -58,7 +58,7 @@ internal sealed partial class ExplorerView
         if (_target is not { } target) { _status.Text = "Connect to the server first (Enter in quick connect)."; return; }
         using var use = InUse(target);
         if (items.Count == 0) { _status.Text = "Select files or folders on the left, or drag them onto the server."; return; }
-        var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
+        var folder = RemoteFolder;
         /* Asked before anything happens on the server: Cancel leaves it exactly as it was, with no empty folders. */
         if (AfterCommands.Ask(this, new[] { p }) is not { } runAfter) return;
         try
@@ -66,12 +66,14 @@ internal sealed partial class ExplorerView
             /* What goes where: each file with the server folder it belongs in. Links are never followed.
                Walked off the window's thread: up to 10,000 files on a slow disk would freeze it. */
             _status.Text = "Reading the folders…";
-            var plan = await Task.Run(() =>
+            var (plan, folders) = await Task.Run(() =>
             {
                 var found = new List<(FileInfo File, string RemoteDir)>();
+                var made = new List<string>();
                 void Walk(DirectoryInfo dir, string remoteDir, int depth)
                 {
                     if (depth > MaxDepth || found.Count >= MaxFiles) return;
+                    made.Add(remoteDir);
                     foreach (var f in dir.EnumerateFiles().Where(f => !LocalFiles.IsLink(f.FullName))) if (found.Count < MaxFiles) found.Add((f, remoteDir));
                     foreach (var d in dir.EnumerateDirectories().Where(d => d.LinkTarget == null && !d.Attributes.HasFlag(FileAttributes.ReparsePoint)))
                         Walk(d, RemotePath.Combine(remoteDir, d.Name), depth + 1);
@@ -81,12 +83,12 @@ internal sealed partial class ExplorerView
                     if (item is FileInfo f) found.Add((f, folder));
                     else if (item is DirectoryInfo d && d.LinkTarget == null) Walk(d, RemotePath.Combine(folder, d.Name), 1);
                 }
-                return found;
+                return (found, made);
             });
 
-            /* Folders first, parents before children; each name is a single checked segment. */
+            /* Every folder, also one with only folders in it: a server makes one level at a time. Parents come before children. */
             _status.Text = "Preparing folders on the server…";
-            foreach (var dir in plan.Select(x => x.RemoteDir).Where(d => d != folder).Distinct().OrderBy(d => d.Count(c => c == '/')))
+            foreach (var dir in folders)
                 await target.CreateFolderAsync(dir, CancellationToken.None);
 
             /* Names already on the server, per folder, for the conflict question; read before asking, so it can say how many there are. */
@@ -102,6 +104,7 @@ internal sealed partial class ExplorerView
             Conflict? forAll = null;
             var added = 0;
             var skipped = 0;
+            var stopped = false;
             for (var i = 0; i < plan.Count; i++)
             {
                 var (file, dir) = plan[i];
@@ -110,6 +113,7 @@ internal sealed partial class ExplorerView
                 if (names.Contains(file.Name))
                 {
                     var choice = forAll ?? AskConflict(file.Name, upload: true, Later(conflicts, i), out forAll);
+                    if (choice == Conflict.Cancel) { stopped = true; break; }
                     if (choice == Conflict.Skip) { skipped++; continue; }
                     if (choice == Conflict.KeepBoth) remoteName = FreeName(file.Name, names);
                 }
@@ -117,7 +121,9 @@ internal sealed partial class ExplorerView
                 _manager.AddUpload(file.FullName, new[] { JobManager.WithFolder(p, dir) }, remoteName: remoteName, runAfterCommands: runAfter, batch: batch, batchName: batchName);
                 added++;
             }
-            _status.Text = $"{added} upload{(added == 1 ? "" : "s")} added to Transfers{(skipped > 0 ? $", {skipped} skipped" : "")}.";
+            _status.Text = stopped ? Stopped(added, "upload")
+                : plan.Count == 0 && folders.Count > 0 ? $"{folders.Count} empty folder{(folders.Count == 1 ? "" : "s")} made on the server."
+                : $"{added} upload{(added == 1 ? "" : "s")} added to Transfers{(skipped > 0 ? $", {skipped} skipped" : "")}.";
             RefreshWhenDone(folder, target);
         }
         /* Any server error (SSH, FTP, network) or a refused name is shown, like the folder listing does. */
@@ -133,7 +139,7 @@ internal sealed partial class ExplorerView
         if (_target is not { } target) { _status.Text = "Connect to the server first (Enter in quick connect)."; return; }
         using var use2 = InUse(target);
         if (entries.Count == 0) { _status.Text = "Select files or folders on the right, or drag them here."; return; }
-        var root = _localPath.Text;
+        var root = LocalFolder;
         try
         {
             /* Server names are untrusted: every folder is made through the same check as file names (inside the chosen folder, no links). */
@@ -162,6 +168,7 @@ internal sealed partial class ExplorerView
             Conflict? forAll = null;
             var added = 0;
             var skipped = 0;
+            var stopped = false;
             for (var i = 0; i < plan.Count; i++)
             {
                 var (file, dir) = plan[i];
@@ -169,16 +176,21 @@ internal sealed partial class ExplorerView
                 {
                     /* A file here is never overwritten: skip it, or keep both (the new one gets a (1) name). */
                     var choice = forAll ?? AskConflict(file.Name, upload: false, Later(conflicts, i), out forAll);
+                    if (choice == Conflict.Cancel) { stopped = true; break; }
                     if (choice == Conflict.Skip) { skipped++; continue; }
                 }
                 _manager.AddRemoteFetch(p, file.FullPath, dir);
                 added++;
             }
-            _status.Text = $"{added} download{(added == 1 ? "" : "s")} added to Transfers{(skipped > 0 ? $", {skipped} skipped" : "")}.";
+            _status.Text = stopped ? Stopped(added, "download") : $"{added} download{(added == 1 ? "" : "s")} added to Transfers{(skipped > 0 ? $", {skipped} skipped" : "")}.";
             LoadLocal(root);
         }
         catch (Exception ex) { _status.Text = ex.Message; }
     }
+
+    /// <summary>After Cancel: what had been added before it goes on, and the rest is left out.</summary>
+    private static string Stopped(int added, string kind) =>
+        added == 0 ? "Cancelled. Nothing was added to Transfers." : $"Cancelled. {added} {kind}{(added == 1 ? " was" : "s were")} already added to Transfers.";
 
     /// <summary>"name (1).ext", "name (2).ext"… the first one not on the server.</summary>
     private static string FreeName(string name, HashSet<string> taken)
@@ -211,7 +223,7 @@ internal sealed partial class ExplorerView
             _manager.JobChanged -= changed;
             Ui.Post(this, async () =>
             {
-                if (_target == target && _remotePath.Text == folder) await LoadRemoteAsync(folder);
+                if (_target == target && _remoteShown == folder) await LoadRemoteAsync(folder);
             });
         }
         changed = (_, j) => { if (jobs.Contains(j)) Check(); };
@@ -219,7 +231,7 @@ internal sealed partial class ExplorerView
         Check();
     }
 
-    /// <summary>The name is taken: replace (uploads only; the old file is backed up if the server is set to), skip, or keep both.</summary>
+    /// <summary>The name is taken: replace (uploads only; the old file is backed up if the server is set to), skip, keep both, or stop there.</summary>
     private Conflict AskConflict(string name, bool upload, int remaining, out Conflict? forAll)
     {
         using var dlg = new Form
@@ -227,17 +239,18 @@ internal sealed partial class ExplorerView
             Text = "Already there", Font = Theme.Body, BackColor = Theme.Surface, FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false,
         };
-        Ui.SizeTo(dlg, 470, 170);
+        Ui.SizeTo(dlg, 540, 170);
         int P(int v) => LogicalToDeviceUnits(v);
         Theme.ApplyChrome(dlg, Theme.Surface);
         var text = new Label
         {
-            AutoSize = false, Location = new Point(P(20), P(18)), Size = new Size(P(430), P(48)), Font = Theme.BodyStrong,
+            AutoSize = false, Location = new Point(P(20), P(18)), Size = new Size(P(500), P(48)), Font = Theme.BodyStrong,
             Text = upload ? $"{name} is already on the server." : $"{name} is already in this folder.",
         };
-        var all = new CheckBox { AutoSize = true, Location = new Point(P(20), P(72)), Text = $"Do this for the other {remaining} conflicts", Visible = remaining > 0 };
-        var result = Conflict.Skip;
-        var x = P(470 - 20);
+        var all = new CheckBox { AutoSize = true, Location = new Point(P(20), P(72)), Text = remaining == 1 ? "Do this for the other conflict" : $"Do this for the other {remaining} conflicts", Visible = remaining > 0 };
+        /* Esc and the X are Cancel: closing the question never decides for the files after it. */
+        var result = Conflict.Cancel;
+        var x = P(540 - 20);
         Button Add(string label, Conflict c, bool primary = false)
         {
             var b = Ui.Button(label, primary: primary, width: 110);
@@ -251,9 +264,10 @@ internal sealed partial class ExplorerView
         Add("Keep both", Conflict.KeepBoth, primary: true);
         Add("Skip", Conflict.Skip);
         if (upload) Add("Replace", Conflict.Replace);
+        dlg.CancelButton = Add("Cancel", Conflict.Cancel);
         dlg.Controls.AddRange(new Control[] { text, all });
         dlg.ShowDialog(this);
-        forAll = all.Checked ? result : null;
+        forAll = all.Checked && result != Conflict.Cancel ? result : null;
         return result;
     }
 }

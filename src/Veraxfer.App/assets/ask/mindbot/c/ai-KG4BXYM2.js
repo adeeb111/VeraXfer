@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var r={aid:["give help or assistance; be of service","improve the condition of"],aim:["point or cause to go towards","propose or intend"],air:["expose to fresh air","be broadcast"],airbrush:["paint with an airbrush"],airmail:["send or transport by airmail"]};export{r as default};

@@ -31,3 +31,6 @@ body { display: flex; flex-direction: column; background: var(--mb-bg, #f4f4f6);
   #mindbot .mb-form { grid-template-columns: auto auto 1fr auto; grid-template-areas: "text text text text" "model modes modes modes" ". . mic send"; }
 }
 #mindbot .mb-form [data-role="mic-btn"] { justify-self: end; }
+/* the Academy and Memory pages use the colours of MindBot's own website, which follow Windows' dark mode; here they are the
+   colours of this window, so a heading is never white on white */
+.mb-shell { --ink: var(--mb-ink); --text: var(--mb-text); --muted: var(--mb-muted); --line: var(--mb-line); --bg: var(--mb-bg); --card: var(--mb-card); --accent: var(--mb-accent); --soft: var(--mb-soft); }

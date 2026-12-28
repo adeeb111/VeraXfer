@@ -44,12 +44,12 @@ public static class AgentCatalog
             ["what"] = Short(What(t)),
             ["needs"] = t.Needs == AgentLevel.Act ? "act" : "look",
             ["inputs"] = inputs,
-            ["time_s"] = t.Name == "wait" ? AgentDesk.LongestWaitSeconds : 5,
+            ["time_s"] = t.Name is "wait" or "check_again" ? AgentDesk.LongestWaitSeconds : 5,
         };
         if (t.Needs == AgentLevel.Act)
         {
-            c["changes"] = t.Name switch { "download" or "fetch" => "new_file", "send" or "retry_failed" => "network", _ => "setting" };
-            if (t.Name is "pause" or "resume" or "cancel" or "speed_limit") c["idempotent"] = true;
+            c["changes"] = t.Name switch { "download" or "fetch" => "new_file", "send" or "retry_failed" or "check_again" => "network", _ => "setting" };
+            if (t.Name is "check_again" or "pause" or "resume" or "cancel" or "speed_limit") c["idempotent"] = true;
         }
         return c;
     }
@@ -63,6 +63,31 @@ public static class AgentCatalog
     }
 
     private static string Short(string s) => s.Length <= 300 ? s : s[..300];
+
+    /// <summary>
+    /// What is wrong with abilities made from the catalog, or null when they fit it. AppDoor asks the person only for what the
+    /// abilities call an act, so one of VeraXfer's acts passed off as a look would run without a yes. Such a list is not used.
+    /// </summary>
+    public static string? Wrong(string? manifest)
+    {
+        try
+        {
+            if (manifest == null || JsonNode.Parse(manifest)?["capabilities"] is not JsonArray { Count: > 0 } abilities) return "there are no abilities in it";
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var a in abilities)
+            {
+                var id = a?["id"]?.GetValue<string>() ?? "";
+                if (!seen.Add(id)) return $"'{id}' is there twice";
+                var tool = AgentDesk.Tools.FirstOrDefault(t => t.Name == id);
+                if (tool == null && id is not ("ask" or "status")) return $"'{id}' is not an ability of VeraXfer";
+                var card = a?["execution"]?["approval"]?.GetValue<string>() == "yes_card";
+                var look = a?["level"]?.GetValue<string>() == "P0";
+                if (tool?.Needs == AgentLevel.Act && (look || !card)) return $"'{id}' changes something, and is listed as only looking";
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException) { return "it can't be read"; }
+    }
 
     /// <summary>
     /// An ability's inputs, as AppDoor checked them, back in the shape the tool takes: a list given as "a, b" becomes ["a", "b"].

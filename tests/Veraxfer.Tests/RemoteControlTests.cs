@@ -79,6 +79,8 @@ internal sealed class InTheMiddle(Identity own, int to)
 [Collection(AppDataCollection.Name)]
 public sealed class RemoteControlTests : IDisposable
 {
+    /* How long an answer may take: a busy PC was measured holding threads up for 6 seconds and more. It fails when none comes. */
+    internal static readonly TimeSpan Patience = TimeSpan.FromSeconds(60);
     private readonly string _dir = Directory.CreateTempSubdirectory("vx-remote-").FullName;
     private readonly CancellationTokenSource _off = new();
     private readonly TcpListener _listener = Web.Listen();
@@ -131,7 +133,7 @@ public sealed class RemoteControlTests : IDisposable
         {
             await using var s = await LineAsync();
             await s.WriteAsync(Encoding.Latin1.GetBytes(request.ReplaceLineEndings("\r\n") + (body.Length > 0 ? $"Content-Length: {body.Length}\r\n" : "") + "\r\n" + body));
-            await s.CopyToAsync(ms).WaitAsync(TimeSpan.FromSeconds(15));
+            await s.CopyToAsync(ms).WaitAsync(Patience);
         }
         catch (IOException) { }
         var text = Encoding.UTF8.GetString(ms.ToArray());
@@ -163,7 +165,7 @@ public sealed class RemoteControlTests : IDisposable
         while (true)
         {
             ValueWebSocketReceiveResult m;
-            try { m = await ws.ReceiveAsync(b.AsMemory(), CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(10)); }
+            try { m = await ws.ReceiveAsync(b.AsMemory(), CancellationToken.None).AsTask().WaitAsync(Patience); }
             /* Ended from the PC: the line is cut at once, without a goodbye. */
             catch (WebSocketException) { return (WebSocketMessageType.Close, Array.Empty<byte>()); }
             ms.Write(b, 0, m.Count);
@@ -177,14 +179,22 @@ public sealed class RemoteControlTests : IDisposable
 
     private static async Task<byte[]> PictureAsync(WebSocket ws, bool shown = true)
     {
-        while (true) if (await HearAsync(ws, shown) is { Type: WebSocketMessageType.Binary } m) return m.Data;
+        while (true) if (await StillAsync(ws, shown) is { Type: WebSocketMessageType.Binary } m) return m.Data;
+    }
+
+    /// <summary>The next message on a line that should still be open. A closed one fails here at once: waiting on it would never end.</summary>
+    private static async Task<(WebSocketMessageType Type, byte[] Data)> StillAsync(WebSocket ws, bool shown = true)
+    {
+        var m = await HearAsync(ws, shown);
+        Assert.True(m.Type != WebSocketMessageType.Close, $"The line closed: {ws.State}, {ws.CloseStatus}, \"{ws.CloseStatusDescription}\"");
+        return m;
     }
 
     private async Task UntilAsync(Func<bool> done)
     {
         /* Ends as soon as it is done; the limit is for a PC busy with the other tests. */
         var since = System.Diagnostics.Stopwatch.StartNew();
-        while (!done() && since.Elapsed < TimeSpan.FromSeconds(30)) await Task.Delay(20);
+        while (!done() && since.Elapsed < Patience) await Task.Delay(20);
         Assert.True(done(), "Waited too long. Input so far: " + string.Join(", ", _input.Did));
     }
 
@@ -220,7 +230,7 @@ public sealed class RemoteControlTests : IDisposable
         await c.ConnectAsync(IPAddress.Loopback, Port);
         await c.GetStream().WriteAsync("GET / HTTP/1.1\r\nHost: a\r\n\r\n"u8.ToArray());
         using var ms = new MemoryStream();
-        try { await c.GetStream().CopyToAsync(ms).WaitAsync(TimeSpan.FromSeconds(15)); } catch (IOException) { }
+        try { await c.GetStream().CopyToAsync(ms).WaitAsync(Patience); } catch (IOException) { }
         Assert.DoesNotContain("HTTP", Encoding.Latin1.GetString(ms.ToArray()));
     }
 
@@ -267,7 +277,7 @@ public sealed class RemoteControlTests : IDisposable
         await SayAsync(ws, new { name = "Stranger", seal = Secure.Seal(mine) });
         await Wire.HearAsync(ws, CancellationToken.None);
         await SayAsync(ws, new { number = Convert.ToHexString(mine) });
-        var ask = await shown.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var ask = await shown.Task.WaitAsync(Patience);
         /* Whoever had control could press Allow on that question. */
         using (var live = (await LiveAsync(key))!)
         {
@@ -563,7 +573,10 @@ public sealed class RemoteControlTests : IDisposable
         using var ws = (await LiveAsync(key))!;
         var got = 0;
         var hear = Task.Run(async () => { while (true) { await PictureAsync(ws, shown: false); Interlocked.Increment(ref got); } });
-        for (var i = 0; i < 40; i++) { _screen.SquareX = 10 + i; await Task.Delay(25); }
+        var x = 10;
+        /* Two do come, however long this PC takes, and then no more while neither is answered. */
+        for (var since = System.Diagnostics.Stopwatch.StartNew(); Volatile.Read(ref got) < 2 && since.Elapsed < Patience;) { _screen.SquareX = x++ % 100; await Task.Delay(25); }
+        for (var i = 0; i < 40; i++) { _screen.SquareX = x++ % 100; await Task.Delay(25); }
         Assert.Equal(2, Volatile.Read(ref got));
         _ = hear.ContinueWith(t => t.Exception, TaskScheduler.Default);
     }
@@ -596,12 +609,33 @@ public sealed class RemoteControlTests : IDisposable
         _clipboard.SetText("yours");
         while (true)
         {
-            var m = await HearAsync(ws);
+            var m = await StillAsync(ws);
             var s = Encoding.UTF8.GetString(m.Data);
             if (m.Type != WebSocketMessageType.Text || !s.Contains("copied", StringComparison.Ordinal)) continue;
             Assert.Contains("yours", s);
             break;
         }
+    }
+
+    /// <summary>Copied by somebody there while nobody was looking (a busy PC looks late): the viewer's next key doesn't make it theirs.</summary>
+    [Fact]
+    public async Task What_was_copied_there_before_your_key_stays_there()
+    {
+        var (_, key) = _devices.Add("Desk", Rights.Everything);
+        using var ws = (await LiveAsync(key))!;
+        await PictureAsync(ws);
+        await SayAsync(ws, new { t = "pace", ms = 2000 });
+        await Task.Delay(500);
+        _clipboard.SetText("their secret");
+        await SayAsync(ws, new { t = "key", code = "KeyA", down = true });
+        await UntilAsync(() => _input.Did.Contains("key KeyA down"));
+        await Task.Delay(3000);
+        await SayAsync(ws, new { t = "key", code = "KeyC", down = true });
+        await UntilAsync(() => _input.Did.Contains("key KeyC down"));
+        _clipboard.SetText("yours");
+        string s;
+        do s = Encoding.UTF8.GetString((await StillAsync(ws)).Data); while (!s.Contains("\"copied\"", StringComparison.Ordinal));
+        Assert.Contains("yours", s);
     }
 
     private static string W(string local) => Veraxfer.Remote.Files.Wire(local);
@@ -632,12 +666,31 @@ public sealed class RemoteControlTests : IDisposable
             await c.WriteAsync(Encoding.Latin1.GetBytes((Ask("POST", $"/fs/write?path={Q(staged)}&at=0", key) + "Content-Length: 1000\n\nhalf").ReplaceLineEndings("\r\n")));
             await Task.Delay(200);
             _host.Disconnect();
-            Assert.Equal(0, await c.ReadAsync(new byte[1]).AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal(0, await c.ReadAsync(new byte[1]).AsTask().WaitAsync(Patience));
         }
         Assert.Equal(403, (await SendAsync(Ask("GET", list, key))).Code);
         /* Until it is let back in on that PC. */
         _host.LetBack(_devices.All.Single(d => d.Name == "Desk").Id);
         Assert.Equal(200, (await SendAsync(Ask("GET", list, key))).Code);
+    }
+
+    [Fact]
+    public async Task Stop_between_two_pieces_of_a_file_keeps_that_PC_out()
+    {
+        Directory.CreateDirectory(Files);
+        var (_, key) = _devices.Add("Desk", Rights.Everything);
+        string? shown = null;
+        _host.ViewerChanged += (v, _) => shown = v?.Name;
+        var list = "/fs/list?path=" + Q(W(Files));
+        /* The bar stays for 3 seconds after a piece; on a very busy PC the answer can take that long to get here. */
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.Equal(200, (await SendAsync(Ask("GET", list, key))).Code);
+            if (shown == "Desk") break;
+        }
+        Assert.Equal("Desk", shown);
+        _host.Disconnect();
+        Assert.Equal(403, (await SendAsync(Ask("GET", list, key))).Code);
     }
 
     [Fact]
@@ -1159,13 +1212,13 @@ public sealed class RemoteControlTests : IDisposable
         using var t = new ProgramTerminal(Path.Combine(Environment.SystemDirectory, "cmd.exe"), new[] { "/q" }, 80, 24);
         var seen = new StringBuilder();
         var b = new byte[4096];
-        async Task Until(string words) { while (!seen.ToString().Contains(words, StringComparison.Ordinal)) { var n = await t.ReadAsync(b, CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(20)); Assert.True(n > 0, seen.ToString()); seen.Append(Encoding.UTF8.GetString(b, 0, n)); } }
+        async Task Until(string words) { while (!seen.ToString().Contains(words, StringComparison.Ordinal)) { var n = await t.ReadAsync(b, CancellationToken.None).AsTask().WaitAsync(Patience); Assert.True(n > 0, seen.ToString()); seen.Append(Encoding.UTF8.GetString(b, 0, n)); } }
         await Until(">");
         await t.WriteAsync("set /a 6*7000\r"u8.ToArray(), CancellationToken.None);
         await Until("42000");
         t.Resize(120, 40);
         await t.WriteAsync("exit 3\r"u8.ToArray(), CancellationToken.None);
-        while (await t.ReadAsync(b, CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(20)) > 0) { }
+        while (await t.ReadAsync(b, CancellationToken.None).AsTask().WaitAsync(Patience) > 0) { }
         Assert.Equal(3, t.ExitCode);
     }
 

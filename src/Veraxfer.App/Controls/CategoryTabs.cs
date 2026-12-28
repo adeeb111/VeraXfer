@@ -1,28 +1,32 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using Veraxfer.Engine.Download;
+using Veraxfer.Engine.Jobs;
 
 namespace Veraxfer.App.Controls;
 
 /// <summary>
 /// The bar over the transfer list. Left: kind tabs (All, Documents, Software, Archives, Media, Other) with counts.
-/// Right: a status switch (Any, Active, Queued, Done, Failed) and search. "Any" is always there, so a filter is never a
-/// trap. When the window is too narrow for one row, the switch and search move to a second row instead of overlapping.
+/// Right: a status switch (Any, Active, Queued, Done, Needs attention, and Paused while something is) and search. "Any" is
+/// always there, so a filter is never a trap. When the window is too narrow for one row, the switch and search move to a second row instead of overlapping.
 /// </summary>
 internal sealed class CategoryTabs : Control
 {
-    public enum StateFilter { Any, Active, Queued, Done, Failed }
-
     private static readonly (FileCategory? Category, string Label)[] Tabs =
     {
         (null, "All"), (FileCategory.Documents, "Documents"), (FileCategory.Software, "Software"),
         (FileCategory.Archives, "Archives"), (FileCategory.Media, "Media"), (FileCategory.Other, "Other"),
     };
 
-    private static readonly (StateFilter Filter, string Label)[] States =
+    private static readonly (TransferStateFilter Filter, string Label)[] AllStates =
     {
-        (StateFilter.Any, "Any"), (StateFilter.Active, "Active"), (StateFilter.Queued, "Queued"), (StateFilter.Done, "Done"), (StateFilter.Failed, "Failed"),
+        (TransferStateFilter.Any, "Any"), (TransferStateFilter.Active, "Active"), (TransferStateFilter.Queued, "Queued"),
+        (TransferStateFilter.Paused, "Paused"), (TransferStateFilter.Done, "Done"), (TransferStateFilter.Attention, "Needs attention"),
     };
+
+    /// <summary>The ones on screen: Paused only while something is paused, or while it is the one chosen.</summary>
+    private (TransferStateFilter Filter, string Label)[] States =>
+        _anyPaused || State == TransferStateFilter.Paused ? AllStates : AllStates.Where(s => s.Filter != TransferStateFilter.Paused).ToArray();
 
     /* Sizes at 100% display scale, grown with the screen's scale. */
     private int Px(int px) => (int)Math.Round(px * DeviceDpi / 96f);
@@ -31,15 +35,16 @@ internal sealed class CategoryTabs : Control
     private int TopY => Px(9);
     private int TabH => Px(30);
     private readonly int[] _counts = new int[Tabs.Length];
-    private readonly int[] _stateCounts = new int[States.Length];
-    private readonly List<(RectangleF Area, int Tab, StateFilter? State)> _hits = new();
+    private readonly Dictionary<TransferStateFilter, int> _stateCounts = AllStates.ToDictionary(s => s.Filter, _ => 0);
+    private bool _anyPaused;
+    private readonly List<(RectangleF Area, int Tab, TransferStateFilter? State)> _hits = new();
     private readonly TextField _searchBox = new() { PlaceholderText = "Search", Font = Theme.Body };
     private readonly RoundedInput _search;
     private int _hover = -1;
-    private StateFilter? _hoverState;
+    private TransferStateFilter? _hoverState;
 
     public FileCategory? Category { get; private set; }
-    public StateFilter State { get; private set; } = StateFilter.Any;
+    public TransferStateFilter State { get; private set; } = TransferStateFilter.Any;
     public string SearchText => _searchBox.Text.Trim();
     public event EventHandler? FilterChanged;
 
@@ -66,20 +71,21 @@ internal sealed class CategoryTabs : Control
     public void ShowAll()
     {
         Category = null;
-        State = StateFilter.Any;
+        State = TransferStateFilter.Any;
         _searchBox.Clear();
+        Relayout();
         Invalidate();
         FilterChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>New counts; repaints only when one changed.</summary>
-    public void SetCounts(IReadOnlyDictionary<FileCategory, int> byCategory, int total, int active, int queued, int done, int failed)
+    public void SetCounts(TransferCounts counts)
     {
-        var next = Tabs.Select(t => t.Category is { } c ? byCategory.GetValueOrDefault(c) : total).ToArray();
-        var states = new[] { total, active, queued, done, failed };
-        if (next.SequenceEqual(_counts) && states.SequenceEqual(_stateCounts)) return;
+        var next = Tabs.Select(t => t.Category is { } c ? counts.ByCategory[c] : counts.AllCategories).ToArray();
+        if (next.SequenceEqual(_counts) && counts.AnyPaused == _anyPaused && AllStates.All(s => _stateCounts[s.Filter] == counts.ByState[s.Filter])) return;
         next.CopyTo(_counts, 0);
-        states.CopyTo(_stateCounts, 0);
+        foreach (var (filter, _) in AllStates) _stateCounts[filter] = counts.ByState[filter];
+        _anyPaused = counts.AnyPaused;
         Relayout();
         Invalidate();
     }
@@ -89,10 +95,11 @@ internal sealed class CategoryTabs : Control
     private static float TabWidth(string label, int count) =>
         TextRenderer.MeasureText(label, Theme.BodyStrong).Width + TextRenderer.MeasureText(count.ToString(), Theme.Small).Width + 26;
 
-    private float SwitchWidth() => States.Select((s, i) => StateWidth(s.Filter, s.Label, _stateCounts[i])).Sum() + 6;
+    private float SwitchWidth() => States.Sum(s => StateWidth(s.Filter, s.Label)) + 6;
 
-    private static float StateWidth(StateFilter f, string label, int count) =>
-        TextRenderer.MeasureText(f == StateFilter.Any ? label : $"{label} {count}", Theme.Small).Width + 20;
+    private string StateText(TransferStateFilter f, string label) => f == TransferStateFilter.Any ? label : $"{label} {_stateCounts[f]}";
+
+    private float StateWidth(TransferStateFilter f, string label) => TextRenderer.MeasureText(StateText(f, label), Theme.Small).Width + 20;
 
     private bool TwoRows => TabsWidth() + 16 + SwitchWidth() + 10 + SearchW + 24 > Width;
 
@@ -152,10 +159,9 @@ internal sealed class CategoryTabs : Control
         using (var path = Theme.Rounded(track, 8))
         using (var b = new SolidBrush(Theme.CellEmpty)) g.FillPath(b, path);
         var sx = left + 3;
-        for (var i = 0; i < States.Length; i++)
+        foreach (var (filter, label) in States)
         {
-            var (filter, label) = States[i];
-            var w = StateWidth(filter, label, _stateCounts[i]);
+            var w = StateWidth(filter, label);
             var seg = new RectangleF(sx, y + Px(3), w, TabH - Px(6));
             var on = State == filter;
             if (on)
@@ -172,8 +178,8 @@ internal sealed class CategoryTabs : Control
                 using var b = new SolidBrush(Color.FromArgb(222, 226, 238));
                 g.FillPath(b, path);
             }
-            var text = filter == StateFilter.Any ? label : $"{label} {_stateCounts[i]}";
-            var colour = filter == StateFilter.Failed && _stateCounts[i] > 0 ? Theme.Failure : on ? Theme.Text : Color.FromArgb(51, 65, 85);
+            var text = StateText(filter, label);
+            var colour = filter == TransferStateFilter.Attention && _stateCounts[filter] > 0 ? Theme.Failure : on ? Theme.Text : Color.FromArgb(51, 65, 85);
             TextRenderer.DrawText(g, text, Theme.Small, Rectangle.Round(seg), colour, flags | TextFormatFlags.HorizontalCenter);
             _hits.Add((seg, -1, filter));
             sx += w;
@@ -190,18 +196,20 @@ internal sealed class CategoryTabs : Control
     {
         base.OnKeyDown(e);
         var tab = Array.FindIndex(Tabs, t => t.Category == Category);
-        var state = Array.FindIndex(States, x => x.Filter == State);
+        var states = States;
+        var state = Array.FindIndex(states, x => x.Filter == State);
         switch (e.KeyCode)
         {
             case Keys.Left: Category = Tabs[(tab + Tabs.Length - 1) % Tabs.Length].Category; break;
             case Keys.Right: Category = Tabs[(tab + 1) % Tabs.Length].Category; break;
-            case Keys.Up: State = States[(state + States.Length - 1) % States.Length].Filter; break;
-            case Keys.Down: State = States[(state + 1) % States.Length].Filter; break;
+            case Keys.Up: State = states[(state + states.Length - 1) % states.Length].Filter; break;
+            case Keys.Down: State = states[(state + 1) % states.Length].Filter; break;
             case Keys.Escape: ShowAll(); e.Handled = true; return;
             default: return;
         }
         e.Handled = true;
-        AccessibleDescription = $"{Tabs[Array.FindIndex(Tabs, t => t.Category == Category)].Label}, {State}";
+        AccessibleDescription = $"{Tabs[Array.FindIndex(Tabs, t => t.Category == Category)].Label}, {AllStates.First(s => s.Filter == State).Label}";
+        Relayout();
         Invalidate();
         FilterChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -233,6 +241,7 @@ internal sealed class CategoryTabs : Control
             if (!area.Contains(e.Location)) continue;
             if (state is { } s) State = s;
             else Category = Tabs[tab].Category;
+            Relayout();
             Invalidate();
             FilterChanged?.Invoke(this, EventArgs.Empty);
             return;

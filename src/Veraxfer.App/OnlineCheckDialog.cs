@@ -15,6 +15,8 @@ internal sealed class OnlineCheckDialog : Form
 {
     private readonly ListView _list = Ui.List(("File", 170), ("Service", 140), ("Result", 110), ("Details", 420));
     private readonly Button _start = Ui.Button("Start", primary: true, width: 100, icon: Glyph.Shield);
+    private readonly Button _settings = Ui.Button("Services…", width: 110, icon: Glyph.Settings);
+    private readonly List<CheckVerdict> _verdicts = new();
     private readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Top, Height = 48, ForeColor = Theme.Muted, BackColor = Theme.Surface };
 
     public OnlineCheckDialog(JobManager manager, IReadOnlyList<TransferRecord> records)
@@ -28,55 +30,82 @@ internal sealed class OnlineCheckDialog : Form
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);
 
-        var s = manager.Settings.OnlineChecks;
-        var services = new List<string>();
-        if (s.KnownFiles) services.Add("CIRCL (SHA-256)");
-        if (s.Cve) services.Add("NVD (product name and version)");
-        if (s.Osv) services.Add("OSV.dev (GitHub repository and tag)");
-        if (s.MalwareBazaar) services.Add("MalwareBazaar (SHA-256)");
-        if (s.VirusTotal) services.Add("VirusTotal (SHA-256)");
-        _status.Text = (services.Count == 0 ? "No services are turned on (Settings › Online checks)." : "Sends: " + string.Join(" · ", services) + ".")
-                       + " Files are never uploaded. Nothing is blocked or deleted: results only.";
+        _status.Height = LogicalToDeviceUnits(48);
+        /* Said again after Services… has changed them: what this line says is what Start sends. */
+        void SaySends()
+        {
+            var on = manager.Settings.OnlineChecks;
+            var services = new List<string>();
+            if (on.KnownFiles) services.Add("CIRCL (SHA-256)");
+            if (on.Cve) services.Add("NVD (product name and version)");
+            if (on.Osv) services.Add("OSV.dev (GitHub repository and tag)");
+            if (on.MalwareBazaar) services.Add("MalwareBazaar (SHA-256)");
+            if (on.VirusTotal) services.Add("VirusTotal (SHA-256)");
+            _status.ForeColor = Theme.Muted;
+            _status.Text = (services.Count == 0 ? "No services are turned on: press Services…" : "Sends: " + string.Join(" · ", services) + ".")
+                           + " Files are never uploaded. Nothing is blocked or deleted: results only.";
+        }
+        SaySends();
         _list.DoubleClick += (_, _) => { if (_list.SelectedItems.Count == 1 && _list.SelectedItems[0].Tag is Uri link) Shell.OpenUrl(link); };
 
         _start.Click += async (_, _) =>
         {
-            _start.Enabled = false;
+            _start.Enabled = _settings.Enabled = false;
             _list.Items.Clear();
-            using var http = Engine.Download.SoftwareCheck.CreateClient();
-            string? Key(string name) => manager.Secrets.Get(name);
-            foreach (var r in records)
+            _verdicts.Clear();
+            try
             {
-                var facts = FileFacts.From(r);
-                if (facts.Sha256.Length != 64) Add(new CheckFinding(r.FileName, "VeraXfer", CheckVerdict.NotSetUp, "No SHA-256 was recorded for this file, so only the CVE check can run."));
-                List<CheckFinding> found;
-                try { found = await OnlineChecks.RunAsync(http, facts, s, Key, CancellationToken.None); }
-                catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
+                using var http = Engine.Download.SoftwareCheck.CreateClient();
+                string? Key(string name) => manager.Secrets.Get(name);
+                foreach (var r in records)
                 {
-                    found = new() { new CheckFinding(r.FileName, "VeraXfer", CheckVerdict.Error, ex.Message) };
+                    var facts = FileFacts.From(r);
+                    if (facts.Sha256.Length != 64) Add(new CheckFinding(r.FileName, "VeraXfer", CheckVerdict.NotSetUp, "No SHA-256 was recorded for this file, so only the CVE check can run."));
+                    List<CheckFinding> found;
+                    try { found = await OnlineChecks.RunAsync(http, facts, manager.Settings.OnlineChecks, Key, CancellationToken.None); }
+                    catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
+                    {
+                        found = new() { new CheckFinding(r.FileName, "VeraXfer", CheckVerdict.Error, ex.Message) };
+                    }
+                    if (IsDisposed) return;
+                    foreach (var f in found) Add(f);
                 }
-                if (IsDisposed) return;
-                foreach (var f in found) Add(f);
+                SayResult();
+                _start.Text = "Again";
             }
-            var bad = _list.Items.Cast<ListViewItem>().Count(i => i.SubItems[2].Text == "Known bad");
-            _status.Text = bad > 0 ? $"{bad} result{(bad == 1 ? "" : "s")} need attention. The files are untouched; decide yourself what to do."
-                                   : "Done. Nothing flagged — which is not a guarantee: only reported problems can be found.";
-            _status.ForeColor = bad > 0 ? Theme.Failure : Theme.Muted;
-            _start.Text = "Again";
-            _start.Enabled = true;
+            /* Whatever happened, it can be tried again. */
+            finally { if (!IsDisposed) _start.Enabled = _settings.Enabled = true; }
         };
 
-        var settings = Ui.Button("Services…", width: 110, icon: Glyph.Settings);
-        settings.Click += (_, _) => { using var dlg = new OnlineChecksSettingsDialog(manager); dlg.ShowDialog(this); };
+        _settings.Click += (_, _) => { using var dlg = new OnlineChecksSettingsDialog(manager); if (dlg.ShowDialog(this) == DialogResult.OK) SaySends(); };
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 10, 0, 0), BackColor = Theme.Surface };
-        bottom.Controls.AddRange(new Control[] { _start, settings });
+        bottom.FitsButtons();
+        bottom.Controls.AddRange(new Control[] { _start, _settings });
         Controls.Add(Ui.Card(_list));
         Controls.Add(_status);
         Controls.Add(bottom);
     }
 
+    /// <summary>The answer in one line: what was found, what couldn't be asked, and never "nothing flagged" when nothing was checked.</summary>
+    private void SayResult()
+    {
+        int Of(CheckVerdict v) => _verdicts.Count(x => x == v);
+        int bad = Of(CheckVerdict.KnownBad), possible = Of(CheckVerdict.Possible), failed = Of(CheckVerdict.Error);
+        var clear = Of(CheckVerdict.KnownGood) + Of(CheckVerdict.NotFound);
+        var parts = new List<string>();
+        if (bad > 0) parts.Add($"{bad} known bad");
+        if (possible > 0) parts.Add($"{possible} possible issue{(possible == 1 ? "" : "s")}");
+        var missed = failed > 0 ? $" {failed} check{(failed == 1 ? "" : "s")} couldn't be done." : "";
+        _status.Text = parts.Count > 0 ? $"Needs attention: {string.Join(" · ", parts)}.{missed} The files are untouched; decide yourself what to do."
+            : clear > 0 ? $"Nothing flagged.{missed} That is not a guarantee: only reported problems can be found."
+            : failed > 0 ? $"Nothing was checked.{missed} See Details, then try again."
+            : "Nothing was checked: turn on a service, or add its key, under Services…";
+        _status.ForeColor = bad > 0 ? Theme.Failure : possible > 0 || clear == 0 ? Theme.Warning : Theme.Muted;
+    }
+
     private void Add(CheckFinding f)
     {
+        _verdicts.Add(f.Verdict);
         var (word, colour) = f.Verdict switch
         {
             CheckVerdict.KnownBad => ("Known bad", Theme.Failure),

@@ -33,6 +33,7 @@ public sealed class RealServerTests : IDisposable
             Name = name, Protocol = DeliveryProtocol.Sftp, Host = host, Port = int.Parse(Environment.GetEnvironmentVariable("VX_SFTP_PORT") ?? "22"),
             Username = Environment.GetEnvironmentVariable("VX_SFTP_USER")!, RemoteFolder = Environment.GetEnvironmentVariable("VX_SFTP_FOLDER") ?? "/config",
             MinimumCheck = RemoteCheckLevel.Verified,
+            Auth = Environment.GetEnvironmentVariable("VX_SFTP_KEY") is { Length: > 0 } ? AuthMethod.PrivateKey : AuthMethod.Password, KeyPath = Environment.GetEnvironmentVariable("VX_SFTP_KEY"),
         };
         _secrets.Set(p.SecretKey, Environment.GetEnvironmentVariable("VX_SFTP_PASSWORD"));
         return p;
@@ -141,9 +142,9 @@ public sealed class RealServerTests : IDisposable
     public async Task Config_backup_keeps_a_copy_only_on_change()
     {
         if (Server() is not { } p) return;
-        var first = await ConfigBackup.TakeAsync(p, Connect, "cat /etc/hostname", 5, CancellationToken.None);
+        var first = await ConfigBackup.TakeAsync(p, Connect, "echo hostname r1", 5, CancellationToken.None);
         Assert.Equal(BackupOutcome.Saved, first.Outcome);
-        var second = await ConfigBackup.TakeAsync(p, Connect, "cat /etc/hostname", 5, CancellationToken.None);
+        var second = await ConfigBackup.TakeAsync(p, Connect, "echo hostname r1", 5, CancellationToken.None);
         Assert.Equal(BackupOutcome.Unchanged, second.Outcome);
         Assert.Single(ConfigBackup.List(p.Name));
     }

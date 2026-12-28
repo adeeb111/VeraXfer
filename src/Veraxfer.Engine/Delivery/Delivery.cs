@@ -10,6 +10,8 @@ public enum DeliveryProtocol { Sftp, Scp, Ftp, Ftps, Share, WebDav, S3, RemotePc
 public enum AuthMethod { Password, PrivateKey, Agent }
 public enum ProxyKind { None, Socks5, Http }
 public enum DeliveryStep { Waiting, Preflight, SkipIfPresent, Stage, VerifyRemote, Backup, Publish, Done, Failed }
+/// <summary>What a delivery that stopped needs before it can go on. Network: only time, so VeraXfer goes on by itself when the line is back.</summary>
+public enum DeliveryNeed { Nothing, Network, SignIn, ServerApproval, Space, FileChanged, YouToLook }
 public enum RemoteHashMethod { None, SshExecSha256, FtpHashCommand, ReadBackCompare, StoredChecksum, RemotePc }
 public enum RemoteCheckLevel { NotChecked = 0, SizeOnly = 1, Verified = 2 }
 
@@ -98,6 +100,8 @@ public sealed record RemoteEntry(string Name, string FullPath, bool IsDirectory,
 public interface IRemotePermissions
 {
     Task SetModeAsync(string remotePath, int mode, CancellationToken ct);
+    /// <summary>A file's permission bits; null when the server doesn't tell, nothing is there, or the name is a link or a folder.</summary>
+    Task<int?> GetModeAsync(string remotePath, CancellationToken ct) => Task.FromResult<int?>(null);
 }
 
 public interface ISecretStore
@@ -215,6 +219,36 @@ public sealed class HostKeyStore
 
     /// <summary>Returns true when the connection may continue.</summary>
     private readonly SemaphoreSlim _approving = new(1, 1);
+    private static int _open;
+
+    /// <summary>
+    /// Cancelled after <paramref name="time"/>, not counting the time a question about a new server stands open: somebody
+    /// reading a fingerprint must not make a device "not answer".
+    /// </summary>
+    public static CancellationTokenSource Limit(TimeSpan time, CancellationToken ct)
+    {
+        var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _ = Count();
+        return limit;
+        async Task Count()
+        {
+            var step = TimeSpan.FromMilliseconds(Math.Clamp(time.TotalMilliseconds / 10, 10, 1000));
+            var last = Environment.TickCount64;
+            try
+            {
+                var token = limit.Token;
+                for (var left = time.TotalMilliseconds; left > 0;)
+                {
+                    await Task.Delay(step, token).ConfigureAwait(false);
+                    var now = Environment.TickCount64;
+                    if (Volatile.Read(ref _open) == 0) left -= now - last;
+                    last = now;
+                }
+                await limit.CancelAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { }
+        }
+    }
 
     public bool Check(string host, int port, string fingerprint)
     {
@@ -231,7 +265,9 @@ public sealed class HostKeyStore
             {
                 if (_keys.TryGetValue(id, out var known)) return SameKey(known, fingerprint);
             }
-            if (ApproveNewHost?.Invoke(id, fingerprint) != true) return false;
+            Interlocked.Increment(ref _open);
+            try { if (ApproveNewHost?.Invoke(id, fingerprint) != true) return false; }
+            finally { Interlocked.Decrement(ref _open); }
             lock (_lock)
             {
                 _keys[id] = fingerprint;
@@ -284,6 +320,11 @@ public sealed class HostKeyStore
 
 /// <summary>A delivery failure that retrying cannot fix.</summary>
 public sealed class PermanentDeliveryException(string message) : Exception(message);
+
+/// <summary>The file on this PC is not the one that was checked.</summary>
+public sealed class FileChangedException(string message) : Exception(message);
+
+public sealed class NotEnoughSpaceException(string message) : InvalidOperationException(message);
 
 public sealed class HostKeyRejectedException : Exception
 {
@@ -390,6 +431,8 @@ public sealed class DeliveryRun
     public bool? KeepBackup { get; init; }
     public DeliveryStep Step { get; set; } = DeliveryStep.Waiting;
     public string Message { get; set; } = "";
+    /// <summary>Why it stopped, for whoever takes it up again: you, or another agent tomorrow.</summary>
+    public DeliveryNeed Needs { get; set; }
     public RemoteCheckLevel Check { get; set; }
     public bool AtomicPublish { get; set; }
     public string? RemotePath { get; set; }
@@ -477,6 +520,7 @@ public sealed class DeliveryCoordinator : IAsyncDisposable
             run.Attempts++;
             run.Step = DeliveryStep.Failed;
             run.Message = Describe(ex);
+            run.Needs = DeliveryNeed.YouToLook;
             changed?.Invoke();
             return;
         }
@@ -504,6 +548,7 @@ public sealed class DeliveryCoordinator : IAsyncDisposable
             {
                 run.Step = DeliveryStep.Failed;
                 run.Message = Describe(ex);
+                run.Needs = NeedOf(ex);
                 changed?.Invoke();
                 return;
             }
@@ -531,6 +576,22 @@ public sealed class DeliveryCoordinator : IAsyncDisposable
         return root == ex || ex.Message.Contains(root.Message) ? ex.Message : $"{ex.Message.Replace(" See InnerException for more info.", "")} ({root.Message})";
     }
 
+    /// <summary>By type, never by the words of a message. What isn't known for sure is yours to look at.</summary>
+    public static DeliveryNeed NeedOf(Exception ex)
+    {
+        for (var e = ex; e != null; e = e.InnerException)
+        {
+            var type = e.GetType().FullName ?? "";
+            if (e is NotEnoughSpaceException) return DeliveryNeed.Space;
+            if (e is FileChangedException) return DeliveryNeed.FileChanged;
+            if (e is HostKeyRejectedException) return DeliveryNeed.ServerApproval;
+            if (e is System.Security.Authentication.AuthenticationException || type is "Renci.SshNet.Common.SshAuthenticationException" or "FluentFTP.Exceptions.FtpAuthenticationException") return DeliveryNeed.SignIn;
+            if (e is System.Net.Sockets.SocketException or TimeoutException or HttpRequestException { StatusCode: null }
+                || type is "Renci.SshNet.Common.SshConnectionException" or "Renci.SshNet.Common.SshOperationTimeoutException") return DeliveryNeed.Network;
+        }
+        return DeliveryNeed.YouToLook;
+    }
+
     /// <summary>
     /// Failures that a retry cannot fix: refused keys or logins, missing permission, a policy
     /// the destination cannot meet. Network trouble and a damaged copy are retried. An explicit
@@ -538,7 +599,7 @@ public sealed class DeliveryCoordinator : IAsyncDisposable
     /// </summary>
     private static bool IsPermanent(Exception ex) =>
         ex is HostKeyRejectedException or UnauthorizedAccessException or InvalidOperationException or ArgumentException
-            or System.Security.Authentication.AuthenticationException or PermanentDeliveryException
+            or System.Security.Authentication.AuthenticationException or PermanentDeliveryException or FileChangedException
         || PermanentTypeNames.Contains(ex.GetType().FullName ?? "");
 
     /// <summary>Library exceptions (SSH.NET, FluentFTP) that mean a retry cannot help, named exactly.</summary>
@@ -550,7 +611,7 @@ public sealed class DeliveryCoordinator : IAsyncDisposable
         "FluentFTP.Exceptions.FtpSecurityNotAvailableException",
     };
 
-    private static PermanentDeliveryException ChangedHere() => new("The file on this PC changed while it was being sent. Send it again.");
+    private static FileChangedException ChangedHere() => new("The file on this PC changed while it was being sent. Send it again.");
 
     /// <summary>
     /// One gate per staged name, kept only while a delivery holds or waits for it: the count says how many do, and the
@@ -602,10 +663,31 @@ public sealed class DeliveryCoordinator : IAsyncDisposable
         finally { if (_open == null) await kept.DisposeAsync().ConfigureAwait(false); }
     }
 
+    /// <summary>
+    /// The new file gets the permissions of the one it replaces (a script stays runnable, a private file stays private).
+    /// False when the server refused: said with the delivery, never a reason to fail it.
+    /// </summary>
+    private static async Task<bool> KeepModeAsync(IRemotePermissions perms, string final, string staged, CancellationToken ct)
+    {
+        try
+        {
+            if (await perms.GetModeAsync(final, ct).ConfigureAwait(false) is not { } mode) return true;
+            if (await perms.GetModeAsync(staged, ct).ConfigureAwait(false) != mode) await perms.SetModeAsync(staged, mode, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested) { return false; }
+    }
+
     private async Task<DestinationCapabilities> DeliverWithAsync(IDeliveryTarget target, DestinationCapabilities? known, DeliveryRun run, string localPath, string localSha256, long size, string final,
         Action? changed, CancellationToken ct, bool dryRun)
     {
-        void Step(DeliveryStep s, string msg) { run.Step = s; run.Message = msg; changed?.Invoke(); }
+        void Step(DeliveryStep s, string msg)
+        {
+            run.Step = s;
+            run.Message = msg;
+            if (s == DeliveryStep.Done) run.Needs = DeliveryNeed.Nothing;
+            changed?.Invoke();
+        }
         /* Every attempt proves itself again: a "Verified" from an earlier, failed attempt never carries over. */
         run.Check = RemoteCheckLevel.NotChecked;
         run.Skipped = false;
@@ -616,7 +698,7 @@ public sealed class DeliveryCoordinator : IAsyncDisposable
         var caps = known ?? await target.PreflightAsync(size, ct).ConfigureAwait(false);
         run.HostKey = caps.HostKeyFingerprint ?? "";
         if (caps.FreeBytes is { } free && free < size)
-            throw new InvalidOperationException($"Not enough space at {run.Destination.Name}: {free / 1_048_576:N0} MB free.");
+            throw new NotEnoughSpaceException($"Not enough space at {run.Destination.Name}: {free / 1_000_000:N0} MB free.");
         var deviceCheck = !string.IsNullOrWhiteSpace(run.Destination.DeviceCheckCommand) && target is IDeviceCheck ? (IDeviceCheck)target : null;
         var possible = caps.HashMethod != RemoteHashMethod.None || deviceCheck != null ? RemoteCheckLevel.Verified : RemoteCheckLevel.SizeOnly;
         if (possible < run.Destination.MinimumCheck)
@@ -793,19 +875,32 @@ public sealed class DeliveryCoordinator : IAsyncDisposable
                     throw ChangedHere();
             }
 
-            if (!run.PublishTried && (run.KeepBackup ?? run.Destination.KeepBackup) && await target.ExistsAsync(final, ct).ConfigureAwait(false))
+            /* One at a time for this name on this server, from the backup until the file is in place: two transfers side by side
+               would back up the same old file, or move each other's aside, and one of the versions would be lost. */
+            var placeKey = $"place\n{run.Destination.KeyHost}:{run.Destination.Port}\n{final}";
+            var place = EnterGate(placeKey);
+            var placeHeld = false;
+            var modeKept = true;
+            try
             {
-                Step(DeliveryStep.Backup, "Keeping a copy of the current file");
-                /* Milliseconds plus a short random part: two backups in the same second never collide. */
-                var backup = $"{final}.bak-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid().ToString("N")[..4]}";
-                await target.CopyAsync(final, backup, ct).ConfigureAwait(false);
-                run.BackupPath = backup;
-            }
+                await place.Lock.WaitAsync(ct).ConfigureAwait(false);
+                placeHeld = true;
+                if (!run.PublishTried && (run.KeepBackup ?? run.Destination.KeepBackup) && await target.ExistsAsync(final, ct).ConfigureAwait(false))
+                {
+                    Step(DeliveryStep.Backup, "Keeping a copy of the current file");
+                    /* Milliseconds plus a short random part: two backups in the same second never collide. */
+                    var backup = $"{final}.bak-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid().ToString("N")[..4]}";
+                    await target.CopyAsync(final, backup, ct).ConfigureAwait(false);
+                    run.BackupPath = backup;
+                }
 
-            Step(DeliveryStep.Publish, "Putting the new file in place");
-            run.PublishTried = true;
-            run.Publishing?.Invoke();
-            run.AtomicPublish = await target.PublishAsync(staged, final, ct).ConfigureAwait(false);
+                Step(DeliveryStep.Publish, "Putting the new file in place");
+                if (target is IRemotePermissions perms) modeKept = await KeepModeAsync(perms, final, staged, ct).ConfigureAwait(false);
+                run.PublishTried = true;
+                run.Publishing?.Invoke();
+                run.AtomicPublish = await target.PublishAsync(staged, final, ct).ConfigureAwait(false);
+            }
+            finally { LeaveGate(placeKey, place, placeHeld); }
             staged = null!;
             record?.Delete();
             if (run.RunAfterCommand && !string.IsNullOrWhiteSpace(run.Destination.AfterCommand))
@@ -817,7 +912,13 @@ public sealed class DeliveryCoordinator : IAsyncDisposable
                 try { run.AfterOutput = await AfterDelivery.RunAsync(target, run.Destination.AfterCommand!, final, ct).ConfigureAwait(false); }
                 catch (Exception ex) { run.AfterOutput = (ex is OperationCanceledException ? "Not finished: paused while it ran" : "Didn't run: " + Describe(ex)); }
             }
-            Step(DeliveryStep.Done, run.AtomicPublish ? "Delivered and verified" : "Delivered (non-atomic publish)");
+            /* "Verified" only when a hash proved it. */
+            Step(DeliveryStep.Done, (run.Check switch
+            {
+                RemoteCheckLevel.Verified => "Delivered and verified",
+                RemoteCheckLevel.SizeOnly => "Delivered, only its size was checked",
+                _ => "Delivered, not checked",
+            }) + (run.AtomicPublish ? "" : " (non-atomic publish)") + (modeKept ? "" : " · the old file's permissions couldn't be kept"));
             return caps with { FreeBytes = caps.FreeBytes - size };
         }
         catch (Exception ex) when (Keep(ex))

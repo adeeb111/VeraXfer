@@ -70,8 +70,11 @@ internal sealed class AddModelDialog : FormDialog
             if (_have.SelectedItem is not string id) return;
             Removed.Add(id);
             _have.Items.Remove(id);
+            remove.Enabled = _have.SelectedIndex >= 0;
         };
         Field("", remove);
+        _have.SelectedIndexChanged += (_, _) => remove.Enabled = _have.SelectedIndex >= 0;
+        remove.Enabled = false;
         list.Click += async (_, _) => await ListAsync();
         _model.TextChanged += (_, _) => FillPrice();
         _provider.SelectedIndexChanged += (_, _) => Show(Providers[_provider.SelectedIndex]);
@@ -91,7 +94,13 @@ internal sealed class AddModelDialog : FormDialog
         _model.Items.Clear();
         _listNote.Text = "";
         _offeredPrices.Clear();
+        /* Another provider has other prices: nothing filled in for the last one stays. */
+        _priceIn.Text = _priceOut.Text = _filledIn = _filledOut = "";
+        FillPrice();
     }
+
+    /* The prices filled in here, to tell them from ones the person typed: those are never changed. */
+    private string _filledIn = "", _filledOut = "";
 
     private async Task ListAsync()
     {
@@ -129,11 +138,11 @@ internal sealed class AddModelDialog : FormDialog
         var m = _model.Text.Trim();
         (double In, double Out)? price = _offeredPrices.TryGetValue(m, out var o) ? o : null;
         foreach (var k in Known) if (price == null && m.StartsWith(k.Prefix, StringComparison.Ordinal)) price = (k.In, k.Out);
-        if (price is { } x && !Providers[_provider.SelectedIndex].Local)
-        {
-            _priceIn.Text = x.In.ToString("0.####", CultureInfo.InvariantCulture);
-            _priceOut.Text = x.Out.ToString("0.####", CultureInfo.InvariantCulture);
-        }
+        if (_priceIn.Text != _filledIn || _priceOut.Text != _filledOut) return;
+        /* A model with no known price empties them: the last model's price must never stand for this one. */
+        var known = price != null && !Providers[_provider.SelectedIndex].Local;
+        _priceIn.Text = _filledIn = known ? price!.Value.In.ToString("0.####", CultureInfo.InvariantCulture) : "";
+        _priceOut.Text = _filledOut = known ? price!.Value.Out.ToString("0.####", CultureInfo.InvariantCulture) : "";
     }
 
     protected override bool Validate(out string message)

@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={jig:["dance a quick dance with leaping and kicking motions"],jilt:["cast aside capriciously or unfeelingly"],jimmy:["to move or force, especially in an effort to get something open"],jingle:["make a sound typical of metallic objects"],jive:["dance to jive music; dance the jive"]};export{e as default};

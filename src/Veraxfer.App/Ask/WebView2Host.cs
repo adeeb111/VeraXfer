@@ -15,16 +15,11 @@ sealed class WebView2Host : IDisposable
 {
     public const string Host = "veraxferask.example";   /* .example never resolves: nothing can reach a real server by this name */
     public static string Origin { get { return "https://" + Host + "/"; } }
-    /* the voice pack's folder (VeraXfer downloads the one pack MindBot names, checked by its SHA-256), served read only under
-       its own name so the page can read it: nothing else is there */
-    public const string VoiceHost = "veraxfervoice.example";
-    public static string VoiceOrigin { get { return "https://" + VoiceHost + "/"; } }
-    public string VoiceFolder;
 
     // ---------- the runtime
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern IntPtr LoadLibraryW(string path);
-    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true, BestFitMapping = false, ThrowOnUnmappableChar = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern IntPtr GetProcAddress(IntPtr mod, [MarshalAs(UnmanagedType.LPStr)] string name);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int CreateEnvFn([MarshalAs(UnmanagedType.U1)] bool checkRunning, int runtimeType, [MarshalAs(UnmanagedType.LPWStr)] string userData, IntPtr options, IntPtr handler);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] internal static extern IntPtr LoadLibraryW(string path);
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true, BestFitMapping = false, ThrowOnUnmappableChar = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] internal static extern IntPtr GetProcAddress(IntPtr mod, [MarshalAs(UnmanagedType.LPStr)] string name);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int CreateEnvFn([MarshalAs(UnmanagedType.U1)] bool checkRunning, int runtimeType, [MarshalAs(UnmanagedType.LPWStr)] string userData, IntPtr options, IntPtr handler);
 
     // the installed runtime's folder (EdgeUpdate's EBWebView value), machine-wide first, then this user's
     public static string RuntimeDir(out string version)
@@ -48,42 +43,42 @@ sealed class WebView2Host : IDisposable
         }
         return null;
     }
-    static string ClientDll(string dir)
+    internal static string ClientDll(string dir)
     {
         string arch = Environment.Is64BitProcess ? "x64" : "x86";
         return System.IO.Path.Combine(System.IO.Path.Combine(System.IO.Path.Combine(dir, "EBWebView"), arch), "EmbeddedBrowserWebView.dll");
     }
 
     // ---------- vtable calls
-    static T Slot<T>(IntPtr obj, int slot) where T : class
+    internal static T Slot<T>(IntPtr obj, int slot) where T : class
     {
         IntPtr vt = Marshal.ReadIntPtr(obj);
         return (T)(object)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vt, slot * IntPtr.Size), typeof(T));
     }
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int QiFn(IntPtr self, ref Guid iid, out IntPtr obj);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint RefFn(IntPtr self);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int OutPtrFn(IntPtr self, out IntPtr v);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int OutUIntFn(IntPtr self, out uint v);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int StrFn(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string s);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int IntFn(IntPtr self, int v);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int VoidFn(IntPtr self);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int PtrFn(IntPtr self, IntPtr v);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int RectFn(IntPtr self, RECT r);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int AddFn(IntPtr self, IntPtr handler, out long token);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FilterFn(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string uri, int context);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int HwndFn(IntPtr self, IntPtr hwnd, IntPtr handler);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int MapFn(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string host, [MarshalAs(UnmanagedType.LPWStr)] string folder, int access);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int RespFn(IntPtr self, IntPtr content, int status, [MarshalAs(UnmanagedType.LPWStr)] string reason, [MarshalAs(UnmanagedType.LPWStr)] string headers, out IntPtr response);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int QiFn(IntPtr self, ref Guid iid, out IntPtr obj);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate uint RefFn(IntPtr self);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int OutPtrFn(IntPtr self, out IntPtr v);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int OutUIntFn(IntPtr self, out uint v);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int StrFn(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string s);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int IntFn(IntPtr self, int v);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int VoidFn(IntPtr self);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int PtrFn(IntPtr self, IntPtr v);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int RectFn(IntPtr self, RECT r);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int AddFn(IntPtr self, IntPtr handler, out long token);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int FilterFn(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string uri, int context);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int HwndFn(IntPtr self, IntPtr hwnd, IntPtr handler);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int MapFn(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string host, [MarshalAs(UnmanagedType.LPWStr)] string folder, int access);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int RespFn(IntPtr self, IntPtr content, int status, [MarshalAs(UnmanagedType.LPWStr)] string reason, [MarshalAs(UnmanagedType.LPWStr)] string headers, out IntPtr response);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 
-    static void Release(ref IntPtr p) { if (p != IntPtr.Zero) { Slot<RefFn>(p, 2)(p); p = IntPtr.Zero; } }
-    static void AddRef(IntPtr p) { if (p != IntPtr.Zero) Slot<RefFn>(p, 1)(p); }
-    static string TakeString(IntPtr s) { if (s == IntPtr.Zero) return null; try { return Marshal.PtrToStringUni(s); } finally { Marshal.FreeCoTaskMem(s); } }
+    internal static void Release(ref IntPtr p) { if (p != IntPtr.Zero) { Slot<RefFn>(p, 2)(p); p = IntPtr.Zero; } }
+    internal static void AddRef(IntPtr p) { if (p != IntPtr.Zero) Slot<RefFn>(p, 1)(p); }
+    internal static string TakeString(IntPtr s) { if (s == IntPtr.Zero) return null; try { return Marshal.PtrToStringUni(s); } finally { Marshal.FreeCoTaskMem(s); } }
 
     // a COM object of our own with one Invoke: the runtime holds it while it may call it, we free it when the host closes
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int QiRawFn(IntPtr self, IntPtr iid, IntPtr obj);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int InvokeFn(IntPtr self, IntPtr a, IntPtr b);
-    sealed class Handler
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int QiRawFn(IntPtr self, IntPtr iid, IntPtr obj);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int InvokeFn(IntPtr self, IntPtr a, IntPtr b);
+    internal sealed class Handler
     {
         public IntPtr Ptr; IntPtr vtable; readonly QiRawFn qi; readonly RefFn addRef, release; readonly InvokeFn invoke;
         public Handler(Action<IntPtr, IntPtr> on)
@@ -114,15 +109,40 @@ sealed class WebView2Host : IDisposable
 
     // one small page needs one browser process: no separate renderer, GPU, network or storage process, software drawing,
     // and a small JS engine (12 Dec bench, peak while answering: 196 MB in 6 processes -> about 85 MB in 2)
-    public const string LeanArgs = "--single-process --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-software-rasterizer --renderer-process-limit=1 --enable-features=NetworkServiceInProcess2 --disable-features=msSmartScreenProtection,SpareRendererForSitePerProcess,BackForwardCache,StorageServiceOutOfProcess \"--js-flags=--lite-mode --optimize-for-size --max-semi-space-size=1\"";
-    /* voice: the speech engine is WebAssembly, which V8's lite mode turns off; with voice on, the same but for that */
-    public const string VoiceArgs = "--single-process --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-software-rasterizer --renderer-process-limit=1 --enable-features=NetworkServiceInProcess2 --disable-features=msSmartScreenProtection,SpareRendererForSitePerProcess,BackForwardCache,StorageServiceOutOfProcess \"--js-flags=--optimize-for-size --max-semi-space-size=1\"";
-    public bool Voice;
+    // (V8's lite mode would save some more, but it turns WebAssembly off, and the reading model is that)
+    public const string Args = "--single-process --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-software-rasterizer --renderer-process-limit=1 --enable-features=NetworkServiceInProcess2 --disable-features=msSmartScreenProtection,SpareRendererForSitePerProcess,BackForwardCache,StorageServiceOutOfProcess \"--js-flags=--optimize-for-size --max-semi-space-size=1\"";
+    /* the most memory Ask's browser may take, kept by Windows: past it Ask stops, never the PC. Measured 27 Dec with the
+       reading model in use: 197 MB at most. */
+    public const int LimitMb = 300;
+    int Limit { get { return int.TryParse(Environment.GetEnvironmentVariable("VX_ASK_LIMIT_MB"), out var mb) && mb is >= 50 and < LimitMb ? mb : LimitMb; } }   /* the variable only lowers it, for tests */
+    Veraxfer.Engine.MemoryLimit held;
+    void Hold()
+    {
+        if (BrowserPid == 0) { Fail("Ask couldn't be given its memory limit, so it didn't start."); return; }
+        try { held = Veraxfer.Engine.MemoryLimit.On((int)BrowserPid, Limit * 1048576L); AskLog.Write("ask open: at most " + Limit + " MB"); }
+        catch (System.ComponentModel.Win32Exception e) { Fail("Ask couldn't be given its memory limit, so it didn't start (" + e.Message + ")."); }
+    }
+    /* why the browser ended: at its limit, or something else */
+    string Ended()
+    {
+        long peak = held == null ? 0 : held.Peak / 1048576; AskLog.Write("ask webview: its process ended, " + peak + " MB at most of " + Limit);
+        return (peak >= Limit * 3 / 4 ? "Ask reached its memory limit (" + Limit + " MB) and stopped." : "Ask stopped.") + "\nYour transfers go on. Click here to start Ask again.";
+    }
+    public Action<string> Stopped;
     // starts the runtime on this thread; Failed is called if it can't (the page itself says when it is ready)
     readonly System.Diagnostics.Stopwatch since = System.Diagnostics.Stopwatch.StartNew();
     void Took(string what, System.Diagnostics.Stopwatch sw) { AskLog.Write("ask open: " + what + " " + sw.ElapsedMilliseconds + " ms (at " + since.ElapsedMilliseconds + " ms)"); }   /* where the window thread spends its time while opening */
+    /* a browser is starting on this thread: its arguments are read from one variable of the whole process, so one at a time */
+    internal static bool Starting;
     public void Start(string userData)
     {
+        if (Closed) return;
+        if (Starting)
+        {
+            var wait = new System.Windows.Forms.Timer { Interval = 100 };
+            wait.Tick += (_, _) => { wait.Dispose(); Start(userData); };
+            wait.Start(); return;
+        }
         var sw0 = System.Diagnostics.Stopwatch.StartNew();
         string ver, dir = RuntimeDir(out ver);
         if (dir == null) { Fail("The WebView2 Runtime isn't installed (it comes with Windows 10 and 11, and with Edge)."); return; }
@@ -135,9 +155,10 @@ sealed class WebView2Host : IDisposable
         /* fewer, smaller browser processes: the runtime reads its extra arguments from this variable when it starts the
            browser; set only until the environment exists, then the old value is back (VX_ASK_ARGS overrides, for the bench) */
         const string ArgsVar = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
-        string oldArgs = Environment.GetEnvironmentVariable(ArgsVar), args = Environment.GetEnvironmentVariable("VX_ASK_ARGS") ?? (Voice ? VoiceArgs : LeanArgs);
+        string oldArgs = Environment.GetEnvironmentVariable(ArgsVar), args = Environment.GetEnvironmentVariable("VX_ASK_ARGS") ?? Args;
         Environment.SetEnvironmentVariable(ArgsVar, args); AskLog.Write("ask open: browser arguments " + args);
-        Action restore = () => Environment.SetEnvironmentVariable(ArgsVar, oldArgs);
+        Starting = true;
+        Action restore = () => { Environment.SetEnvironmentVariable(ArgsVar, oldArgs); Starting = false; };
         var onEnv = H((hr, e) => { restore(); if ((int)(long)hr < 0 || e == IntPtr.Zero) { Fail("WebView2 didn't start (0x" + ((int)(long)hr).ToString("X8") + ")."); return; } AddRef(e); env = e; MakeController(); });
         var sw1 = System.Diagnostics.Stopwatch.StartNew(); int r = create(true, 0, userData, IntPtr.Zero, onEnv.Ptr); Took("create environment (call)", sw1);
         if (r < 0) { restore(); Fail("WebView2 didn't start (0x" + r.ToString("X8") + ")."); }
@@ -161,7 +182,7 @@ sealed class WebView2Host : IDisposable
         finally { Release(ref wv19); }
     }
     // after an answer, once Ask is quiet: the browser drops the caches the answer filled
-    public void Trim() { var sw = System.Diagnostics.Stopwatch.StartNew(); string r = SetLow(true); AskLog.Write("ask: trimmed (" + r + ") in " + sw.ElapsedMilliseconds + " ms"); }
+    public void Trim() { var sw = System.Diagnostics.Stopwatch.StartNew(); string r = SetLow(true); AskLog.Write("ask: trimmed (" + r + ") in " + sw.ElapsedMilliseconds + " ms; at most " + (held == null ? 0 : held.Peak / 1048576) + " MB so far"); }
 
     void MakeController()
     {
@@ -193,12 +214,11 @@ sealed class WebView2Host : IDisposable
             Release(ref s);
         }
         uint pid; if (Slot<OutUIntFn>(wv, 37)(wv, out pid) >= 0) BrowserPid = pid;
+        Hold(); if (held == null) return;
         // the folder, served under the virtual host (ICoreWebView2_3::SetVirtualHostNameToFolderMapping, access: deny CORS)
         var iid3 = new Guid("A0D6DF20-3B92-416D-AA0C-437A9C727857"); IntPtr wv3;
         if (Slot<QiFn>(wv, 0)(wv, ref iid3, out wv3) < 0 || wv3 == IntPtr.Zero) { Fail("This WebView2 Runtime is too old for Ask (needs 1.0.864 or newer)."); return; }
         int mr = Slot<MapFn>(wv3, 71)(wv3, Host, folder, 2);
-        /* access 1 (allow): the page, on its own name, may read it */
-        if (mr >= 0 && VoiceFolder != null && System.IO.Directory.Exists(VoiceFolder)) Slot<MapFn>(wv3, 71)(wv3, VoiceHost, VoiceFolder, 1);
         Release(ref wv3);
         if (mr < 0) { Fail("Couldn't serve the Ask page (0x" + mr.ToString("X8") + ")."); return; }
         // ICoreWebView2_19 MemoryUsageTargetLevel = Low (1): the runtime keeps less in memory. Slots counted along
@@ -212,16 +232,13 @@ sealed class WebView2Host : IDisposable
             IntPtr p; if (Slot<OutPtrFn>(args, 5)(args, out p) < 0) return;   /* TryGetWebMessageAsString */
             string m = TakeString(p); var h = Message; if (m != null && h != null) h(m);
         }));
-        Add(25, H((sender, args) => Fail("The Ask view stopped (its process ended).")));   /* add_ProcessFailed */
-        // permissions: the microphone, for Ask's own page only (voice is off until it is turned on in Ask's Settings, and the
-        // page asks only when Mic is pressed); everything else (camera, location, notifications, clipboard...) is refused
+        Add(25, H((sender, args) => { if (Closed) return; var f = Stopped; string why = Ended(); if (f != null) f(why); }));   /* add_ProcessFailed */
+        // permissions: every one is refused (microphone, camera, location, notifications, clipboard...)
         Add(23, H((sender, args) =>   /* add_PermissionRequested */
         {
-            IntPtr pu; string uri = null; if (Slot<OutPtrFn>(args, 3)(args, out pu) >= 0) uri = TakeString(pu);   /* get_Uri */
             uint kind; if (Slot<OutUIntFn>(args, 4)(args, out kind) < 0) kind = 0;   /* get_PermissionKind */
-            bool mic = kind == 1 && uri != null && uri.StartsWith(Origin, StringComparison.OrdinalIgnoreCase);
-            Slot<IntFn>(args, 7)(args, mic ? 1 : 2);   /* put_State: allow / deny */
-            AskLog.Write(mic ? "ask: microphone allowed for Ask" : "ask: refused a permission (" + kind + ")");
+            Slot<IntFn>(args, 7)(args, 2);   /* put_State: deny */
+            AskLog.Write("ask: refused a permission (" + kind + ")");
         }));
         // security hunt 13 Dec: no window of its own (window.open, a target=_blank link) and no page but this folder - a new
         // window would have been the runtime's, outside the request filter
@@ -243,7 +260,6 @@ sealed class WebView2Host : IDisposable
         IntPtr pu; string uri = null; if (Slot<OutPtrFn>(req, 3)(req, out pu) >= 0) uri = TakeString(pu);   /* get_Uri */
         Release(ref req);
         if (uri != null && uri.StartsWith(Origin, StringComparison.OrdinalIgnoreCase)) return;   /* the page's own folder */
-        if (uri != null && VoiceFolder != null && uri.StartsWith(VoiceOrigin, StringComparison.OrdinalIgnoreCase)) return;   /* the voice pack */
         Blocked++;
         string host = "?"; Uri u; if (uri != null && Uri.TryCreate(uri, UriKind.Absolute, out u)) host = u.Scheme + "://" + u.Host;
         lock (BlockedHosts) if (BlockedHosts.Count < 20 && !BlockedHosts.Contains(host)) BlockedHosts.Add(host);
@@ -263,7 +279,7 @@ sealed class WebView2Host : IDisposable
         r.Bottom = Math.Max(r.Top, r.Bottom - BottomInset);   /* room for the window's own approval strip */
         Slot<RectFn>(ctl, 6)(ctl, r);   /* put_Bounds */
     }
-    [DllImport("user32.dll"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [return: MarshalAs(UnmanagedType.Bool)] static extern bool GetClientRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool GetClientRect(IntPtr h, out RECT r);
 
     // to the page, as a string it JSON.parses
     public bool Post(string json) { if (wv == IntPtr.Zero || Closed) return false; return Slot<StrFn>(wv, 33)(wv, json) >= 0; }   /* PostWebMessageAsString */
@@ -279,9 +295,10 @@ sealed class WebView2Host : IDisposable
         }
         catch (Exception e) { if (e is OutOfMemoryException) throw; AskLog.Write("ask webview close: " + e.Message); }
         Release(ref wv); Release(ref ctl); Release(ref env);
+        if (held != null) { held.Dispose(); held = null; }   /* the limit stays on the browser until it is gone */
         tokens.Clear();
         /* the handlers' memory is freed later, after the runtime can no longer call them (AskWindow frees them on a timer) */
     }
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int AddRemove(IntPtr self, long token);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] internal delegate int AddRemove(IntPtr self, long token);
     public void FreeHandlers() { foreach (var h in handlers) h.Free(); handlers.Clear(); }
 }

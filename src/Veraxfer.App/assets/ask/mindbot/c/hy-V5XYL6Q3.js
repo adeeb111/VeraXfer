@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={hybrid:["produced by crossbreeding"],hymn:["sing a hymn"],hype:["publicize in an exaggerated and often misleading manner"],hypnotize:["induce hypnosis in"],hypothesize:["to believe especially on uncertain or tentative grounds"]};export{e as default};

@@ -2,7 +2,7 @@
 
 The slides live here (VeraXfer's site has no slide deck). Fonts come from site/fonts, colours from the site's palette.
 Printed at 1280 x 720 with Chromium.   python3 tools/toe/build_pdf.py
-For the next release: change VERSION, rewrite the "New in" slides, run it again."""
+For the next release: change VERSION, bring the slides up to date, run it again."""
 import asyncio
 from pathlib import Path
 from playwright.async_api import async_playwright
@@ -10,7 +10,7 @@ from playwright.async_api import async_playwright
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "docs" / "VeraXfer-Theory-of-Everything.pdf"
 FONTS = (ROOT / "site" / "fonts").as_uri()
-VERSION = "0.2.1"
+VERSION = "1.0.0"
 
 # Line icons, 24 x 24, drawn with the current text colour.
 ICONS = {
@@ -210,7 +210,7 @@ SLIDES = [
                     ("", "pulse", "Pause and retry", "Only the missing pieces are sent again."),
                     ("", "check", "One report", "Every device, every result, in one place.")])),
 
-    slide("New in 0.2.1 · Deployment Studio", "One image to a group of devices, as one workflow.",
+    slide("Deployment Studio", "One image to a group of devices, as one workflow.",
           DEPLOY + cards(3, [("a", "flag", "Canary first", "One device (or more) goes first. You're asked before the rest."),
                              ("", "undo", "Rollback is a button", "Per device, only when you choose it. Never on its own."),
                              ("", "shield", "Signed report", "What ran where, the SHA-256, the result, signed on this PC.")])
@@ -230,16 +230,16 @@ SLIDES = [
                     ("", "user", "Imports", "Sites from FileZilla, WinSCP and PuTTY. Never their passwords."),
                     ("", "globe", "Proxies", "SOCKS5 or HTTP for SFTP and FTP; FTP active mode.")])),
 
-    slide("Coming next · Remote control", "Your other PCs, and what is behind them.",
+    slide("Remote control", "Your other PCs, and what is behind them.",
           cards(3, [("a", "user", "See, type, paste", "Several of your PCs in one window. Straight between them, encrypted, no account."),
                     ("", "lock", "Off until you turn it on", "For 30 minutes, 2 or 8 hours, on one network. Always off when VeraXfer opens."),
                     ("", "key", "Same code on both screens", "The first time you compare six digits and press Allow on the PC being controlled."),
                     ("", "shield", "You choose its rights", "Mouse, paste, files, routers: each on its own, changed any time. A bar with Stop stays on screen."),
                     ("", "layers", "One transfer engine", "A PC is a server like any other: queue, resume, SHA-256, backups."),
                     ("", "server", "Routers behind a PC", "SSH, Telnet or console cable; files with SFTP, SCP or FTP through that PC.")])
-          + '<p class="note">Not yet through an independent security test, nor released.</p>'),
+          + '<p class="note">No outside security test yet. Off every time VeraXfer opens, until you turn it on.</p>'),
 
-    slide("Coming next · Web Capture", "A website in one file.",
+    slide("Web Capture", "A website in one file.",
           steps([("Fetch", "a page or a whole site you own or may copy"),
                  ("Check", "every address, also after a redirect"),
                  ("Pack", "one .brickweb file, each part with its SHA-256"),
@@ -268,19 +268,19 @@ SLIDES = [
                     ("", "box", "Package moved?", "The browser link repairs itself to the new folder.")])),
 
     slide("The browser", "Click download. VeraXfer takes it.",
-          cards(3, [("a", "globe", "One extension", "Chrome, Edge and Firefox. Minimum size and file types you choose."),
+          cards(3, [("a", "globe", "One extension", "Chrome and Edge. Minimum size and file types you choose."),
                     ("", "lock", "Cookies, if you allow", "Sign-in cookies only for sites you allow, one at a time. Incognito is skipped."),
                     ("", "link", "Without the extension", "Drop links on the window or taskbar; a \"Download all links\" bookmark.")])),
 
-    slide("New in 0.2.1 · the look", "Calmer, and easier to read.",
-          cards(3, [("a", "layers", "Rail and Inspector", "Sections on a quiet rail; details beside the list, not in pop-ups."),
+    slide("The window", "Calmer, and easier to read.",
+          cards(3, [("a", "layers", "Rail and Inspector", "Six sections on a quiet rail, with Network, Certificates, Remote and Terminal together under Tools; details beside the list."),
                     ("", "pulse", "Live view", "Speed graph, pieces and the one thing slowing you down."),
                     ("", "user", "Keyboard and readers", "Server tabs, the transfer table and dialogs work with the keyboard and screen readers."),
                     ("", "box", "Sharp at 125% and 150%", "Layouts follow the screen scale, including when a window moves screens."),
                     ("", "folder", "Explorer chrome", "Quick connect, tabs that shrink to fit, a footer with free space."),
                     ("", "check", "Restrained palette", "One accent colour; amber only for what's limiting a transfer.")])),
 
-    slide("New in 0.2.1 · three review rounds", "Every finding fixed and tested.",
+    slide("When things go wrong", "What each part does about it.",
           table(["Area", "What changed"], [
               ["Stores and secrets", "Damaged files held back; cross-process lock; no UI freeze at the master-password prompt."],
               ["Delivery", "Backups kept across retries; cleanup over a fresh connection; FTP one operation at a time."],

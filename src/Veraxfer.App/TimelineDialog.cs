@@ -21,7 +21,10 @@ internal sealed class TimelineDialog : Form
         Theme.ApplyChrome(this, Theme.Surface);
 
         var graph = new SpeedGraph(r.Speeds ?? new(), r.Timeline ?? new()) { Dock = DockStyle.Top, Height = 190 };
-        var list = Ui.List(("Time", 80), ("Kind", 70), ("What happened", 560));
+        var list = Ui.List(("Time", 80), ("Kind", 70), ("What happened", 560)).MakesRoom(fill: true);
+        /* The whole sentence of the chosen line: the list has one line for each. */
+        var whole = new Label { Dock = DockStyle.Bottom, Height = LogicalToDeviceUnits(48), Font = Theme.Small, ForeColor = Theme.Text, BackColor = Theme.Surface, Padding = new Padding(12, 6, 12, 0), UseMnemonic = false };
+        list.SelectedIndexChanged += (_, _) => { if (list.SelectedItems.Count > 0) whole.Text = list.SelectedItems[0].SubItems[2].Text; };
         foreach (var e in r.Timeline ?? new())
             list.Items.Add(new ListViewItem(new[] { e.At.ToString("HH:mm:ss"), Mark(e.Kind), e.Text })
             {
@@ -29,6 +32,9 @@ internal sealed class TimelineDialog : Form
                 ToolTipText = e.Text,
             });
         if (list.Items.Count == 0) list.Items.Add(new ListViewItem(new[] { "", "", "No timeline was kept for this transfer (only the newest 200 keep one)." }));
+
+        (list.Items.Cast<ListViewItem>().FirstOrDefault(i => i.ForeColor == Theme.Failure) ?? list.Items[0]).Selected = true;
+        whole.Text = list.Items.Cast<ListViewItem>().First(i => i.Selected).SubItems[2].Text;
 
         var report = Ui.Button("Diagnostic report…", width: 170, icon: Glyph.Info);
         Ui.Tip(report, "A text file to send to whoever helps. Private details are removed.");
@@ -44,11 +50,13 @@ internal sealed class TimelineDialog : Form
             }
         };
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 8, 0, 0), BackColor = Theme.Surface };
+        bottom.FitsButtons();
         bottom.Controls.Add(report);
 
         Controls.Add(Ui.Card(list));
         Controls.Add(new Panel { Dock = DockStyle.Top, Height = 12, BackColor = Theme.Surface });
         Controls.Add(graph);
+        Controls.Add(whole);
         Controls.Add(bottom);
     }
 

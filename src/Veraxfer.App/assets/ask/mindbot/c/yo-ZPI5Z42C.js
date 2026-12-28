@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={yoke:["become joined or linked together"],yon:["at or in an indicated place"],yonder:["at or in an indicated place"],young:["in an early period of life or development or growth"],younger:["used of the younger of two persons of the same name especially used to"]};export{e as default};

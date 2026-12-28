@@ -54,7 +54,7 @@ internal static class RemoteEdit
         }
     }
 
-    public static async Task<string> OpenAsync(Control owner, JobManager manager, DestinationProfile server, IDeliveryTarget target, RemoteEntry entry)
+    public static async Task<string> OpenAsync(Control owner, JobManager manager, DestinationProfile server, IDeliveryTarget target, RemoteEntry entry, Action<TransferJob>? sent = null)
     {
         if (entry.IsDirectory) return "Choose a file to edit.";
         if (entry.Size > MaxBytes) return "That file is over 50 MB; download it instead.";
@@ -84,7 +84,7 @@ internal static class RemoteEdit
             Session.RemoveFolder(dir);
             throw;
         }
-        var session = new Session(owner, manager, JobManager.WithFolder(server, folder), entry.FullPath, entry.Name, dir, local, sha, entry.Size);
+        var session = new Session(owner, manager, JobManager.WithFolder(server, folder), entry.FullPath, entry.Name, dir, local, sha, entry.Size) { Sent = sent };
         lock (Sessions) Sessions.Add(session);
         session.LaunchEditor();
         return $"Editing {entry.Name}: each save is uploaded and verified.";
@@ -97,6 +97,8 @@ internal static class RemoteEdit
         private readonly Control _owner;
         private readonly JobManager _manager;
         private readonly string _name, _dir, _local;
+        /// <summary>Told of each upload of a saved copy.</summary>
+        public Action<TransferJob>? Sent { get; init; }
         private readonly FileSystemWatcher _watch;
         private readonly System.Threading.Timer _settle;
         private readonly SemaphoreSlim _one = new(1, 1);
@@ -179,7 +181,8 @@ internal static class RemoteEdit
                 if (string.Equals(sha, _serverSha, StringComparison.OrdinalIgnoreCase)) { _dirty = false; return; }
 
                 if (await ServerChangedAsync() && !Ask($"{_name} changed on the server since you opened it.\n\nReplace the server copy with yours?")) { _dirty = false; return; }
-                _manager.AddUpload(_local, new[] { Server }, remoteName: _name);
+                var job = _manager.AddUpload(_local, new[] { Server }, remoteName: _name);
+                Sent?.Invoke(job);
                 _serverSha = sha;
                 _serverSize = new FileInfo(_local).Length;
                 _ours.Add(sha);
@@ -196,6 +199,8 @@ internal static class RemoteEdit
         {
             if (_manager.TargetFactory == null) return false;
             await using var target = _manager.TargetFactory(Server);
+            /* This is what opens the connection. */
+            await target.PreflightAsync(0, CancellationToken.None);
             var remote = await target.RemoteSha256Async(RemotePath, CancellationToken.None);
             if (remote != null) return !_ours.Contains(remote);
             var size = await target.RemoteSizeAsync(RemotePath, CancellationToken.None);
@@ -205,7 +210,7 @@ internal static class RemoteEdit
         private bool Ask(string text)
         {
             if (_owner.IsDisposed) return false;
-            return (bool)_owner.Invoke(() => MessageBox.Show(_owner, text, "Edit on server", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes);
+            return (bool)_owner.Invoke(() => MessageBox.Show(_owner, text, "Edit on server", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
         }
 
         private void Tell(string text)

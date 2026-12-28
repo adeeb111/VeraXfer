@@ -20,7 +20,9 @@ internal sealed class SoftwareCheckDialog : Form
         Font = Theme.Body;
         BackColor = Theme.Surface;
         StartPosition = FormStartPosition.CenterParent;
-        Ui.SizeTo(this, 700, 420);
+        Ui.SizeTo(this, 700, 460);
+        _update.Height = LogicalToDeviceUnits(48);
+        _issuesTitle.Height = LogicalToDeviceUnits(30);
         MinimizeBox = false;
         Padding = new Padding(16);
         Theme.ApplyChrome(this, Theme.Surface);
@@ -30,6 +32,7 @@ internal sealed class SoftwareCheckDialog : Form
 
         var isGitHub = SoftwareCheck.FromGitHub(r, out var owner, out var repo, out var tag, out _);
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 10, 0, 0), BackColor = Theme.Surface };
+        bottom.FitsButtons();
         bottom.Controls.Add(_get);
         var signer = Ui.Note(r.Signature switch
         {
@@ -38,6 +41,10 @@ internal sealed class SoftwareCheckDialog : Form
             _ => "Yours has no code signature to compare (not a Windows program, or not checked).",
         });
         signer.Dock = DockStyle.Top;
+        var said = Ui.Note("");
+        said.Dock = DockStyle.Top;
+        said.UseMnemonic = false;
+        said.Visible = false;
         /* Build attestation: proof the file was built by the repository's own workflow, not uploaded by hand.
            Checked by the GitHub CLI when it is installed (and signed in); VeraXfer doesn't half-check it itself. */
         var gh = FindGh();
@@ -50,11 +57,25 @@ internal sealed class SoftwareCheckDialog : Form
             {
                 attest.Enabled = false;
                 attest.Text = "Checking…";
-                var (ok, text) = await VerifyAttestationAsync(gh!, localFile, owner, repo);
-                if (IsDisposed) return;
-                attest.Text = ok ? "Built by " + owner + "/" + repo + "'s workflow" : "No valid attestation";
-                attest.ForeColor = ok ? Theme.Success : Theme.Failure;
-                Ui.Tip(attest, text);
+                try
+                {
+                    var (ok, text) = await VerifyAttestationAsync(gh!, localFile, owner, repo);
+                    if (IsDisposed) return;
+                    /* The answer and its reason stand in the window. GitHub CLI also stops when it isn't signed in or has no
+                       network, so its "no" is given in its own words, never as proof against the file. */
+                    said.Text = ok switch
+                    {
+                        true => $"Confirmed: built by {owner}/{repo}'s own workflow.",
+                        false => "Not confirmed. GitHub CLI says: " + (text.Length > 0 ? text : "nothing more."),
+                        null => "Couldn't check. " + text,
+                    };
+                    said.ForeColor = ok switch { true => Theme.Success, false => Theme.Failure, null => Theme.Warning };
+                    said.Visible = true;
+                }
+                finally
+                {
+                    if (!IsDisposed) { attest.Text = "Verify build attestation"; attest.Enabled = true; }
+                }
             };
             bottom.Controls.Add(attest);
         }
@@ -64,6 +85,7 @@ internal sealed class SoftwareCheckDialog : Form
         note.Dock = DockStyle.Bottom;
         if (isGitHub) Controls.Add(Ui.Card(_issues));
         if (isGitHub) Controls.Add(_issuesTitle);
+        Controls.Add(said);
         Controls.Add(signer);
         Controls.Add(_update);
         Controls.Add(bottom);
@@ -127,7 +149,8 @@ internal sealed class SoftwareCheckDialog : Form
             .Select(d => { try { return Path.Combine(d.Trim(), "gh.exe"); } catch (ArgumentException) { return null; } })
             .FirstOrDefault(p => p != null && Path.IsPathFullyQualified(p) && File.Exists(p));
 
-    private static async Task<(bool Ok, string Text)> VerifyAttestationAsync(string gh, string file, string owner, string repo)
+    /// <summary>Yes, no, or null when GitHub CLI could not run or did not finish; and what it said.</summary>
+    private static async Task<(bool? Ok, string Text)> VerifyAttestationAsync(string gh, string file, string owner, string repo)
     {
         var psi = new System.Diagnostics.ProcessStartInfo(gh) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (var a in new[] { "attestation", "verify", file, "--repo", $"{owner}/{repo}" }) psi.ArgumentList.Add(a);
@@ -139,11 +162,11 @@ internal sealed class SoftwareCheckDialog : Form
             using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(2));
             await p.WaitForExitAsync(limit.Token);
             var text = ((await output) + "\n" + (await error)).Trim();
-            return (p.ExitCode == 0, text.Length > 600 ? text[..600] + "…" : text);
+            return (p.ExitCode == 0, text.Length > 400 ? text[..400] + "…" : text);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or OperationCanceledException or InvalidOperationException)
         {
-            return (false, "The GitHub CLI could not run: " + ex.Message);
+            return (null, ex is OperationCanceledException ? "GitHub CLI didn't answer within 2 minutes." : "GitHub CLI could not run: " + ex.Message);
         }
     }
 }

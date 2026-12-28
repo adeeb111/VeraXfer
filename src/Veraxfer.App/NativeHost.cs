@@ -165,7 +165,7 @@ internal static class NativeHost
     /// <summary>Writes the host manifest and registers it for Chrome and Edge under HKCU.</summary>
     public static string Register()
     {
-        var exe = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot find the VeraXfer exe path.");
+        var exe = ThisApp.Exe ?? throw new InvalidOperationException("Cannot find the VeraXfer exe path.");
         var manifestPath = Path.Combine(AppPaths.Root, "native-host.json");
         File.WriteAllText(manifestPath, JsonSerializer.Serialize(new
         {
@@ -195,8 +195,28 @@ internal static class NativeHost
         }, new JsonSerializerOptions { WriteIndented = true }));
         using (var ff = Registry.CurrentUser.CreateSubKey(@"Software\Mozilla\NativeMessagingHosts\" + HostName)) ff.SetValue("", firefoxManifest);
 
-        RegisterLinkType(exe);
+        /* From the Store, Windows has the link type from the package. */
+        if (!ThisApp.FromStore) RegisterLinkType(exe);
+        KeepExtension();
         return manifestPath;
+    }
+
+    /// <summary>The folder to pick in the browser's "Load unpacked".</summary>
+    public static string ExtensionFolder => ThisApp.FromStore
+        ? Path.Combine(AppPaths.Root, "browser-extension")
+        : Path.Combine(AppContext.BaseDirectory, "browser-extension");
+
+    /// <summary>Windows closes the folder of a Store app to people, so the extension gets a copy they can pick, and it follows updates.</summary>
+    private static void KeepExtension()
+    {
+        if (!ThisApp.FromStore) return;
+        var from = Path.Combine(AppContext.BaseDirectory, "browser-extension");
+        foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+        {
+            var to = Path.Combine(ExtensionFolder, Path.GetRelativePath(from, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Copy(file, to, overwrite: true);
+        }
     }
 
     /// <summary>
@@ -246,7 +266,7 @@ internal static class NativeHost
 
     /// <summary>Connected only when a browser's registration points at this copy of VeraXfer (a moved or reinstalled exe is not).</summary>
     public static bool IsRegistered() =>
-        RegisteredExe() is { } exe && string.Equals(Path.GetFullPath(exe), Environment.ProcessPath is { } me ? Path.GetFullPath(me) : null, StringComparison.OrdinalIgnoreCase);
+        RegisteredExe() is { } exe && string.Equals(Path.GetFullPath(exe), ThisApp.Exe is { } me ? Path.GetFullPath(me) : null, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The exe the browsers were told to start, or null when none is registered.</summary>
     private static string? RegisteredExe()
@@ -271,8 +291,8 @@ internal static class NativeHost
     /// </summary>
     public static void RepairIfMoved()
     {
-        if (RegisteredExe() is null || IsRegistered()) return;
-        try { Register(); }
+        if (RegisteredExe() is null) return;
+        try { if (IsRegistered()) KeepExtension(); else Register(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Security.SecurityException) { }
     }
 }

@@ -59,6 +59,7 @@ internal sealed class SendManyDialog : Form
         deleteGroup.Click += (_, _) =>
         {
             if (_group.SelectedItem is not DeviceGroup g) return;
+            if (MessageBox.Show(this, $"Delete the group {g.Name}? Its servers stay.", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
             _manager.Settings.DeviceGroups.Remove(g);
             _manager.SaveSettings();
             FillGroups();

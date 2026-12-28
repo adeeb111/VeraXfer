@@ -114,7 +114,18 @@ internal sealed class SshSession : IDisposable
     /// <summary>Connects on this thread; cancelling ends even a server that never answers.</summary>
     private void Authenticate(BaseClient client, ISecretStore secrets, string key, CancellationToken ct)
     {
-        try { client.ConnectAsync(ct).GetAwaiter().GetResult(); }
+        try
+        {
+            try { client.ConnectAsync(ct).GetAwaiter().GetResult(); }
+            catch (Exception ex) when (ex is SshOperationTimeoutException or SshConnectionException or System.Net.Sockets.SocketException && _asked != null && !ct.IsCancellationRequested)
+            {
+                /* The connection gave up while the question about the server's key was open: the answer counts, however long it took. */
+                var yes = _asked!.Task.WaitAsync(ct).GetAwaiter().GetResult();
+                _asked = null;
+                if (!yes) throw new HostKeyRejectedException(_refusedHost ?? client.ConnectionInfo.Host);
+                client.ConnectAsync(ct).GetAwaiter().GetResult();
+            }
+        }
         catch (SshAuthenticationException)
         {
             if (!_extra) secrets.Reject(key);
@@ -125,6 +136,7 @@ internal sealed class SshSession : IDisposable
     }
 
     private string? _refusedHost;
+    private volatile TaskCompletionSource<bool>? _asked;
 
     /// <summary>
     /// Sign-in per method. Agent: the key never enters VeraXfer. Key file: the passphrase is asked for only if the
@@ -213,14 +225,21 @@ internal sealed class SshSession : IDisposable
 
     private void Refused(string hostPort) => _refusedHost = hostPort;
 
-    private static void AttachHostKeyCheck(BaseClient client, string host, int port, HostKeyStore store, Action<string> seen, Action<string> refused)
+    private void AttachHostKeyCheck(BaseClient client, string host, int port, HostKeyStore store, Action<string> seen, Action<string> refused)
     {
         client.HostKeyReceived += (_, e) =>
         {
             var fp = "SHA256:" + e.FingerPrintSHA256;
             seen(fp);
-            e.CanTrust = store.Check(host, port, fp);
-            if (!e.CanTrust) refused($"{host}:{port}");
+            /* A new server: the person is asked, and may take longer than the connection waits. */
+            var asked = store.Known(host, port) == null ? _asked = new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+            e.CanTrust = false;
+            try
+            {
+                e.CanTrust = store.Check(host, port, fp);
+                if (!e.CanTrust) refused($"{host}:{port}");
+            }
+            finally { asked?.TrySetResult(e.CanTrust); }
         };
     }
 
@@ -535,7 +554,17 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
         }
     }, ct);
 
-    public Task<bool> PublishAsync(string stagedPath, string finalPath, CancellationToken ct) => Io(() =>
+    public async Task<bool> PublishAsync(string stagedPath, string finalPath, CancellationToken ct)
+    {
+        if (await Io(() => Replace(stagedPath, finalPath), ct).ConfigureAwait(false)) return true;
+        ct.ThrowIfCancellationRequested();
+        /* A pause waits for these few renames: cancelling closes the connection, and between them the server has no file under this name. */
+        await Io(() => ReplaceInSteps(stagedPath, finalPath), CancellationToken.None).ConfigureAwait(false);
+        return false;
+    }
+
+    /// <summary>In one step, by posix-rename or mv; false when the server does neither.</summary>
+    private bool Replace(string stagedPath, string finalPath)
     {
         try
         {
@@ -547,10 +576,19 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
             _posixRename = false;
             // Fallback: mv over SSH is atomic on the same filesystem.
             /* -T: if the final name is a link to a folder, the file replaces the name, it never goes into that folder. */
-            if (Session.Run($"mv -fT -- {RemotePath.ShellQuote(stagedPath)} {RemotePath.ShellQuote(finalPath)}") != null) return true;
-            /* Last resort, never leaving the destination with no file: the current file is moved
-               aside first and put back if the new one cannot take its place. */
-            string? aside = null;
+            return Session.Run($"mv -fT -- {RemotePath.ShellQuote(stagedPath)} {RemotePath.ShellQuote(finalPath)}") != null;
+        }
+    }
+
+    /// <summary>
+    /// Last resort, never leaving the destination with no file: the current file is moved
+    /// aside first and put back if the new one cannot take its place.
+    /// </summary>
+    private void ReplaceInSteps(string stagedPath, string finalPath)
+    {
+        string? aside = null;
+        try
+        {
             if (Session.Sftp.Exists(finalPath))
             {
                 /* Only a file is ever moved aside: a folder (or a link) with that name is the user's, and is left alone. */
@@ -559,20 +597,20 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
                 aside = RemotePath.Combine(RemotePath.Folder(finalPath), $".vx-old-{Guid.NewGuid():N}");
                 Session.Sftp.RenameFile(finalPath, aside);
             }
-            try { Session.Sftp.RenameFile(stagedPath, finalPath); }
-            catch
-            {
-                if (aside != null)
-                {
-                    try { Session.Sftp.RenameFile(aside, finalPath); }
-                    catch (SshException restore) { throw new IOException($"The new file couldn't take its place and the old one couldn't be put back: it is at {aside} on {Profile.Name}. ({restore.Message})"); }
-                }
-                throw;
-            }
-            if (aside != null) { try { Session.Sftp.DeleteFile(aside); } catch (SshException) { } }
-            return false;
+            Session.Sftp.RenameFile(stagedPath, finalPath);
         }
-    }, ct);
+        catch
+        {
+            if (aside != null)
+            {
+                /* Something is there when the first rename never happened, or when the second did and only its answer was lost. */
+                try { if (!Session.Sftp.Exists(finalPath)) Session.Sftp.RenameFile(aside, finalPath); }
+                catch (Exception restore) { throw new IOException($"The new file couldn't take its place. If {finalPath} is missing on {Profile.Name}, the old one is at {aside}: rename it back. ({restore.Message})"); }
+            }
+            throw;
+        }
+        if (aside != null) { try { Session.Sftp.DeleteFile(aside); } catch (SshException) { } }
+    }
 
     public Task DeleteAsync(string remotePath, CancellationToken ct) => Io(() =>
     {
@@ -590,8 +628,25 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
     public Task SetModeAsync(string remotePath, int mode, CancellationToken ct) => Io(() =>
     {
         var a = Session.Sftp.GetAttributes(remotePath);
-        a.SetPermissions((short)(mode & 0x1FF));
+        /* The library reads the number as octal digits (755) and drops setuid, setgid and sticky unless they are in it.
+           Only what differs from the attributes just read is sent: size, owner and times stay as they are. */
+        var special = (a.IsUIDBitSet ? 0x800 : 0) | (a.IsGroupIDBitSet ? 0x400 : 0) | (a.IsStickyBitSet ? 0x200 : 0);
+        a.SetPermissions((short)RemoteFiles.OctalDigits((mode & 0x1FF) | special));
         Session.Sftp.SetAttributes(remotePath, a);
+    }, ct);
+
+    public Task<int?> GetModeAsync(string remotePath, CancellationToken ct) => Io<int?>(() =>
+    {
+        try
+        {
+            /* A link's own mode is always 777: never a mode to copy. */
+            var a = Session.Sftp.GetAttributes(remotePath);
+            if (!a.IsRegularFile) return null;
+            return (a.OwnerCanRead ? 0x100 : 0) | (a.OwnerCanWrite ? 0x80 : 0) | (a.OwnerCanExecute ? 0x40 : 0) |
+                   (a.GroupCanRead ? 0x20 : 0) | (a.GroupCanWrite ? 0x10 : 0) | (a.GroupCanExecute ? 0x8 : 0) |
+                   (a.OthersCanRead ? 0x4 : 0) | (a.OthersCanWrite ? 0x2 : 0) | (a.OthersCanExecute ? 0x1 : 0);
+        }
+        catch (SftpPathNotFoundException) { return null; }
     }, ct);
 
     private static int ModeOf(Renci.SshNet.Sftp.ISftpFile f) =>

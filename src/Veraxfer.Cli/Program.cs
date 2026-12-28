@@ -18,7 +18,9 @@ public static class CommandLine
     public static bool Handles(string first) =>
         first is "-h" or "--help" or "help" or "/?" or "--version" or "-v" or "version"
         || AppCommands.Has(first)
-        || Own.Contains(first);
+        || Own.Contains(first)
+        /* Any other plain word is a mistyped command: told so, with an exit code. A window that opens instead would tell a script that all went well. */
+        || (first.Length is > 1 and < 24 && first.All(c => char.IsAsciiLetter(c) || c == '-') && first[0] != '-');
 
     private static readonly HashSet<string> Own = new(StringComparer.OrdinalIgnoreCase) { "links", "compare", "get", "sums", "release", "web", "verify-receipt" };
 

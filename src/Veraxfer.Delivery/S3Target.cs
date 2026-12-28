@@ -365,7 +365,15 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
             ["x-amz-copy-source"] = "/" + Encode(fb, false) + "/" + Encode(fk, true),
             ["x-amz-checksum-algorithm"] = "SHA256",
         };
-        using (await Send(Request(HttpMethod.Put, tb, tk, amzHeaders: headers), ct).ConfigureAwait(false)) { }
+        using var resp = await Send(Request(HttpMethod.Put, tb, tk, amzHeaders: headers), ct).ConfigureAwait(false);
+        CheckCopied(await Capped.TextAsync(resp.Content, Capped.Small, ct).ConfigureAwait(false));
+    }
+
+    /// <summary>The store answers 200 before it copies and tells only in the body how it went: without its "copied", nothing was.</summary>
+    internal void CheckCopied(string answer)
+    {
+        if (answer.Contains("<Error", StringComparison.Ordinal) || !answer.Contains("CopyObjectResult", StringComparison.Ordinal))
+            throw new IOException($"{Profile.Name} didn't make the copy ({Tag(answer, "Code") ?? "no confirmation"}).");
     }
 
     /// <summary>A server-side copy to the final name (readers see the old object or the new one, never part), then the staged one removed.</summary>

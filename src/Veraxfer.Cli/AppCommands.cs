@@ -221,10 +221,5 @@ internal static class AppCommands
     }
 
     /// <summary>Whether VeraXfer's window runs in this Windows session (its single-instance lock is held).</summary>
-    private static bool Running()
-    {
-        if (!Mutex.TryOpenExisting("Local\\VeraXfer.SingleInstance", out var m)) return false;
-        m.Dispose();
-        return true;
-    }
+    private static bool Running() => Veraxfer.Engine.Store.SingleInstance.IsHeld();
 }

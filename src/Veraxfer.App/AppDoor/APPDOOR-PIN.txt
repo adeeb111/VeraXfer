@@ -1,5 +1,7 @@
 AppDoor, from MindBot (github.com/adeeb111/MindBot): appdoor.dll built from appdoor/native, and appdoor/native/csharp/AppDoor.cs. Apache-2.0.
-commit 01211ab
-88003bf15651b6a954c8b9ebd255f8ad346651897179932e04fc6efb79e2803b  appdoor.dll
+commit e6245f07
+646e4471fb6a0ec4cd88f69e4f4f3b6b2be850caf9cb875d0537aa14cc42fb63  appdoor.dll
 9a792db71eab3c6a65a4b34f767121c46131a6dd51ca46fb71f9e86140a21dbe  AppDoor.cs
-To update: build appdoor.dll in that checkout (cargo build --release in appdoor/native), copy both files here, and write the new commit and hashes above.
+Built so that it runs on a PC without the Visual C++ runtime and holds no folder names of the PC it was made on:
+RUSTFLAGS "-C target-feature=+crt-static" and --remap-path-prefix for .cargo, .rustup and the checkout; cargo build --release --lib --locked.
+To update: build appdoor.dll the same way in that checkout (appdoor/native), copy both files here, and write the new commit and hashes above.

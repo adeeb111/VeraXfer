@@ -19,7 +19,6 @@ internal static class Program
 
     /// <summary>Per Windows session, like the single-instance lock: a link is never handed to your VeraXfer in another session (RDP).</summary>
     public static readonly string PipeName = "VeraXfer.Handoff.v1." + System.Diagnostics.Process.GetCurrentProcess().SessionId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-    private const string MutexName = "Local\\VeraXfer.SingleInstance";
 
     [DllImport("kernel32.dll")]
     private static extern uint GetConsoleProcessList([Out] uint[] processes, uint count);
@@ -49,12 +48,21 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Crash(e.ExceptionObject as Exception, fatal: true);
         TaskScheduler.UnobservedTaskException += (_, e) => { Log(e.Exception); e.SetObserved(); };
 
-        using var mutex = new Mutex(true, MutexName, out var first);
-        var url = args.FirstOrDefault(a => a.StartsWith("http", StringComparison.OrdinalIgnoreCase));
+        using var mutex = SingleInstance.Take(out var outOfReach);
         /* veraxfer://links (the "Download all links" bookmark): only ever opens the list to tick from. */
         var links = args.Any(a => a.StartsWith("veraxfer:", StringComparison.OrdinalIgnoreCase));
-        if (!first)
+        /* Such a link comes from a web page: an address beside it is not something the person asked for. */
+        var url = links ? null : args.FirstOrDefault(a => a.StartsWith("http", StringComparison.OrdinalIgnoreCase));
+        if (mutex == null)
         {
+            /* Nothing can be handed to a VeraXfer that runs as administrator: said, instead of a click that does nothing. */
+            if (outOfReach)
+            {
+                ApplicationConfiguration.Initialize();
+                MessageBox.Show("VeraXfer is already open as administrator.\n\nClose that one, then open VeraXfer again." + (url != null ? $"\n\nYour link:\n{url}" : ""),
+                    "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return 1;
+            }
             // Already running: hand over the URL (or just bring it forward) and exit.
             /* The first copy may still be starting: keep trying for about 10 seconds, and say so
                if the link could not be handed over, instead of losing it silently. */
@@ -107,19 +115,25 @@ internal static class Program
     }
 
     /// <summary>Whether VeraXfer's window runs in this Windows session.</summary>
-    public static bool IsRunning()
-    {
-        if (!Mutex.TryOpenExisting(MutexName, out var m)) return false;
-        m.Dispose();
-        return true;
-    }
+    public static bool IsRunning() => SingleInstance.IsHeld();
 
-    /// <summary>Opens VeraXfer's window from this same program, as if from the Start menu: no console, no inherited handles.</summary>
+    /// <summary>
+    /// Opens VeraXfer's window from this same program, as if from the Start menu: no console, no inherited handles. An AI app
+    /// or script run as administrator doesn't pass that on: Explorer starts it, with the rights you signed in with.
+    /// </summary>
     public static bool OpenWindow(bool minimized)
     {
         if (Environment.ProcessPath is not { } self) return false;
         try
         {
+            if (Environment.IsPrivilegedProcess)
+            {
+                var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                var start = new ProcessStartInfo(explorer) { UseShellExecute = false };
+                start.ArgumentList.Add(self);
+                Process.Start(start)?.Dispose();
+                return true;
+            }
             Process.Start(new ProcessStartInfo(self) { UseShellExecute = true, WorkingDirectory = AppContext.BaseDirectory, WindowStyle = minimized ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal })?.Dispose();
             return true;
         }
@@ -140,7 +154,7 @@ internal static class Program
             pipe.Flush();
             return true;
         }
-        catch (Exception ex) when (ex is TimeoutException or IOException) { return false; }
+        catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>How many hand-offs the app accepts at the same time.</summary>

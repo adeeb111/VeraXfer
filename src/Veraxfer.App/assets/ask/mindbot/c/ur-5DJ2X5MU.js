@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={urban:["relating to or concerned with a city or densely populated area"],urbanize:["make more industrial or city-like"],urge:["force or impel in an indicated direction"],urgently:["with great urgency"]};export{e as default};

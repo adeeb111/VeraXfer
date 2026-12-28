@@ -119,7 +119,11 @@ public sealed class AgentDesk
             AgentLevel.Look, Schema(new[] { "file" }, ("file", "string", "Full path of the file"), ("sha256", "string", "The SHA-256 it should have, 64 hex characters (optional)"))),
         new("cancel", "ACTS: stops a transfer and takes it off the list. An unfinished download's partial file goes too; a finished file is never touched. VeraXfer may ask the person first.",
             AgentLevel.Act, Schema(new[] { "id" }, ("id", "string", "The transfer's id"))),
-        new("retry_failed", "ACTS: continues every failed transfer from where it stopped. Gives them. VeraXfer may ask the person first.",
+        new("unfinished", "Everything not finished yet, also from before a restart or started by another agent: for each server whether it is done and checked, how many bytes are left, why it stopped and what it needs (Network, SignIn, ServerApproval, Space, FileChanged, YouToLook), and whether the file here changed. Start here to take over a delivery; retry_failed goes on with it.",
+            AgentLevel.Look, Schema(Array.Empty<string>())),
+        new("check_again", "ACTS: looks at a finished or partly finished delivery again: signs in to each server that got it and compares the SHA-256 of what is there now with what was sent. Changes nothing there. Takes the id from history or list_transfers. VeraXfer may ask the person first.",
+            AgentLevel.Act, Schema(new[] { "id" }, ("id", "string", "The delivery's id"))),
+        new("retry_failed", "ACTS: continues every transfer that failed or reached only some of its servers, from where it stopped. Servers that have the file are not sent it again. Gives them. VeraXfer may ask the person first.",
             AgentLevel.Act, Schema(Array.Empty<string>())),
         new("speed_limit", "ACTS: sets how fast VeraXfer downloads, in megabits per second, so the rest of the line stays free; 0 for no limit. Gives the limit now.",
             AgentLevel.Act, Schema(new[] { "mbps" }, ("mbps", "number", "Megabits per second, 0 for no limit"))),
@@ -155,6 +159,8 @@ public sealed class AgentDesk
                 "verify" => await VerifyAsync(args, ct),
                 "cancel" => await CancelAsync(args, ct),
                 "retry_failed" => await RetryFailedAsync(ct),
+                "unfinished" => await App(Unfinished),
+                "check_again" => await CheckAgainAsync(args, ct),
                 "speed_limit" => await LimitAsync(args, ct),
                 _ => AgentResult.Fail($"VeraXfer has no tool '{tool}'."),
             };
@@ -204,7 +210,7 @@ public sealed class AgentDesk
             ["id"] = j.Id.ToString(), ["file"] = j.DisplayName, ["kind"] = Kind(j), ["state"] = j.State.ToString(),
             ["bytes_done"] = j.State == JobState.Completed && j.TotalBytes is { } all ? all : j.ProgressBytes, ["bytes_total"] = j.TotalBytes, ["added"] = j.Added.ToString("o"),
         };
-        if (j.Request?.Url is { } url) o["source"] = url.GetLeftPart(UriPartial.Path);
+        if (j.Request?.Url is { } url) o["source"] = TransferRecord.Redact(url);
         if (j.RemoteSource != null) o["source"] = $"{j.RemoteSourceProfile?.Name}:{j.RemoteSource}";
         if (j.LocalPath != null) o["path"] = j.LocalPath;
         if (j.LocalSha256 != null) o["sha256"] = j.LocalSha256;
@@ -217,8 +223,52 @@ public sealed class AgentDesk
             {
                 ["server"] = d.Destination.Name, ["step"] = d.Step.ToString(), ["done"] = d.Succeeded,
                 ["remote_path"] = d.RemotePath, ["message"] = d.Message.Length > 0 ? d.Message : null,
+                ["checked"] = d.Check.ToString(), ["attempts"] = d.Attempts, ["needs"] = d.Needs == DeliveryNeed.Nothing ? null : d.Needs.ToString(),
+                ["bytes_left"] = d.Succeeded ? 0 : Size(j) is { } size ? Math.Max(0, size - d.BytesSent) : null,
             }).ToArray());
         return o;
+    }
+
+    private static long? Size(TransferJob j)
+    {
+        try { return j.LocalPath != null && new FileInfo(j.LocalPath) is { Exists: true } f ? f.Length : j.TotalBytes; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return j.TotalBytes; }
+    }
+
+    private JsonNode Unfinished() =>
+        new JsonArray(_manager.Jobs.Where(j => !j.Removed && !j.DryRun && j.State != JobState.Completed).OrderBy(j => j.Added).Take(MostListed).Select(j =>
+        {
+            var o = Describe(j);
+            /* By its size here; its SHA-256 is worked out again before anything more is sent, and a changed file is refused. */
+            if (j.Kind == JobKind.Upload && j.LocalPath != null)
+                o["file_here"] = !File.Exists(j.LocalPath) ? "missing" : j.State == JobState.VerificationFailed || j.TotalBytes is { } was && Size(j) != was ? "changed" : "there";
+            return (JsonNode?)o;
+        }).ToArray());
+
+    private async Task<AgentResult> CheckAgainAsync(JsonElement a, CancellationToken ct)
+    {
+        var id = Need(a, "id");
+        if (!Guid.TryParse(id, out var g)) throw new AgentRefusedException($"'{id}' isn't a delivery's id. history and list_transfers give them.");
+        var record = _manager.History.All.FirstOrDefault(r => r.Id == g) ?? throw new AgentRefusedException("No delivery with that id is in VeraXfer's history.");
+        var got = record.Deliveries.Where(d => !d.Outcome.StartsWith("Failed", StringComparison.Ordinal) && d.RemotePath.Length > 0).ToList();
+        if (record.Sha256 is not { } sha || got.Count == 0) throw new AgentRefusedException("No server got that one, so there is nothing to look at.");
+        if (_manager.TargetFactory is not { } connect) throw new AgentRefusedException("VeraXfer can't reach servers here.");
+        await AllowAsync(new AgentAction("check_again", $"Look at {record.FileName} again on {string.Join(", ", got.Select(d => d.Destination))}"), ct);
+        var known = (List<DestinationProfile?>)(await _onAppThread(() => got.Select(d => _manager.Destination(d.Destination)).ToList()))!;
+        using var gate = new SemaphoreSlim(4);
+        var now = await Task.WhenAll(got.Select(async (d, i) =>
+        {
+            if (known[i] is not { } server) return new FleetCheckResult(d.Destination, d.RemotePath, FleetState.Error, null, "This server is no longer in VeraXfer.");
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            try { return (await FleetCheck.RunAsync(new[] { server }, connect, d.RemotePath, sha, null, 1, null, ct).ConfigureAwait(false))[0]; }
+            finally { gate.Release(); }
+        })).ConfigureAwait(false);
+        return AgentResult.Json(new JsonObject
+        {
+            ["id"] = record.Id.ToString(), ["file"] = record.FileName, ["sha256"] = sha, ["looked"] = DateTime.UtcNow.ToString("o"),
+            ["all_same"] = now.All(r => r.State == FleetState.Same),
+            ["servers"] = new JsonArray(now.Select(r => (JsonNode?)new JsonObject { ["server"] = r.Device, ["remote_path"] = r.Path, ["now"] = r.State.ToString(), ["sha256"] = r.Hash, ["note"] = r.Note }).ToArray()),
+        });
     }
 
     private JsonNode ListTransfers(int limit) =>
@@ -240,7 +290,7 @@ public sealed class AgentDesk
     private JsonNode History(int limit, DateTimeOffset? since) =>
         new JsonArray(_manager.History.All.Where(r => since == null || new DateTimeOffset(r.Finished) >= since).OrderByDescending(r => r.Finished).Take(limit).Select(r => (JsonNode?)new JsonObject
         {
-            ["file"] = r.FileName, ["source"] = r.Source, ["finished"] = r.Finished.ToString("o"), ["size"] = r.Size,
+            ["id"] = r.Id.ToString(), ["file"] = r.FileName, ["source"] = r.Source, ["finished"] = r.Finished.ToString("o"), ["size"] = r.Size,
             ["result"] = r.State, ["checked"] = r.Verification, ["sha256"] = r.Sha256, ["path"] = r.LocalPath, ["error"] = r.Error,
             ["delivered_to"] = new JsonArray(r.Deliveries.Select(d => (JsonNode?)new JsonObject
             {
@@ -309,7 +359,7 @@ public sealed class AgentDesk
                 ?? throw new AgentRefusedException($"VeraXfer has no server '{n}'. list_servers gives their names.")).Distinct().ToList()))!;
         }
         var then = deliver != null ? $", then deliver it to {string.Join(", ", deliver)}" : "";
-        await AllowAsync(new AgentAction("download", $"Download {url.GetLeftPart(UriPartial.Path)}{(name != null ? $" as {name}" : "")} into {folder}{(sha != null ? ", kept only if its SHA-256 matches" : "")}{then}"), ct);
+        await AllowAsync(new AgentAction("download", $"Download {url.AbsoluteUri}{(name != null ? $" as {name}" : "")} into {folder}{(sha != null ? ", kept only if its SHA-256 matches" : "")}{then}"), ct);
         var job = (TransferJob)(await _onAppThread(() => _manager.AddDownload(new DownloadRequest
         {
             Url = url, OutputFolder = folder, FileName = name, ExpectedSha256 = sha?.ToLowerInvariant(), RequireSha256 = sha != null,
@@ -381,8 +431,8 @@ public sealed class AgentDesk
                 ["retries"] = j.AutoRetries, ["verdict"] = v?.Text, ["sure"] = v?.Confidence.ToString(),
             });
         }
-        var failed = manager.Jobs.Where(j => !j.Removed && j.State is JobState.Failed or JobState.VerificationFailed)
-            .OrderByDescending(j => j.Added).Take(3).Select(j => (JsonNode?)new JsonObject { ["id"] = j.Id.ToString(), ["file"] = j.DisplayName, ["error"] = j.Error }).ToArray();
+        var failed = manager.Jobs.Where(j => !j.Removed && j.State is JobState.Failed or JobState.VerificationFailed or JobState.PartlyDelivered)
+            .OrderByDescending(j => j.Added).Take(3).Select(j => (JsonNode?)new JsonObject { ["id"] = j.Id.ToString(), ["file"] = j.DisplayName, ["error"] = j.Error ?? string.Join("; ", j.Deliveries.Where(d => d.Step == DeliveryStep.Failed).Select(d => $"{d.Destination.Name}: {d.Message}")) }).ToArray();
         /* the limit that applies: yours, or polite mode's lower one while it holds back */
         var yours = manager.Limiter.LimitMbps is { } mbps ? mbps * 1_000_000 / 8 : (double?)null;
         var polite = manager.Limiter.CeilingBytesPerSecond;
@@ -423,7 +473,7 @@ public sealed class AgentDesk
 
     private async Task<AgentResult> RetryFailedAsync(CancellationToken ct)
     {
-        var failed = (List<TransferJob>)(await _onAppThread(() => _manager.Jobs.Where(j => !j.Removed && j.State is JobState.Failed).ToList()))!;
+        var failed = (List<TransferJob>)(await _onAppThread(() => _manager.Jobs.Where(j => !j.Removed && !j.DryRun && j.State is JobState.Failed or JobState.PartlyDelivered).ToList()))!;
         if (failed.Count == 0) return AgentResult.Json(new JsonArray());
         await AllowAsync(new AgentAction("retry_failed", $"Continue {failed.Count} failed transfer{(failed.Count == 1 ? "" : "s")}: {string.Join(", ", failed.Take(5).Select(j => j.DisplayName))}{(failed.Count > 5 ? ", …" : "")}"), ct);
         return await App(() =>

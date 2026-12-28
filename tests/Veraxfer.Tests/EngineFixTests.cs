@@ -140,6 +140,28 @@ public sealed class EngineFixTests : IDisposable
     }
 
     [Fact]
+    public void Why_a_download_stopped_is_still_known_after_a_restart()
+    {
+        QueueStore.Save(new List<SavedJob>
+        {
+            new() { Id = Guid.NewGuid(), Kind = "Download", State = "VerificationFailed", Why = "The downloaded file does not match the expected hash.", Url = "http://127.0.0.1:9/a.bin", OutputFolder = _data },
+            new() { Id = Guid.NewGuid(), Kind = "Download", State = "Failed", Why = "The disk is full.", Url = "http://127.0.0.1:9/b.bin", OutputFolder = _data },
+            new() { Id = Guid.NewGuid(), Kind = "Download", State = "Failed", Url = "http://127.0.0.1:9/c.bin", OutputFolder = _data },
+        });
+        /* Twice, so what the first start wrote back is right as well. */
+        for (var start = 0; start < 2; start++)
+        {
+            using var m = Held(new Settings());
+            Assert.Equal(3, m.RestoreQueue());
+            (JobState, string?) Of(string name) => m.Jobs.Where(j => j.Request!.Url.AbsolutePath == "/" + name).Select(j => (j.State, j.Error)).Single();
+            Assert.Equal((JobState.VerificationFailed, "The downloaded file does not match the expected hash."), Of("a.bin"));
+            Assert.Equal((JobState.Failed, "The disk is full."), Of("b.bin"));
+            Assert.Equal((JobState.Failed, "Stopped before VeraXfer closed"), Of("c.bin"));
+            m.SaveQueue();
+        }
+    }
+
+    [Fact]
     public void A_restored_hash_of_unknown_origin_is_not_taken_for_yours()
     {
         QueueStore.Save(new List<SavedJob>

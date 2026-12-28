@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var e={dye:["color with dye"],dyke:["enclose with a dike"],dynamic:["characterized by action or forcefulness or force of personality"],dynamically:["in a forceful dynamic manner"],dynamite:["blow up with dynamite"]};export{e as default};

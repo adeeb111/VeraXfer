@@ -32,6 +32,7 @@ public static class FlowReport
                 if (run.BuildUrl != null) w.WriteString("Source", run.BuildUrl);
                 w.WriteString("Started", At(run.Started));
                 if (run.Finished is { } end) w.WriteString("Finished", At(end));
+                if (run.RolledBackAt is { } undone) w.WriteString("RolledBackAt", At(undone));
                 w.WriteStartArray("Files");
                 foreach (var f in files)
                 {
@@ -49,7 +50,7 @@ public static class FlowReport
                     var r = run.For(s);
                     w.WriteStartObject();
                     w.WriteString("Step", s.Block.Name);
-                    w.WriteString("Result", r.State.ToString());
+                    w.WriteString("Result", r.Word);
                     w.WriteString("Note", r.Note);
                     if (r.ApprovedBy != null) w.WriteString("ApprovedBy", r.ApprovedBy);
                     if (r.Finished is { } f) w.WriteString("Finished", At(f));
@@ -63,7 +64,7 @@ public static class FlowReport
                             w.WriteString("Server", d.Server);
                             w.WriteString("File", d.File);
                             w.WriteString("Path", d.RemotePath);
-                            w.WriteString("Result", d.RolledBack ? "Rolled back" : d.MovedAway ? "Moved away" : d.AlreadyThere ? "Already there" : d.Ok ? "Delivered" : "Failed");
+                            w.WriteString("Result", d.RolledBack ? "Rolled back" : d.MovedAway ? "Moved away" : d.AlreadyThere ? "Already there" : d.Ok ? "Delivered" : d.MaybePlaced ? "Not confirmed" : "Failed");
                             w.WriteString("Check", d.Check);
                             w.WriteEndObject();
                         }
@@ -108,15 +109,15 @@ public static class FlowReport
             foreach (var s in run.Plan.Steps)
             {
                 var r = run.For(s);
-                sb.Append("<tr><td>").Append(E(s.Block.Name)).Append("</td><td class=\"").Append(r.State == StepState.Done ? "ok" : r.State == StepState.Failed ? "bad" : "m").Append("\">")
-                  .Append(E(r.State.ToString())).Append("</td><td>").Append(E(r.Note)).Append("</td></tr>");
+                sb.Append("<tr><td>").Append(E(s.Block.Name)).Append("</td><td class=\"").Append(r.IsUndone ? "m" : r.State == StepState.Done ? "ok" : r.State == StepState.Failed ? "bad" : "m").Append("\">")
+                  .Append(E(r.Word)).Append("</td><td>").Append(E(r.Note)).Append("</td></tr>");
             }
             sb.Append("</table><h2>Files</h2><table>");
             foreach (var f in run.Files.Take(500))
                 sb.Append("<tr><td>").Append(E(f.Name)).Append("</td><td><code>").Append(E(f.Sha256)).Append("</code></td><td class=\"m\">").Append(E(f.From)).Append("</td></tr>");
             if (run.Files.Count() > 500) sb.Append("<tr><td colspan=\"3\" class=\"m\">The rest are in the signed data.</td></tr>");
             sb.Append("</table>");
-            if (run.Health.LastOrDefault() is { } h)
+            if (run.LatestHealth is { } h)
             {
                 sb.Append("<h2>What people get, ").Append(E(h.At.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))).Append("</h2><table>");
                 foreach (var l in h.Lines)

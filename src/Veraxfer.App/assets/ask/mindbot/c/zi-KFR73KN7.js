@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var a={zigzag:["travel along a zigzag path"],zinc:["coat or cover with zinc"],zip:["close with a zipper","move very fast"],zipper:["close with a zipper"]};export{a as default};

@@ -93,11 +93,48 @@ public class LabTests : IDisposable
         Assert.True(d.BytesDone - 2 * 1024 * 1024 > 0 && d.PerLinkSpeed.ContainsKey(wifi.Id), "Wi-Fi never took over");
     }
 
+    /// <summary>
+    /// Both links share one speed limit, so the second adds nothing and is set aside. When the first then dies, the second
+    /// still works: the download must go on with it, not say that all links failed.
+    /// </summary>
+    [Fact]
+    public async Task A_link_set_aside_for_adding_no_speed_comes_back_when_the_other_dies()
+    {
+        var wired = Link("lab-wired", LinkKind.Ethernet);
+        var wifi = Link("lab-wifi", LinkKind.WiFi);
+        var story = "";
+        /* on a busy PC the meter may say the second link helped after all: then the case never came up, and it is tried again */
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var cable = new CableHandler(cutAfterBytes: long.MaxValue / 2);
+            var d = new SegmentedDownloader(new DownloadRequest
+            {
+                Url = new Uri(_prefix + "lab.bin"), OutputFolder = _out, FileName = $"lab{attempt}.bin", AutoFindHash = false,
+                ExpectedSha256 = Convert.ToHexString(SHA256.HashData(_file)),
+            }, new LinkManager(), new RateLimiter { LimitMbps = 5 })
+            {
+                LabLinks = new[] { wired, wifi },
+                LabHandler = l => l?.Id == wired.Id ? cable : new SocketsHttpHandler(),
+            };
+            var run = d.RunAsync(CancellationToken.None);
+            while (!run.IsCompleted && !d.DroppedLinks.Contains(wifi.Id)) await Task.Delay(20);
+            var asideWhileRunning = !run.IsCompleted;
+            cable.Pull();
+            Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(150))));
+            story = string.Join("\n", d.Story.Select(s => s.Text));
+            Assert.True(d.State == DownloadState.Completed, d.Error + "\n" + story);
+            Assert.Equal(_file, File.ReadAllBytes(Path.Combine(_out, $"lab{attempt}.bin")));
+            if (asideWhileRunning && story.Contains("came back")) return;
+        }
+        Assert.Fail("The second link was never set aside and brought back:\n" + story);
+    }
+
     /// <summary>Passes requests through until a byte budget is used, then fails every read and every new request.</summary>
     private sealed class CableHandler : DelegatingHandler
     {
         private long _left;
         public bool Cut => Interlocked.Read(ref _left) <= 0;
+        public void Pull() => Interlocked.Exchange(ref _left, 0);
 
         public CableHandler(long cutAfterBytes) : base(new SocketsHttpHandler()) => _left = cutAfterBytes;
 

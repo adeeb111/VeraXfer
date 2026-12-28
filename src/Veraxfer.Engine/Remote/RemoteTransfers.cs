@@ -216,7 +216,7 @@ public sealed class RemoteTransfers : IDisposable
             };
             if (j.Kind == JobKind.RemoteFetch)
             {
-                rows.Add(new { id = j.Id.ToString("N"), name, with = "from " + j.RemoteSourceProfile?.Name, state, size = j.TotalBytes ?? 0, done = state == "done" ? j.TotalBytes ?? 0 : j.ProgressBytes, say = j.Error ?? (state == "done" ? "Saved and checked" : "") });
+                rows.Add(new { id = j.Id.ToString("N"), name, with = "from " + j.RemoteSourceProfile?.Name, state, size = j.TotalBytes ?? 0, done = state == "done" ? j.TotalBytes ?? 0 : j.ProgressBytes, say = j.Error ?? (state == "done" ? j.Verification?.State == Verify.VerificationState.Verified ? "Saved and checked" : "Saved, not checked" : "") });
                 continue;
             }
             long size = 0;

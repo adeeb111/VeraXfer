@@ -109,10 +109,11 @@ internal sealed class StoreDialog : FormDialog
                     target = Path.Combine(folder, $"{Path.GetFileNameWithoutExtension(file)} ({n}){Path.GetExtension(file)}");
                 File.Move(file, target);
                 var sha = (await Engine.Verify.HashVerifier.VerifyAsync(target, null, CancellationToken.None)).ActualSha256 ?? "";
-                _manager.RecordExternal(source, target, sha,
+                /* Reads the file's code signature, which can take seconds: off the window's thread. */
+                await Task.Run(() => _manager.RecordExternal(source, target, sha,
                     fromStore ? "Downloaded by Windows Package Manager from the Microsoft Store; SHA-256 calculated here."
                               : "Downloaded by Windows Package Manager, which checks installers against its catalogue's SHA-256; SHA-256 calculated here.",
-                    started);
+                    started));
                 Files.Add(target);
             }
             if (!IsDisposed) DialogResult = DialogResult.OK;

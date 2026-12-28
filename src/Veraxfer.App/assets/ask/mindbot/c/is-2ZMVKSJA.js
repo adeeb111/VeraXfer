@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var r={islamic:["of or relating to or supporting Islamism"],isolate:["place or set apart"],israeli:["of or relating to or characteristic of Israel or its people"],issue:["prepare and issue for public distribution or sale","circulate or distribute or equip with"]};export{r as default};

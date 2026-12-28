@@ -32,12 +32,39 @@ internal static class Ui
         catch (System.Runtime.InteropServices.ExternalException) { return false; }
     }
 
+    /// <summary>Said where a copy didn't happen.</summary>
+    public const string ClipboardBusy = "Another app is using the clipboard. Try again.";
+
+    /// <summary>
+    /// Buttons that work on the chosen row are off until one is chosen. Returns the same check, to call after the list has
+    /// been filled again: Windows doesn't say that the chosen row went with the others.
+    /// </summary>
+    public static Action OnSelection(ListView list, params Control[] buttons)
+    {
+        void Set()
+        {
+            var chosen = list.SelectedItems.Count > 0;
+            foreach (var b in buttons) b.Enabled = chosen;
+        }
+        list.SelectedIndexChanged += (_, _) => Set();
+        Set();
+        return Set;
+    }
+
     public static Button Button(string text, bool primary = false, int width = 110, string? icon = null)
     {
         var b = new PillButton { Text = text, Kind = primary ? PillKind.Primary : PillKind.Secondary, IconGlyph = icon, Margin = new Padding(0, 0, 8, 0) };
         b.Width = Math.Max(width, b.PreferredWidthFor());
         return b;
     }
+
+    /// <summary>A bar at the bottom is as tall as its buttons really are at this screen's scale, so they never touch the edge.</summary>
+    public static void FitsButtons(this FlowLayoutPanel bar) => bar.Layout += (_, _) =>
+    {
+        var tallest = bar.Controls.Cast<Control>().Select(c => c.Height + c.Margin.Vertical).DefaultIfEmpty(0).Max();
+        var wanted = tallest + bar.Padding.Top + Math.Max(bar.Padding.Bottom, bar.LogicalToDeviceUnits(4));
+        if (bar.Height < wanted) bar.Height = wanted;
+    };
 
     public static Label Heading(string text) => new()
     {
@@ -46,7 +73,8 @@ internal static class Ui
 
     public static Label Note(string text)
     {
-        var l = new Label { Text = text, Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true, MaximumSize = new Size(760, 0), Margin = new Padding(0, 0, 0, 8) };
+        var l = new Label { Text = text, Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true, Margin = new Padding(0, 0, 0, 8) };
+        l.MaximumSize = new Size(l.LogicalToDeviceUnits(760), 0);
         /* Wraps inside a window narrower than the note. A parent that sizes itself to its contents has no width of its own to follow. */
         void Fit()
         {
@@ -150,6 +178,19 @@ internal static class Ui
         lv.ItemChecked += (_, e) => lv.Invalidate(e.Item.Bounds);
         lv.GotFocus += (_, _) => lv.Invalidate();
         lv.LostFocus += (_, _) => lv.Invalidate();
+        return lv;
+    }
+
+    /// <summary>The upright scroll bar comes with more rows: the last column makes room for it, so no second bar comes along.</summary>
+    public static ListView MakesRoom(this ListView lv, bool fill = false)
+    {
+        var wanted = lv.Columns[^1].Width;
+        lv.ClientSizeChanged += (_, _) =>
+        {
+            var last = lv.Columns[^1];
+            var room = lv.ClientSize.Width - lv.Columns.Cast<ColumnHeader>().Sum(c => c.Width) + last.Width;
+            if (room >= wanted / 2) last.Width = fill ? room : Math.Min(wanted, room);
+        };
         return lv;
     }
 
@@ -274,7 +315,9 @@ internal sealed class NetworkView : Panel
         RebuildLinks();
     }
 
-    private int RowWidth => Math.Clamp(ClientSize.Width - 30, 480, 900);
+    /* Pixels at 100% scale, grown with this screen's scale. */
+    private int P(int v) => LogicalToDeviceUnits(v);
+    private int RowWidth => Math.Clamp(ClientSize.Width - P(30), P(480), P(900));
 
     private static string Short(string? text) => text is { Length: > 80 } ? text[..80] + "…" : text ?? "";
 
@@ -298,18 +341,18 @@ internal sealed class NetworkView : Panel
         if (links.Count == 0) _links.Controls.Add(Ui.Note("No network links with a gateway were found."));
         foreach (var link in links)
         {
-            var row = new CardPanel { Width = RowWidth, Height = 70, Margin = new Padding(0, 0, 0, 4) };
-            var name = new Label { Text = link.Name, Font = Theme.Title, Location = new Point(24, 12), AutoSize = true, BackColor = Theme.Surface };
+            var row = new CardPanel { Width = RowWidth, Height = P(70), Margin = new Padding(0, 0, 0, 4) };
+            var name = new Label { Text = link.Name, Font = Theme.Title, Location = new Point(P(24), P(12)), AutoSize = true, BackColor = Theme.Surface };
             var info = new Label
             {
                 Text = $"{link.Kind} · {link.LocalV4?.ToString() ?? link.LocalV6?.ToString()}{(link.LooksMetered ? " · metered" : "")}",
-                Font = Theme.Small, ForeColor = Theme.Muted, Location = new Point(24, 34), AutoSize = true, BackColor = Theme.Surface,
+                Font = Theme.Small, ForeColor = Theme.Muted, Location = new Point(P(24), P(34)), AutoSize = true, BackColor = Theme.Surface,
             };
             row.Controls.Add(name);
             row.Controls.Add(info);
             if (link.LooksMetered)
             {
-                var allow = new CheckBox { Text = "Allow", Checked = _manager.Links.IsAllowed(link), Location = new Point(RowWidth - 360, 22), AutoSize = true, BackColor = Theme.Surface, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+                var allow = new CheckBox { Text = "Allow", Checked = _manager.Links.IsAllowed(link), Location = new Point(RowWidth - P(360), P(22)), AutoSize = true, BackColor = Theme.Surface, Anchor = AnchorStyles.Top | AnchorStyles.Right };
                 var id = link.Id;
                 allow.CheckedChanged += (_, _) => { _manager.Links.AllowMetered(id, allow.Checked); _manager.SaveSettings(); };
                 row.Controls.Add(allow);
@@ -318,14 +361,18 @@ internal sealed class NetworkView : Panel
             var linkId = link.Id;
             var own = new NumericUpDown
             {
-                Minimum = 0, Maximum = 100000, DecimalPlaces = 1, Width = 70, Location = new Point(RowWidth - 474, 20), Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Minimum = 0, Maximum = 100000, DecimalPlaces = 1, Width = P(70), Location = new Point(RowWidth - P(474), P(20)), Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                AccessibleName = $"Download limit for {link.Name} in Mbps, 0 for none",
                 Value = (decimal)(_manager.Settings.LinkLimitsMbps.TryGetValue(linkId, out var cap) ? cap : 0),
             };
             Ui.Tip(own, $"Download limit for {link.Name} only, in Mbps. 0 = no limit of its own.");
             own.ValueChanged += (_, _) => { _manager.SetLinkLimit(linkId, own.Value > 0 ? (double)own.Value : null); _manager.SaveSettings(); };
             row.Controls.Add(own);
-            row.Controls.Add(new Label { Text = "Mbps", AutoSize = true, Location = new Point(RowWidth - 400, 23), BackColor = Theme.Surface, ForeColor = Theme.Muted, Anchor = AnchorStyles.Top | AnchorStyles.Right });
-            var lane = new SparklineControl { Location = new Point(RowWidth - 300, 17), Size = new Size(270, 30), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var limit = new Label { Text = "Limit", AutoSize = true, BackColor = Theme.Surface, ForeColor = Theme.Muted, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            limit.Location = new Point(own.Left - limit.PreferredSize.Width - P(6), P(23));
+            row.Controls.Add(limit);
+            row.Controls.Add(new Label { Text = "Mbps", AutoSize = true, Location = new Point(RowWidth - P(400), P(23)), BackColor = Theme.Surface, ForeColor = Theme.Muted, Anchor = AnchorStyles.Top | AnchorStyles.Right });
+            var lane = new SparklineControl { Location = new Point(RowWidth - P(300), P(17)), Size = new Size(P(270), P(30)), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             _lanes[link.Id] = lane;
             row.Controls.Add(lane);
             _links.Controls.Add(row);
@@ -360,6 +407,7 @@ internal sealed class DestinationsView : Panel
     private readonly ListView _list = Ui.List(("Name", 160), ("Protocol", 80), ("Server", 220), ("Folder", 180), ("Sign-in", 150), ("Jump host", 120), ("Minimum check", 110));
     private readonly Label _status = Ui.Note("");
     /* Shown in the empty list, so it never looks like a list that failed to load. */
+    private readonly Action _enable;
     private readonly Label _empty = new() { Text = "No servers yet. Press Add server to set one up.", AutoSize = true, ForeColor = Theme.Muted, BackColor = Theme.Surface, Font = Theme.Body };
 
     public DestinationsView(JobManager manager)
@@ -378,6 +426,8 @@ internal sealed class DestinationsView : Panel
         forget.Click += (_, _) =>
         {
             if (Selected() is not { } p || _manager.Secrets is not SecretBroker broker) return;
+            if (MessageBox.Show(this, $"Forget the saved password for {p.Name}? You'll have to type it again.", "Forget password",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             broker.Forget(p.SecretKey);
             broker.Forget(p.JumpSecretKey);
             p.RememberSecret = false;
@@ -391,7 +441,7 @@ internal sealed class DestinationsView : Panel
         remove.Click += (_, _) =>
         {
             if (Selected() is not { } p) return;
-            if (MessageBox.Show(this, $"Remove {p.Name}? Its saved password is deleted too.", "Remove server",
+            if (MessageBox.Show(this, $"Remove {p.Name}? Its saved password is deleted too." + UsedBy(p.Name), "Remove server",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             _manager.Settings.Destinations.Remove(p);
             _manager.Secrets.Set(p.SecretKey, null);
@@ -430,6 +480,7 @@ internal sealed class DestinationsView : Panel
             menu.Show(devices, new Point(0, devices.Height));
         };
         buttons.Controls.AddRange(new Control[] { add, edit, remove, test, forget, recipes, import, devices });
+        _enable = Ui.OnSelection(_list, edit, remove, test, forget);
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         top.Controls.Add(Ui.Note("Servers VeraXfer can deliver to and browse. Passwords are asked for when needed and kept only for the session, unless you tick Remember (then encrypted for your Windows account). Host keys are checked strictly: a changed key stops the connection."));
@@ -467,6 +518,7 @@ internal sealed class DestinationsView : Panel
         }
         _empty.Visible = _list.Items.Count == 0;
         PlaceEmpty();
+        _enable();
     }
 
     private void PlaceEmpty() =>
@@ -474,10 +526,19 @@ internal sealed class DestinationsView : Panel
 
     private bool Saved(DestinationProfile p) => _manager.Secrets is SecretBroker b && b.IsSaved(p.SecretKey);
 
+    /// <summary>Recipes that send to it: without it they send nothing there, so that is said before it goes.</summary>
+    private string UsedBy(string server)
+    {
+        var used = _manager.Settings.Recipes.Where(r => r.Destinations.Contains(server, StringComparer.OrdinalIgnoreCase)).Select(r => r.Name).ToList();
+        return used.Count == 0 ? "" : $"\n\nThese recipes send to it and won't any more: {string.Join(", ", used)}.";
+    }
+
     private void Edit(DestinationProfile? existing)
     {
+        var oldName = existing?.Name;
         using var dlg = new DestinationDialog(_manager, existing);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        if (oldName != null && oldName != dlg.Profile.Name) _manager.ServerWasRenamed(oldName, dlg.Profile.Name);
         if (existing == null) _manager.Settings.Destinations.Add(dlg.Profile);
         _manager.SaveSettings();
         Reload();
@@ -491,9 +552,10 @@ internal sealed partial class ExplorerView : Panel
     private readonly JobManager _manager;
     private readonly LabServerPanel _lab;
     private readonly TextField _localPath = new() { AccessibleName = "Folder on this PC" };
-    private readonly ListView _local = Ui.List(("Name", 240), ("Size", 76), ("Modified", 96));
+    private readonly ListView _local = Ui.List(("Name", 240), ("Size", 92), ("Modified", 96));
     private readonly TextField _remotePath = new() { AccessibleName = "Folder on the server" };
-    private readonly ListView _remote = Ui.List(("Name", 240), ("Size", 76), ("Modified", 96), ("Rights", 92));
+    private readonly Label _remoteHint = new() { Text = "Type a server above and press Connect, or pick one from Saved.", AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Theme.Muted, BackColor = Theme.Surface, Font = Theme.Small };
+    private readonly ListView _remote = Ui.List(("Name", 240), ("Size", 92), ("Modified", 96), ("Rights", 92));
     private readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Fill, ForeColor = Theme.Muted, Font = Theme.Small, TextAlign = ContentAlignment.MiddleRight, AutoEllipsis = true, BackColor = Theme.Surface };
     private readonly Label _localFooter = new() { AutoSize = false, Dock = DockStyle.Bottom, Height = 30, ForeColor = Theme.Muted, Font = Theme.Small, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 12, 0), BackColor = Theme.Surface };
     private readonly Label _remoteFooter = new() { AutoSize = false, Dock = DockStyle.Bottom, Height = 30, ForeColor = Theme.Muted, Font = Theme.Small, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 12, 0), BackColor = Theme.Surface };
@@ -544,6 +606,7 @@ internal sealed partial class ExplorerView : Panel
         /* ClientSizeChanged too: a scrollbar appearing narrows the list without a Resize. */
         _local.ClientSizeChanged += (_, _) => FitColumns(_local);
         _remote.ClientSizeChanged += (_, _) => FitColumns(_remote);
+        _remote.Controls.Add(_remoteHint);
         SetUpDragAndDrop();
         SetUpFileManager();
 
@@ -607,7 +670,7 @@ internal sealed partial class ExplorerView : Panel
         var head = new Panel { Height = P(54), BackColor = Theme.Surface };
         var icon = new Label { Text = Glyph.Server, Font = Theme.Icon, ForeColor = Theme.Accent, AutoSize = false, Size = new Size(P(22), P(38)), TextAlign = ContentAlignment.MiddleCenter, BackColor = Theme.Surface };
         var up = IconButton(Glyph.Up, "Up one folder (Backspace)");
-        up.Click += async (_, _) => await LoadRemoteAsync(RemotePath.Folder(_remotePath.Text));
+        up.Click += async (_, _) => await LoadRemoteAsync(RemotePath.Folder(RemoteFolder));
         _remotePath.KeyDown += async (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await LoadRemoteAsync(_remotePath.Text); } };
         var path = new RoundedInput(_remotePath);
         var star = IconButton(Glyph.Star, "Bookmarks on this server");
@@ -667,7 +730,7 @@ internal sealed partial class ExplorerView : Panel
             menu.Items.Add("Clean up backups here…", null, (_, _) =>
             {
                 if (_target == null) { _status.Text = "Open a server first."; return; }
-                using var dlg = new CleanupDialog(_target, _remotePath.Text);
+                using var dlg = new CleanupDialog(_target, RemoteFolder);
                 dlg.ShowDialog(this);
             });
             menu.Show(more, new Point(more.Width, 0));
@@ -700,8 +763,9 @@ internal sealed partial class ExplorerView : Panel
             for (var i = 0; i < stack.Length; i++)
             {
                 var c = stack[i];
+                /* Asked of the layout, not of Visible: that says no for every button while Explorer itself is still hidden. */
                 c.Visible = heights[i] > 0;
-                if (!c.Visible) continue;
+                if (heights[i] <= 0) continue;
                 /* The buttons are square: their width follows the layout's height. */
                 var w = c is Label ? col.Width : c is PillButton ? heights[i] : c.Width;
                 c.SetBounds((col.Width - w) / 2, y, w, heights[i]);
@@ -717,6 +781,12 @@ internal sealed partial class ExplorerView : Panel
     };
 
     private int _localRead;
+    /// <summary>The folder the left pane really shows (the box may hold something typed but not opened).</summary>
+    private string? _localShown;
+
+    /* What every action works on: the folder on screen, never a path typed in the box and not opened. */
+    private string LocalFolder => _localShown ?? _localPath.Text;
+    private string RemoteFolder => !string.IsNullOrWhiteSpace(_remoteShown) ? _remoteShown : _profile?.RemoteFolder is { Length: > 0 } start ? start : "/";
 
     /// <summary>
     /// Lists a folder on this PC off the window's thread (a network drive or a folder of 50,000 files can take a while);
@@ -734,12 +804,16 @@ internal sealed partial class ExplorerView : Panel
             });
             if (mine != _localRead || IsDisposed) return;
             _localItems = items;
+            _localShown = full;
             _localPath.Text = full;
             RenderLocal();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
         {
-            if (mine == _localRead && !IsDisposed) _status.Text = ex.Message;
+            if (mine != _localRead || IsDisposed) return;
+            _status.Text = ex.Message;
+            /* The box goes back to the folder actually shown, as on the server's side. */
+            if (_localShown != null) _localPath.Text = _localShown;
         }
     }
 
@@ -760,11 +834,20 @@ internal sealed partial class ExplorerView : Panel
         var old = tab.Target;
         tab.Target = null;
         tab.Caps = null;
+        tab.Problem = null;
         tab.Profile = p;
         _target = null;
         _profile = p;
         _remoteName.Text = p.Name;
         _status.Text = $"Connecting to {p.Name}…";
+        /* What the last server showed goes now: its files must never stand under this one's name. */
+        _remoteRead++;
+        _remoteItems = Array.Empty<RemoteEntry>();
+        _remoteShown = null;
+        _remotePath.Text = p.RemoteFolder;
+        RenderRemote();
+        /* The tab and the line above say this server from now on, not the one before. */
+        RenderTabs();
         IDeliveryTarget? target = null;
         try
         {
@@ -785,14 +868,16 @@ internal sealed partial class ExplorerView : Panel
             {
                 _target = target;
                 await LoadRemoteAsync(p.RemoteFolder);
-                _status.Text = $"Connected to {p.Name}";
+                /* When the folder could not be read, that is what the line says. */
+                if (_target == target && _remoteShown != null) _status.Text = $"Connected to {p.Name}";
             }
         }
         catch (Exception ex)
         {
             /* Any server error (SSH, FTP, network, refused key) is shown; the half-open connection is closed. */
             if (target != null && tab.Target != target) await target.DisposeAsync();
-            if (_tabs[_tab] == tab) _status.Text = ex.Message;
+            if (tab.Target == null && tab.Profile == p) tab.Problem = $"Couldn't connect to {p.Name}.\n{ex.Message}";
+            if (_tabs[_tab] == tab) { _status.Text = tab.Problem == null ? ex.Message : ""; RemoteFooter(); }
         }
         finally
         {
@@ -839,8 +924,8 @@ internal sealed partial class ExplorerView : Panel
     {
         if (_target is not { } target || _profile is not { } p) { _status.Text = "Open a server first."; return; }
         using var use = InUse(target);
-        var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
-        var local = _localPath.Text;
+        var folder = RemoteFolder;
+        var local = LocalFolder;
         try
         {
             /* This server for the whole compare, even if you switch tabs while it lists. */
@@ -857,8 +942,8 @@ internal sealed partial class ExplorerView : Panel
     {
         if (_target is not { } target || _profile is not { } p) { _status.Text = "Open a server first."; return; }
         using var use = InUse(target);
-        var folder = string.IsNullOrWhiteSpace(_remotePath.Text) ? p.RemoteFolder : _remotePath.Text;
-        using var dlg = new SyncDialog(_manager, target, p, _localPath.Text, folder);
+        var folder = RemoteFolder;
+        using var dlg = new SyncDialog(_manager, target, p, LocalFolder, folder);
         dlg.ShowDialog(this);
         RefreshWhenDone(folder, target);
     }
@@ -868,7 +953,8 @@ internal sealed partial class ExplorerView : Panel
         if (_target is not { } target || _profile is not { } p) { _status.Text = "Open a server first."; return; }
         if (_remote.SelectedItems.Count != 1 || _remote.SelectedItems[0].Tag is not RemoteEntry e) { _status.Text = "Select one server file to edit."; return; }
         using var use = InUse(target);
-        try { _status.Text = await RemoteEdit.OpenAsync(this, _manager, p, target, e); }
+        var folder = RemotePath.Folder(e.FullPath);
+        try { _status.Text = await RemoteEdit.OpenAsync(this, _manager, p, target, e, sent => Ui.Post(this, () => RefreshWhenDone(folder, target, new[] { sent }))); }
         /* Any server error (SSH, FTP, network) or a refused name is shown, like the folder listing does. */
         catch (Exception ex) { _status.Text = ex.Message; }
     }
@@ -925,8 +1011,12 @@ internal sealed class BorderPanel : Panel
 internal sealed class HistoryView : Panel
 {
     private readonly JobManager _manager;
-    private readonly ListView _list = Ui.List(("Finished", 150), ("File", 220), ("Size", 110), ("Result", 110), ("Check", 150), ("Delivered to", 220), ("Source", 260));
+    private readonly ListView _list = Ui.List(("Finished", 145), ("File", 190), ("Size", 90), ("Result", 125), ("Check", 230), ("Delivered to", 210), ("Source", 240)).MakesRoom(fill: true);
     private readonly Label _count = new() { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, Padding = new Padding(8, 10, 0, 0) };
+
+    /* What stopped the chosen transfer, whole, and what a button here did. */
+    private readonly Label _said = Ui.Note("");
+    private Action? _enable;
 
     /// <summary>The person wants this transfer as a flow.</summary>
     public event EventHandler<TransferRecord>? SaveAsFlowRequested;
@@ -958,10 +1048,13 @@ internal sealed class HistoryView : Panel
         var copy = Ui.Button("Copy SHA-256", width: 120);
         var open = Ui.Button("Show file", width: 100);
         receipt.Click += (_, _) => ExportReceipt();
-        copy.Click += (_, _) => { if (Selected()?.Sha256 is { } s) Ui.TrySetClipboard(s); };
-        open.Click += (_, _) =>
+        copy.Click += (_, _) => { if (Selected()?.Sha256 is { } s) _said.Text = Ui.TrySetClipboard(s) ? "SHA-256 copied." : Ui.ClipboardBusy; };
+        /* Looked for when pressed, off the window's thread: a sleeping share would freeze the list for seconds. */
+        open.Click += async (_, _) =>
         {
-            if (Selected()?.LocalPath is { } p && File.Exists(p)) Shell.Reveal(p);
+            if (Selected()?.LocalPath is not { } p) return;
+            if (await Task.Run(() => File.Exists(p))) Shell.Reveal(p);
+            else if (!IsDisposed) _said.Text = $"{Path.GetFileName(p)} isn't there any more. It was moved or deleted, or its drive isn't connected.";
         };
         var report = Ui.Button("Delivery report", width: 150, icon: Glyph.List);
         Ui.Tip(report, "Where this file went and how each copy was checked, as a page or a spreadsheet file.");
@@ -987,14 +1080,20 @@ internal sealed class HistoryView : Panel
             online.Enabled = r != null;
             check.Enabled = r != null && r.Source.StartsWith("http", StringComparison.OrdinalIgnoreCase);
             copy.Enabled = r?.Sha256 != null;
-            open.Enabled = r?.LocalPath is { } lp && File.Exists(lp);
+            open.Enabled = r?.LocalPath != null;
             delete.Enabled = r != null;
             flow.Enabled = r != null && Engine.Flows.FlowTemplates.FromTransfer(r) != null;
             report.Enabled = r is { Deliveries.Count: > 0 };
+            _said.Text = r?.Error ?? "";
         }
+        _enable = Enable;
         _list.SelectedIndexChanged += (_, _) => Enable();
         Enable();
+        _list.ShowItemToolTips = true;
+        _said.Dock = DockStyle.Top;
+        _said.UseMnemonic = false;
         Controls.Add(Ui.Card(_list));
+        Controls.Add(_said);
         Controls.Add(buttons);
         _manager.History.Changed += (_, _) => Ui.Post(this, Reload);
         Reload();
@@ -1025,7 +1124,7 @@ internal sealed class HistoryView : Panel
         if (chosen.Count == 0) return;
         var what = chosen.Count == 1 ? chosen[0].FileName : $"{chosen.Count} records";
         if (MessageBox.Show(this, $"Delete {what} from History?\n\nThe downloaded files stay where they are. A File Passport already saved stays valid.",
-                "History", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+                "History", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
         Try(() => _manager.History.Remove(chosen.Select(r => r.Id)));
     }
 
@@ -1045,6 +1144,15 @@ internal sealed class HistoryView : Panel
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { MessageBox.Show(this, "History couldn't be saved: " + ex.Message, "History"); }
     }
 
+    /// <summary>The same words as in Transfers.</summary>
+    private static string Said(string state) => state switch
+    {
+        nameof(JobState.Completed) => "Done",
+        nameof(JobState.VerificationFailed) => "Check failed",
+        nameof(JobState.PartlyDelivered) => "Partly sent",
+        _ => state,
+    };
+
     public void Reload()
     {
         /* A transfer finishing reloads the list: what you had selected stays selected. */
@@ -1060,7 +1168,7 @@ internal sealed class HistoryView : Panel
             var row = _list.Items.Add(new ListViewItem(new[]
             {
                 r.Finished.ToString("yyyy-MM-dd HH:mm"), r.FileName,
-                r.Received is { } got && got < r.Size ? $"{TransferRow.Format(got)} of {TransferRow.Format(r.Size)}" : TransferRow.Format(r.Size), r.State,
+                r.Received is { } got && got < r.Size ? $"{TransferRow.Format(got)} of {TransferRow.Format(r.Size)}" : TransferRow.Format(r.Size), Said(r.State),
                 r.Verification + (r.TimeSaved != null ? " · " + r.TimeSaved : ""), delivered, r.Source,
             }) { Tag = r, ToolTipText = r.Error ?? r.Doctor ?? "" });
             if (chosen.Contains(r.Id)) row.Selected = true;
@@ -1071,6 +1179,7 @@ internal sealed class HistoryView : Panel
             item.EnsureVisible();
         }
         _list.EndUpdate();
+        if (_list.SelectedItems.Count == 0) _enable?.Invoke();
     }
 
     private void ExportReceipt()

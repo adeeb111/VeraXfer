@@ -69,6 +69,15 @@ test('a short server name counts when only one server has it', async () => {
   assert.deepEqual(stepsFor('send report.pdf to pe1', { ...reg, servers: list })[0].servers, ['PE1-OTT']);
 });
 
+test('a speed question is answered with what VeraXfer measures', async () => {
+  const { askBot, SPEED_Q } = await import('../../src/Veraxfer.App/assets/ask/veraxferask.js');
+  for (const q of ['how fast is my download', 'How fast is it going?', 'how fast am i downloading right now?', "what's my download speed", 'what is the upload speed now']) assert.match(q, SPEED_Q);
+  for (const q of ['how fast is SFTP', 'how fast is light', 'download https://x.example/how-fast-is-it', 'what is the speed limit in Ontario', 'how fast is my download of report.pdf to web1']) assert.doesNotMatch(q, SPEED_Q);
+  const bridge = { call: async name => ({ ok: true, data: name === 'measure' ? { running: [{ file: 'a.zip', bps: 2097152, avg: 1048576 }], failed: [] } : reg }) };
+  const { bot } = askBot({ mindbot: { createMindBot: () => ({ respond: () => { throw new Error('not MindBot\'s to answer'); } }) }, registry: reg, bridge });
+  assert.match((await bot.respond('how fast is my download', {})).text, /a\.zip: 2\.0 MB\/s now/);
+});
+
 test('measuring says what VeraXfer sees, and never "fine" without a verdict', async () => {
   const { measured } = await import('../../src/Veraxfer.App/assets/ask/veraxferask.js');
   const m = measured({ running: [{ file: 'a.zip', bps: 2097152, avg: 1048576, connections: 4, verdict: 'The server is the limit.' }], failed: [], limit: 0 });

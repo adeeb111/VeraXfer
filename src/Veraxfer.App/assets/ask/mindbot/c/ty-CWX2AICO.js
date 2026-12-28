@@ -1,0 +1,1 @@
+import"./chunk-SBRLHIXV.js";var t={type:["write by means of a keyboard with types","identify as belonging to a certain type"],typical:["exhibiting the qualities or characteristics that identify a group or kind"],typically:["in a typical manner"],typify:["embody the essential characteristics of or be a typical example of"]};export{t as default};

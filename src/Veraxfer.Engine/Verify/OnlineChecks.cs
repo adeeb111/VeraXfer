@@ -100,12 +100,12 @@ public static class OnlineChecks
         if (s.MalwareBazaar && hasHash)
         {
             if (key(OnlineCheckSettings.MalwareBazaarKey) is { Length: > 0 } k) await Try("MalwareBazaar", () => MalwareBazaarAsync(http, f, k, ct)).ConfigureAwait(false);
-            else results.Add(new CheckFinding(f.Name, "MalwareBazaar", CheckVerdict.NotSetUp, "Add your free key in Settings › Online checks."));
+            else results.Add(new CheckFinding(f.Name, "MalwareBazaar", CheckVerdict.NotSetUp, "Add your free key under Services…"));
         }
         if (s.VirusTotal && hasHash)
         {
             if (key(OnlineCheckSettings.VirusTotalKey) is { Length: > 0 } k) await Try("VirusTotal", () => VirusTotalAsync(http, f, k, ct)).ConfigureAwait(false);
-            else results.Add(new CheckFinding(f.Name, "VirusTotal", CheckVerdict.NotSetUp, "Add your key in Settings › Online checks."));
+            else results.Add(new CheckFinding(f.Name, "VirusTotal", CheckVerdict.NotSetUp, "Add your key under Services…"));
         }
         foreach (var site in s.Sites)
             if (site.For(f) is { } link) results.Add(new CheckFinding(f.Name, site.Name, CheckVerdict.OpenInBrowser, "Double-click to open in your browser.", link));

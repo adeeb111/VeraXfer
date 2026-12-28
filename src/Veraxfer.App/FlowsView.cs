@@ -45,6 +45,8 @@ internal sealed class FlowsView : Panel
         public FlowQuestion? Question;
         public TaskCompletionSource<bool>? Answer;
         public int Dirty;
+        /// <summary>Servers renamed while it ran. It goes by the new names from its end on: halfway, its own results would no longer be found.</summary>
+        public List<(string From, string To)> Renamed { get; } = new();
     }
 
     private readonly Dictionary<Guid, Active> _active = new();
@@ -56,12 +58,33 @@ internal sealed class FlowsView : Panel
 
     public event EventHandler? WaitingChanged;
     public bool Waiting => _active.Values.Any(a => a.Question != null);
-    public int Running => _active.Count;
+    /// <summary>Flows at work, a roll back included: closing the app in the middle of either has to be asked about.</summary>
+    public int Running => _active.Count + (_undoing != null ? 1 : 0);
+    private CancellationTokenSource? _undoing;
 
     public FlowsView(JobManager manager)
     {
         _manager = manager;
         BackColor = Theme.Background;
+        manager.ServerRenamed += (from, to) =>
+        {
+            var changed = false;
+            foreach (var p in _store.Plans) changed |= p.ServerRenamed(from, to);
+            foreach (var a in _active.Values) a.Renamed.Add((from, to));
+            try
+            {
+                if (changed) _store.Save();
+                /* Its runs too, or an earlier one could no longer be rolled back or checked. */
+                _store.ServerRenamed(from, to, _active.Values.Select(a => a.Run).Append(_shown).OfType<FlowRun>().ToList());
+                if (_shown is { } shown && _active.Values.All(a => a.Run != shown) && shown.ServerRenamed(from, to)) _store.SaveRun(shown);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Status("Couldn't save the server's new name in every flow: " + ex.Message, bad: true);
+                return;
+            }
+            if (changed) Reload(_plan); else LoadRuns();
+        };
         _runner = new FlowRunner(_store, new FlowHost
         {
             Server = manager.Destination,
@@ -102,7 +125,8 @@ internal sealed class FlowsView : Panel
         _bottom.Height = P(200);
         _runs.MultiSelect = false;
         _runs.AccessibleName = "Runs";
-        _runs.Resize += (_, _) => _runs.Columns[3].Width = Math.Max(P(120), _runs.ClientSize.Width - _runs.Columns[0].Width - _runs.Columns[1].Width - _runs.Columns[2].Width);
+        /* Room for the upright scroll bar is always left: it comes with more runs, and must not bring a second one. */
+        _runs.Resize += (_, _) => _runs.Columns[3].Width = Math.Max(P(60), _runs.Width - SystemInformation.VerticalScrollBarWidth - 4 - _runs.Columns[0].Width - _runs.Columns[1].Width - _runs.Columns[2].Width);
         _runs.SelectedIndexChanged += (_, _) => { if (!_loading && _runs.SelectedItems.Count > 0 && _runs.SelectedItems[0].Tag is FlowRun r) View(r); };
         _bottom.Controls.Add(Ui.Card(_runs));
         _bottom.Controls.Add(runBar);
@@ -177,6 +201,8 @@ internal sealed class FlowsView : Panel
     {
         if (_save.Enabled) SaveNow();
         foreach (var a in _active.Values) { a.Stop.Cancel(); a.Answer?.TrySetResult(false); }
+        /* What is back is on record; the rest can be rolled back next time. */
+        _undoing?.Cancel();
     }
 
     private void Status(string text, bool bad = false) { _status.Text = text; _status.ForeColor = bad ? Theme.Failure : Theme.Muted; }
@@ -232,14 +258,14 @@ internal sealed class FlowsView : Panel
             var r = at?.Run.Id == one.Id ? at.Run : _shown?.Id == one.Id ? _shown : one;
             var live = at?.Run == r;
             HealthCheck? h;
-            lock (r) h = r.Health.LastOrDefault();
+            lock (r) h = r.LatestHealth;
             var item = new ListViewItem(new[]
             {
                 r.Started.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture), r.Tag, live ? "Running" : r.Summary,
                 h == null ? "" : h.Good ? $"Good, {h.At:HH:mm}" : h.Lines.FirstOrDefault(l => l.Ok != true) is { } l ? $"{l.What}: {l.Note}" : "",
             }) { Tag = r, Selected = r.Id == _shown?.Id };
             item.UseItemStyleForSubItems = false;
-            item.SubItems[2].ForeColor = r.Done ? Theme.Success : r.Failed ? Theme.Failure : Theme.Text;
+            item.SubItems[2].ForeColor = r.Summary == "Done" ? Theme.Success : r.Failed ? Theme.Failure : Theme.Text;
             if (h != null) item.SubItems[3].ForeColor = h.Good ? Theme.Success : h.Lines.Any(x => x.Ok == false) ? Theme.Failure : Theme.Warning;
             _runs.Items.Add(item);
         }
@@ -424,6 +450,8 @@ internal sealed class FlowsView : Panel
     {
         if (Step() is not { } s || _plan == null) return;
         var at = _canvas.Selected;
+        /* One key press, and there is no way back: asked when it has something filled in. */
+        if (s.With.Count > 0 && MessageBox.Show(this, $"Remove the step {s.Block.Name}? What you filled in goes with it.", "Remove a step", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
         _plan.Steps.Remove(s);
         Touch();
         _canvas.Show(_plan, null, Math.Min(at, _plan.Steps.Count - 1));
@@ -504,6 +532,10 @@ internal sealed class FlowsView : Panel
                     stack.Label(f.Label);
                     var chosen = FlowPlan.Split(step.Get(f.Key));
                     var names = _manager.Settings.Destinations.Select(d => d.Name).ToList();
+                    /* Deleted under Servers since: said here, and still in the list so it can be unticked. */
+                    var lost = chosen.Where(c => !names.Contains(c, StringComparer.OrdinalIgnoreCase)).ToList();
+                    if (lost.Count > 0) stack.Note($"No longer under Servers: {string.Join(", ", lost)}. Choose another.");
+                    if (f.Kind != FieldKind.Server) names.AddRange(lost);
                     if (names.Count == 0) { stack.Note("Add a server under Servers first."); break; }
                     if (f.Kind == FieldKind.Server)
                     {
@@ -566,8 +598,11 @@ internal sealed class FlowsView : Panel
 
     private void Result(Stack stack, FlowStep step, FlowStepRun record)
     {
+        bool undone, bare;
+        lock (_shown!) (undone, bare) = (record.IsUndone, record.Added.Any(f => f.Unchecked));
+        /* Green is for what is there and was checked: not for a step that was rolled back, nor a download nothing vouched for. */
         stack.Note(record.State switch { StepState.Waiting => "Not yet", StepState.Skipped => "Off", StepState.Running => "Running", _ => record.Note },
-            record.State == StepState.Failed ? Theme.Failure : record.State == StepState.Done ? Theme.Success : null);
+            undone || bare && record.State == StepState.Done ? Theme.Warning : record.State == StepState.Failed ? Theme.Failure : record.State == StepState.Done ? Theme.Success : null);
         if (record.Started is { } from && record.Finished is { } to && to >= from) stack.Note($"{from:HH:mm:ss}, took {Units.Duration((to - from).TotalSeconds)}");
         if (_shown != null && !Working && record.State is StepState.Done or StepState.Failed && !_shown!.FilesRemoved)
         {
@@ -586,7 +621,7 @@ internal sealed class FlowsView : Panel
                 list.Items.Add(new ListViewItem(new[] { d.File, d.Server, d.RolledBack ? "Rolled back" : d.MovedAway ? "Moved away" : d.AlreadyThere ? "Already there" : d.Ok ? (d.Check == "Verified" ? "Verified" : "Size only") : d.Note }) { ToolTipText = d.RemotePath });
         }
         if (files.Count > 0) FileRows(stack, "Files", files);
-        if (step.Kind == FlowKind.PublicCheck && _shown.Health.LastOrDefault() is { } h) Lines(stack, $"At {h.At:yyyy-MM-dd HH:mm}", h.Lines);
+        if (step.Kind == FlowKind.PublicCheck && _shown.LatestHealth is { } h) Lines(stack, $"At {h.At:yyyy-MM-dd HH:mm}", h.Lines);
         if (record.ReleaseUrl is { } url && url.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase))
         {
             var open = Ui.Button("Open on GitHub", width: 150, icon: Glyph.Globe);
@@ -634,6 +669,7 @@ internal sealed class FlowsView : Panel
         if (q.Note.Length > 0) stack.Note(q.Note, Theme.Text);
         stack.Label("If you say yes");
         foreach (var n in q.Next.DefaultIfEmpty("The flow goes on. Nothing is sent yet.")) stack.Note(n, Theme.Text);
+        if (q.Careful != null) stack.Note(q.Careful, Theme.Warning);
         if (q.Files.Count > 0) FileRows(stack, "Files", q.Files);
         var yes = Ui.Button("Yes, go on", primary: true, width: 120, icon: Glyph.Check);
         var no = Ui.Button("No", width: 70);
@@ -703,11 +739,20 @@ internal sealed class FlowsView : Panel
         FillSide(force: true);
         Status("");
         _tick.Start();
-        try { await Task.Run(() => _runner.RunAsync(run, () => Interlocked.Exchange(ref a.Dirty, 1), a.Stop.Token)); }
+        try
+        {
+            await Task.Run(async () =>
+            {
+                try { await _runner.RunAsync(run, () => Interlocked.Exchange(ref a.Dirty, 1), a.Stop.Token).ConfigureAwait(false); }
+                finally { InHistory(run); }
+            });
+        }
         /* Started from a button: whatever goes wrong is said here and never closes the app. */
         catch (Exception ex) { if (!IsDisposed) Status(DeliveryCoordinator.Describe(ex), bad: true); }
         _active.Remove(run.Plan.Id);
         a.Stop.Dispose();
+        try { foreach (var (from, to) in a.Renamed) if (run.ServerRenamed(from, to)) _store.SaveRun(run); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { if (!IsDisposed) Status(ex.Message, bad: true); }
         if (IsDisposed) return;
         if (_active.Count == 0) _tick.Stop();
         Remember(run);
@@ -720,6 +765,10 @@ internal sealed class FlowsView : Panel
         FillSide(force: true);
         Status(run.Done ? "Done." : run.Steps.FirstOrDefault(s => s.State == StepState.Failed)?.Note ?? _status.Text, bad: !run.Done);
     }
+
+    /// <summary>History says where it delivered too. A History that can't be written never fails the run: the run's own record has it all.</summary>
+    private void InHistory(FlowRun run) =>
+        EngineLog.Guard("recording a flow in History", () => FlowHistory.Write(run, _store.FilesOf(run), _manager.History, _manager.Destination));
 
     private void Tick()
     {
@@ -780,14 +829,30 @@ internal sealed class FlowsView : Panel
     private async Task UndoAsync()
     {
         if (_shown is not { } run) return;
-        var servers = run.Steps.SelectMany(s => s.Deliveries).Where(d => (d.Ok || d.MaybePlaced) && !d.AlreadyThere && !d.RolledBack).Select(d => d.Server).Distinct().ToList();
+        var servers = run.Steps.SelectMany(s => s.Deliveries).Where(d => d.CanRollBack).Select(d => d.Server).Distinct().ToList();
         if (run.Steps.Any(s => s.OnGitHub)) servers.Add("GitHub (the release becomes a draft)");
         if (MessageBox.Show(this, $"Put back what was there before this run?\n\n{string.Join("\n", servers.Select(s => "• " + s))}\n\nA file somebody changed since is left alone.", "Roll back",
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
         List<HealthLine>? lines = null;
-        await BusyAsync(async say => lines = await _runner.RollBackAsync(run, say, CancellationToken.None));
-        _due.RemoveAll(d => d.Run == run.Id);
-        if (!IsDisposed && lines != null) { LoadRuns(); ShowLines("Rolled back", lines); Buttons(); }
+        /* The question was open for a while: another look may have started meanwhile. */
+        if (_busy || _undoing != null) return;
+        using var stop = new CancellationTokenSource();
+        _undoing = stop;
+        try
+        {
+            await BusyAsync(async say =>
+            {
+                try { lines = await _runner.RollBackAsync(run, say, stop.Token); }
+                finally { InHistory(run); }
+            });
+        }
+        finally { _undoing = null; }
+        if (IsDisposed || lines == null) return;
+        Remember(run);
+        LoadRuns();
+        _canvas.Changed();
+        ShowLines(run.Steps.Any(s => s.IsUndone) ? run.Summary : "Not rolled back", lines);
+        Buttons();
     }
 
     private void SavePassport()

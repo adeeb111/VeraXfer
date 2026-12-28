@@ -55,8 +55,6 @@ await build({
   banner: { js: `/* Ask page, built by tools/ask/build.mjs from tools/ask/main.ts and MindBot ${commit.slice(0, 7)} site/ (MIT). Don't edit. */` },
 });
 cpSync(join(mb, 'site', 'style.css'), join(ask, 'mindbot.css'));
-/* voice: MindBot's speech worker (its build puts it apart from the package), served beside the page */
-cpSync(join(mb, 'dist', 'mindbot-voice', 'speech.worker.js'), join(ask, 'speech.worker.js'));
 /* the shared screens' styles as mountMindBotUI would inject them (its own and the screens' under .mb-shell), as a file:
    the page's policy lets no style in but its own files. Taken from the checkout's src/sdk at this commit. */
 const vars = /embedded\('\.mb-shell', '([^']*)'\)/.exec(readFileSync(join(mb, 'src', 'sdk', 'ui.ts'), 'utf8'));
@@ -66,7 +64,9 @@ const styles = (await build({
     export default MINDBOT_UI_STYLES + embedded('.mb-shell', ${JSON.stringify(vars[1])});`, resolveDir: mb, loader: 'ts' },
   bundle: true, format: 'esm', platform: 'neutral', write: false, logLevel: 'silent',
 })).outputFiles[0].text;
-writeFileSync(join(ask, 'mindbot-ui.css'), (await import('data:text/javascript;base64,' + Buffer.from(styles).toString('base64'))).default);
+/* no voice in VeraXfer: its button, bar and line in Settings are not shown (the page has no recognizer, and VeraXfer refuses the microphone) */
+const noVoice = `\n.mb-shell [data-role="mic-btn"], .mb-shell [data-role="voice-bar"], .mb-shell .mb-setting:has([data-setting="voice"]) { display: none !important; }\n`;
+writeFileSync(join(ask, 'mindbot-ui.css'), (await import('data:text/javascript;base64,' + Buffer.from(styles).toString('base64'))).default + noVoice);
 
 /* 3. the pin */
 const { tree, count } = treeOf();
@@ -82,6 +82,6 @@ writeFileSync(join(ask, 'MINDBOT-PIN.txt'), [
   `         check: node tools/ask/build.mjs --check  (the same on Windows and Linux; files are kept byte for byte, .gitattributes)`,
   `options  createMindBot({ host, space: 'veraxfer', autoStudy: false }); respond(..., { model: false })`,
   `         research is not passed at all, so the research engine and research.conversation are off.`,
-  `Never edit mindbot/, app.js, mindbot.css, mindbot-ui.css or speech.worker.js. To move the pin: check out the new commit, run this again.`,
+  `Never edit mindbot/, app.js, mindbot.css, or mindbot-ui.css. To move the pin: check out the new commit, run this again.`,
   ''].join('\n'));
 console.log(`Ask built from MindBot ${commit.slice(0, 7)}: ${count} package files, tree ${tree}`);

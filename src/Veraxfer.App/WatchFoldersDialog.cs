@@ -35,6 +35,8 @@ internal sealed class WatchFoldersDialog : Form
         add.Click += (_, _) =>
         {
             if (_recipe.SelectedItem is not string recipe) { MessageBox.Show(this, "Make a recipe with at least one server first (Servers › Recipes).", Text); return; }
+            /* Nobody gives a SHA-256 with a file dropped in a folder, so that rule could never be kept here. */
+            if (manager.FindRecipe(recipe)?.RequireSha256 == true) { MessageBox.Show(this, $"{recipe} delivers only what matches a SHA-256, and a file put in a folder comes without one. Choose another recipe.", Text); return; }
             using var pick = new FolderBrowserDialog { Description = "Folder to watch" };
             if (pick.ShowDialog(this) != DialogResult.OK) return;
             if (_items.Any(i => string.Equals(Path.GetFullPath(i.Folder), Path.GetFullPath(pick.SelectedPath), StringComparison.OrdinalIgnoreCase)))
@@ -56,6 +58,7 @@ internal sealed class WatchFoldersDialog : Form
         };
 
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 10, 0, 0), BackColor = Theme.Surface, WrapContents = false };
+        bottom.FitsButtons();
         bottom.Controls.AddRange(new Control[] { _recipe, _passport, add, remove, save });
         Controls.Add(Ui.Card(_list));
         Controls.Add(note);

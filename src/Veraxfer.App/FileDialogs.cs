@@ -176,6 +176,7 @@ internal sealed class ImportSitesDialog : Form
             DialogResult = DialogResult.OK;
         };
         var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 10, 0, 0), BackColor = Theme.Surface };
+        bottom.FitsButtons();
         bottom.Controls.Add(add);
         Controls.Add(Ui.Card(_list));
         Controls.Add(note);

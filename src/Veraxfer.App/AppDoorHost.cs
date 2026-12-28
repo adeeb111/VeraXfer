@@ -61,7 +61,12 @@ internal static class AppDoorHost
     {
         if (!Load()) { Console.Error.WriteLine("VeraXfer: AI apps need appdoor.dll beside VeraXfer.exe."); return 1; }
         if (!Program.IsRunning()) Program.OpenWindow(minimized: true);
-        return AppDoorSdk.Door.Helper(AppId, "VeraXfer");
+        try { return AppDoorSdk.Door.Helper(AppId, "VeraXfer"); }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            Console.Error.WriteLine("VeraXfer: appdoor.dll couldn't be loaded: " + ex.Message);
+            return 1;
+        }
     }
 
     private static string Version =>
@@ -81,6 +86,14 @@ internal static class AppDoorHost
     public static void Start(JobManager manager, Func<Func<object?>, Task<object?>> onWindow, Action<JsonObject> toPage)
     {
         (_manager, _onWindow, _toPage) = (manager, onWindow, toPage);
+        Open();
+    }
+
+    /// <summary>Nothing is made or opened while AI apps are off: Ask's page stays closed until somebody wants it.</summary>
+    private static void Open()
+    {
+        if (_manager is not { } manager || _toPage is not { } toPage) return;
+        if (manager.Settings.Agents.Level == AgentLevel.Off) { lock (Gate) if (_door == null) _why = "it starts when you save"; return; }
         _ = Task.Run(() =>
         {
             if (!Load()) { _why = "appdoor.dll isn't beside VeraXfer.exe"; return; }
@@ -92,7 +105,7 @@ internal static class AppDoorHost
                     && kept["key"]?.GetValue<string>() == key && kept["manifest"] is JsonValue m && m.TryGetValue<string>(out var s)) json = s;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { AppLog("the kept abilities: " + ex.Message); }
-            if (json != null) { OpenWith(json, key); return; }
+            if (json != null && AgentCatalog.Wrong(json) == null) { OpenWith(json, key); return; }
             /* none for this catalog: Ask's page makes them as it opens (hidden, and closed again when quiet) */
             _why = "its abilities are being made";
             toPage(new JsonObject { ["t"] = "agents-make" });
@@ -103,6 +116,12 @@ internal static class AppDoorHost
     public static void Manifest(string json)
     {
         if (string.IsNullOrEmpty(json) || json.Length > 4_000_000) return;
+        if (AgentCatalog.Wrong(json) is { } wrong)
+        {
+            lock (Gate) if (_door == null) _why = "its abilities don't fit this VeraXfer";
+            AppLog("abilities not used: " + wrong);
+            return;
+        }
         _ = Task.Run(() =>
         {
             var key = KeyNow();
@@ -142,7 +161,7 @@ internal static class AppDoorHost
                 AppLog("not open: " + ex.Message);
             }
         }
-        Sync();
+        Fit();
     }
 
     /// <summary>Whether AppDoor is open, and if not, why.</summary>
@@ -150,6 +169,12 @@ internal static class AppDoorHost
 
     /// <summary>Settings' AI apps and agents, passed to AppDoor: off, looks only, or looks and acts with AppDoor's card for each act.</summary>
     public static void Sync()
+    {
+        if (NotOpen != null) Open();
+        Fit();
+    }
+
+    private static void Fit()
     {
         AppDoorSdk.Door? door;
         lock (Gate) door = _door;
@@ -256,7 +281,7 @@ internal static class AppDoorHost
         {
             ["mcpServers"] = new JsonObject
             {
-                ["veraxfer"] = new JsonObject { ["command"] = Environment.ProcessPath ?? "VeraXfer.exe", ["args"] = new JsonArray("--mcp") },
+                ["veraxfer"] = new JsonObject { ["command"] = ThisApp.Exe ?? "VeraXfer.exe", ["args"] = new JsonArray("--mcp") },
             },
         }.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
 

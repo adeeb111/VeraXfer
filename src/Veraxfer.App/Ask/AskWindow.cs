@@ -170,18 +170,17 @@ internal sealed class AskWindow : Form
         _kept = folder;
         _resting = false;
         _fail = null;
-        try { Directory.CreateDirectory(VoiceFolder); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        _view = new WebView2Host(Handle, folder.Site, _waking ? folder.Start + "#wake" : folder.Start) { BottomInset = _showing != null ? _strip!.Height : 0, VoiceFolder = VoiceFolder, Voice = VoiceOn };
+        _view = new WebView2Host(Handle, folder.Site, _waking ? folder.Start + "#wake" : folder.Start) { BottomInset = _showing != null ? _strip!.Height : 0 };
         _waking = false;
         _view.Message = OnMessage;
         _view.Failed = why => { _fail = why; Invalidate(); };
+        _view.Stopped = why => { if (!IsDisposed) BeginInvoke(() => ViewStopped(why)); };
         var data = Path.Combine(AppPaths.Root, "ask-webview");
         try { Directory.CreateDirectory(data); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         _view.Start(data);
     }
 
-    protected override void OnResize(EventArgs e) { base.OnResize(e); _view?.Resize(); }
+    protected override void OnResize(EventArgs e) { base.OnResize(e); _view?.Resize(); FitStrip(); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -246,7 +245,42 @@ internal sealed class AskWindow : Form
 
     protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); if (_view != null) { _idle.Stop(); _idle.Start(); } }
     protected override void OnActivated(EventArgs e) { base.OnActivated(e); _idle.Stop(); if (_resting) Wake(); }
-    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (_resting) Wake(); }
+    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (_resting) Wake(); else StartAgain(); }
+
+    /* its browser ended by itself, at its memory limit or not: Ask says so and starts again on a click, never by itself */
+    private bool _stopped;
+
+    private void ViewStopped(string why)
+    {
+        if (IsDisposed || _view == null) return;
+        _idle.Stop();
+        _trim.Stop();
+        /* what still waits for Run is no: the page that asked is gone */
+        while (_waitingOk.Count > 0) _waitingOk.Dequeue().Answer.TrySetResult(false);
+        if (_showing != null) Answer(false);
+        CloseView();
+        _working = 0;
+        if (!_shown) { Close(); return; }
+        _fail = why;
+        _stopped = true;
+        Invalidate();
+    }
+
+    private void StartAgain()
+    {
+        if (!_stopped || IsDisposed) return;
+        _stopped = false;
+        _fail = null;
+        _waking = true;
+        Invalidate();
+        StartView(_kept);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (_stopped && e.KeyCode is Keys.Enter or Keys.Space) StartAgain();
+    }
 
     private void Rest()
     {
@@ -298,7 +332,6 @@ internal sealed class AskWindow : Form
         if (t == "turn") { _trim.Stop(); _trim.Start(); }
         if (t == "appLine") { if (_links.TryGetValue(S(m, "id"), out var link)) link.Send(S(m, "line")); return; }
         if (t == "appClose") { if (_links.Remove(S(m, "id"), out var gone)) gone.Dispose(); return; }
-        if (t == "voice") { VoiceSwitch(m["on"] is JsonValue on && on.TryGetValue<bool>(out var b) && b); return; }
         if (t == "error") { AskLog.Write("page: " + new string(S(m, "text").Where(c => !char.IsControl(c)).Take(300).ToArray())); return; }
         if (t == "agents-ready")
         {
@@ -328,7 +361,6 @@ internal sealed class AskWindow : Form
             case "measure": Reply(id, true, Measure()); return;
             case "model": _ = ModelAsync(id, args); return;
             case "addModel": AddModel(id, args); return;
-            case "voicePack": _ = VoicePackAsync(id); return;
             case "apps": Apps(id); return;
             case "phone": Phone(id); return;
             case "appOpen": AppOpen(id, S(args, "id")); return;
@@ -446,90 +478,6 @@ internal sealed class AskWindow : Form
         using var d = new AddModelDialog(Wire, a["list"] as JsonArray);
         if (d.ShowDialog(this) != DialogResult.OK) { Reply(id, true, new JsonObject()); return; }
         Reply(id, true, new JsonObject { ["put"] = d.Entry, ["remove"] = new JsonArray(d.Removed.Select(r => (JsonNode?)r).ToArray()) });
-    }
-
-    /* MindBot's English voice pack (mindbot/speech ENGLISH): the one file VeraXfer fetches for voice, fixed here, not
-       taken from the page */
-    private static readonly Uri VoiceUrl = new("https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz");
-    private const long VoiceBytes = 41184862;
-    private const string VoiceSha = "f0b24bb92a48ca575b6a96500d6b543f0f079c573dfe85bbe16001fc0404e1d8";
-    private const string VoiceFile = "english.tar.gz";
-    internal static string VoiceFolder => Path.Combine(AppPaths.Root, "ask-voice");
-    private static string VoiceMark => Path.Combine(VoiceFolder, "voice-on");
-    /// <summary>Whether voice is on in Ask's Settings, as the page last said: Ask's browser then starts with WebAssembly.</summary>
-    internal static bool VoiceOn => File.Exists(VoiceMark);
-
-    /// <summary>The page says voice was turned on or off: remembered, and the browser starts again the way voice needs (once).</summary>
-    private void VoiceSwitch(bool on)
-    {
-        try
-        {
-            if (on) { Directory.CreateDirectory(VoiceFolder); File.WriteAllText(VoiceMark, ""); }
-            else if (File.Exists(VoiceMark) && !LocalFiles.IsLink(VoiceMark)) File.Delete(VoiceMark);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AskLog.Write("voice setting: " + ex.Message); return; }
-        if (_view == null || _view.Voice == on || _working > 0 || _showing != null) return;
-        _ = RestartAsync(on);
-    }
-
-    private async Task RestartAsync(bool voice)
-    {
-        var pid = _view?.BrowserPid ?? 0;
-        CloseView();
-        AskLog.Write(voice ? "voice on: Ask's browser starts again with WebAssembly" : "voice off: Ask's browser starts again lean");
-        /* the runtime keeps the arguments of a browser still running: the new one starts once the old one is gone */
-        if (pid != 0)
-            try
-            {
-                using var p = Process.GetProcessById((int)pid);
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-                await p.WaitForExitAsync(cts.Token);
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception) { }
-        if (IsDisposed || _kept == null) return;
-        _waking = true;
-        StartView(_kept);
-    }
-
-    /// <summary>
-    /// The voice pack, for the page to read from VeraXfer's voice address: downloaded once through Transfers (so it is seen,
-    /// can be paused and is resumed), kept only if its SHA-256 is MindBot's. 40 MB, only when the person turns voice on and
-    /// presses Mic.
-    /// </summary>
-    private async Task VoicePackAsync(JsonNode? id)
-    {
-        var path = Path.Combine(VoiceFolder, VoiceFile);
-        try
-        {
-            if (!Have(path))
-            {
-                if (File.Exists(path) && !LocalFiles.IsLink(path)) File.Delete(path);
-                Directory.CreateDirectory(VoiceFolder);
-                AskLog.Write("getting the voice pack");
-                var job = _manager.AddDownload(new DownloadRequest
-                {
-                    Url = VoiceUrl, OutputFolder = VoiceFolder, FileName = VoiceFile, ExpectedSha256 = VoiceSha, RequireSha256 = true,
-                });
-                var until = DateTime.UtcNow.AddMinutes(30);
-                while (job.State is not (JobState.Completed or JobState.Failed or JobState.VerificationFailed or JobState.Paused) && !job.Removed && DateTime.UtcNow < until && !IsDisposed)
-                    await Task.Delay(500);
-                if (job.State != JobState.Completed) { if (!IsDisposed) Reply(id, false, job.Removed ? "The voice pack was removed from Transfers." : job.State == JobState.Paused ? "The voice pack is paused in Transfers. Resume it there, then press Mic again." : "The voice pack didn't arrive: " + (job.Error ?? job.State.ToString())); return; }
-            }
-            if (!Have(path)) { if (!IsDisposed) Reply(id, false, "That is not the voice pack."); return; }
-            if (!IsDisposed) Reply(id, true, new JsonObject { ["url"] = WebView2Host.VoiceOrigin + VoiceFile });
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
-        {
-            if (!IsDisposed) Reply(id, false, "Couldn't get the voice pack: " + ex.Message);
-        }
-    }
-
-    private static bool Have(string path)
-    {
-        var fi = new FileInfo(path);
-        if (!fi.Exists || fi.Length != VoiceBytes || LocalFiles.IsLink(path)) return false;
-        using var f = File.OpenRead(path);
-        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(f)).Equals(VoiceSha, StringComparison.OrdinalIgnoreCase);
     }
 
     // ---- other apps Ask uses (mindbot/apps): started here, from what the person chose in VeraXfer; each line passes AppGate
@@ -682,7 +630,7 @@ internal sealed class AskWindow : Form
     private DateTime? _frontSince;
     private bool _armed;
     private Panel? _strip;
-    private Label? _stripText;
+    private TextBox? _stripText;
     private Button? _stripRun, _stripNo;
     private readonly System.Windows.Forms.Timer _stripTick = new() { Interval = 250 };
 
@@ -729,11 +677,12 @@ internal sealed class AskWindow : Form
         _frontSince = null;
         _armed = false;
         if (_strip == null) MakeStrip();
-        _stripText!.Text = _showing.Action.What + (_waitingOk.Count > 0 ? $"  ({_waitingOk.Count} more after this)" : "");
+        _stripText!.Text = (_showing.Action.What + (_waitingOk.Count > 0 ? $"  ({_waitingOk.Count} more after this)" : "")).ReplaceLineEndings("\r\n");
+        _stripText.Select(0, 0);
         _stripRun!.Enabled = false;
         _strip!.Visible = true;
         _strip.BringToFront();
-        if (_view != null) { _view.BottomInset = _strip.Height; _view.Resize(); }
+        FitStrip();
         _stripNo!.Focus();
         _stripTick.Start();
         AskLog.Write("asking before " + _showing.Action.Tool);
@@ -751,13 +700,33 @@ internal sealed class AskWindow : Form
         NextApproval();
     }
 
+    /// <summary>As tall as what is asked needs, up to a third of the window; past that it scrolls. Nothing you say yes to is cut off.</summary>
+    private void FitStrip()
+    {
+        if (_strip == null || _stripText == null || _showing == null) return;
+        int Px(int v) => LogicalToDeviceUnits(v);
+        var room = Math.Max(1, ClientSize.Width - _strip.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - Px(8));
+        var text = TextRenderer.MeasureText(_stripText.Text, _stripText.Font, new Size(room, 0), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix).Height;
+        var wanted = text + _strip.Padding.Vertical + Px(40) + Font.Height + Px(12);
+        var most = Math.Max(Px(130), ClientSize.Height / 3);
+        var bars = wanted > most ? ScrollBars.Vertical : ScrollBars.None;
+        if (_stripText.ScrollBars != bars) _stripText.ScrollBars = bars;
+        _stripText.TabStop = bars != ScrollBars.None;
+        _strip.Height = Math.Clamp(wanted, Px(110), most);
+        if (_view != null) { _view.BottomInset = _strip.Height; _view.Resize(); }
+    }
+
     private void MakeStrip()
     {
         int Px(int v) => LogicalToDeviceUnits(v);
         _strip = new Panel { Dock = DockStyle.Bottom, Height = Px(110), BackColor = Theme.Surface, Visible = false, Padding = new Padding(Px(16), Px(10), Px(16), Px(10)) };
         _strip.Paint += (_, e) => { using var p = new Pen(Theme.Border); e.Graphics.DrawLine(p, 0, 0, _strip.Width, 0); };
         var head = new Label { Text = "Ask wants to:", ForeColor = Theme.Muted, AutoSize = true, Dock = DockStyle.Top };
-        _stripText = new Label { ForeColor = Theme.Text, AutoSize = false, Dock = DockStyle.Fill, AutoEllipsis = true, Padding = new Padding(0, Px(4), 0, 0) };
+        _stripText = new TextBox
+        {
+            ForeColor = Theme.Text, BackColor = Theme.Surface, Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, WordWrap = true,
+            BorderStyle = BorderStyle.None, TabStop = false, AccessibleName = "What Ask wants to do",
+        };
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = Px(40), FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Surface, WrapContents = false };
         _stripNo = Ui.Button("Not now", width: 100);
         _stripRun = Ui.Button("Run", primary: true, width: 100);

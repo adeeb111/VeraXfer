@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- VeraXfer for the Microsoft Store. store\pack.ps1 fills in the values between underscores and makes the .msix; Microsoft signs it
+     after review. Name and publisher come from Partner Center (Product management > Product identity) and never change. -->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+         xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+         xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap uap3 desktop desktop6 rescap">
+  <Identity Name="__NAME__" Publisher="__PUBLISHER__" Version="__VERSION__" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>VeraXfer</DisplayName>
+    <PublisherDisplayName>Adeeb Khan</PublisherDisplayName>
+    <Logo>images\StoreLogo.png</Logo>
+    <!-- Browsers and AI apps look in the ordinary registry and folders, so what VeraXfer writes there must really be there:
+         the browser connection, and the settings it shares with the installer's VeraXfer. Needs unvirtualizedResources below. -->
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Applications>
+    <Application Id="VeraXfer" Executable="VeraXfer.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="VeraXfer" Description="Download files, check them, send them to your servers and check them there."
+                          BackgroundColor="transparent" Square150x150Logo="images\Square150x150Logo.png" Square44x44Logo="images\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="images\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- The name browsers and AI apps start VeraXfer by: its folder changes with every update, this doesn't. -->
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="VeraXfer.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="VeraXfer.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+        <!-- veraxfer:// opens a list of links to tick; it never starts a download by itself. -->
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="veraxfer">
+            <uap:DisplayName>VeraXfer links</uap:DisplayName>
+          </uap:Protocol>
+        </uap:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+</Package>

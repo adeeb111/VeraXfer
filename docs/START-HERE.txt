@@ -1,20 +1,25 @@
 VeraXfer @VERSION@
 
-1. Run VeraXfer.exe. No install or admin rights needed. Windows may warn that the
-   publisher is unknown (the build is not signed yet): More info > Run anyway.
+1. Run VeraXfer.exe, or open VeraXfer from the Start menu if you used the setup.
+   Neither needs admin rights.
 2. Add download: paste a link. Copying a file link also offers a download.
 3. Servers: add an SFTP, SCP, FTP(S), share, WebDAV or S3 server, then
    Upload files or "Then deliver to" when adding a download.
 4. Browser: Settings > Connect browser, then in Chrome or Edge open the extensions page,
-   turn on Developer mode, choose "Load unpacked" and pick the browser-extension folder.
+   turn on Developer mode, choose "Load unpacked" and pick the browser-extension folder
+   next to VeraXfer.exe.
 5. Deploy an image to devices: Add > Deployment Studio,
    or right-click a finished download > Deploy to devices.
-6. Remote: control your other PCs. On the PC to control: Remote > Turn on. On yours:
-   Control other PCs > Add a PC. Allow it only if both show the same code. It is off
-   every time VeraXfer opens.
+6. Remote: control your other PCs. On the PC to control: Tools > Remote > Turn on.
+   On yours: Control other PCs > Add a PC. Allow it only if both show the same code. It is off
+   every time VeraXfer opens. It has had no outside security test: use it on networks
+   you trust.
 7. The same VeraXfer.exe works in a terminal, for you, scripts and AI agents:
    VeraXfer --help lists the commands, e.g. VeraXfer get <url>, VeraXfer queue,
    VeraXfer web get <url> --out <file.brickweb> (a website you may copy, in one file).
 
 Your data lives in %LOCALAPPDATA%\VeraXfer. Problems are logged to crash.log there.
+Uninstalling keeps that folder, with your settings, history and saved passwords.
+Delete it to remove them too.
+VeraXfer doesn't look for its own updates. New versions: https://veraxfer.com
 How it all works: VeraXfer-Theory-of-Everything.pdf in the docs folder on GitHub.

@@ -83,7 +83,7 @@ internal sealed partial class ExplorerView
         _qcPassword.Clear();
         if (p == null) return;
         /* These can't be typed: which PC it is, or which one it is behind, has no place in the boxes. */
-        if (p.ViaPc != null || p.Protocol == DeliveryProtocol.RemotePc) { _qcUser.Clear(); _qcHost.Clear(); return; }
+        if (p.ViaPc != null || !QuickProtocols.Any(q => q.Protocol == p.Protocol)) { _qcUser.Clear(); _qcHost.Clear(); return; }
         var i = Array.FindIndex(QuickProtocols, q => q.Protocol == p.Protocol);
         if (i >= 0) _qcProtocol.SelectedIndex = i;
         _qcUser.Text = p.Username;
@@ -108,6 +108,8 @@ internal sealed partial class ExplorerView
     {
         var host = _qcHost.Text.Trim();
         var user = _qcUser.Text.Trim();
+        /* A server with no place in these boxes (a PC, a share, one behind a PC): the button says Reconnect, and that is what it does. */
+        if (host.Length == 0 && _profile is { } open && (open.ViaPc != null || !QuickProtocols.Any(q => q.Protocol == open.Protocol))) { await ConnectAsync(open); return; }
         if (host.Length == 0) { _status.Text = "Type the server's IP or name."; _qcHost.Focus(); return; }
         /* "admin@10.0.0.1", "10.0.0.1:2222" and "[fe80::1]:22" are read the way people mean them. */
         if (host.LastIndexOf('@') is var at and > 0) { user = host[..at]; host = host[(at + 1)..]; _qcUser.Text = user; }
@@ -156,7 +158,8 @@ internal sealed partial class ExplorerView
 
     // ---- bottom panel: Queue · Lab server · Log ------------------------------------------------
 
-    private const int DockOpenHeight = 268, DockClosedHeight = 42;
+    /* At 100% scale; grown with this screen's scale where they are used. */
+    private const int DockOpenHeight = 268, DockLeastHeight = 150, DockClosedHeight = 42;
     private readonly Panel _dock = new() { Dock = DockStyle.Bottom, Height = DockOpenHeight, BackColor = Theme.Background, Padding = new Padding(0, 0, 0, 2) };
     private readonly Panel _dockBody = new() { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(0, 0, 0, 0) };
     private readonly ListBox _logList = new() { BorderStyle = BorderStyle.None, Dock = DockStyle.Fill, Font = Theme.Small, IntegralHeight = false, BackColor = Theme.Surface, ForeColor = Theme.Text };
@@ -171,16 +174,18 @@ internal sealed partial class ExplorerView
     {
         var card = new BorderPanel { Dock = DockStyle.Fill, Padding = new Padding(4) };
         var head = _dockHead;
+        head.Height = P(38);
+        _dock.Height = P(DockOpenHeight);
         var line = new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Theme.Border };
         var toggle = _dockToggle;
-        toggle.Width = 30;
+        toggle.Width = toggle.Height = P(30);
         toggle.Click += (_, _) => SetDockOpen(!_dockOpen, toggle);
         Resize += (_, _) => { if (_dockOpen && _dock.Height != DockHeight()) _dock.Height = DockHeight(); };
         var names = new[] { "Queue", "Lab server", "Log" };
         for (var i = 0; i < names.Length; i++)
         {
             var index = i;
-            var b = new PillButton { Kind = PillKind.Ghost, Text = names[i], Height = 30, BackColor = Theme.Surface };
+            var b = new PillButton { Kind = PillKind.Ghost, Text = names[i], Height = P(30), BackColor = Theme.Surface };
             b.Width = b.PreferredWidthFor() - 6;
             b.Click += (_, _) => { ShowDockTab(index); if (!_dockOpen) SetDockOpen(true, toggle); };
             _dockTabs.Add(b);
@@ -196,7 +201,7 @@ internal sealed partial class ExplorerView
             Dock = DockStyle.Fill, EmptyTitle = "Nothing waiting",
             EmptyHint = "Uploads and downloads you start here, or in Transfers, show up in this list until they finish.",
         };
-        _queue.ToggleRequested += (_, job) => { TransferActions.TogglePause(_manager, job); RenderQueue(); };
+        _queue.ToggleRequested += (_, job) => { TransferActions.Toggle(_manager, job, Handlers); RenderQueue(); };
         _queue.OpenRequested += (_, job) => Handlers?.Inspect(job);
         _queue.MenuRequested += (_, m) =>
         {
@@ -236,11 +241,11 @@ internal sealed partial class ExplorerView
         foreach (var b in _dockTabs)
         {
             b.Width = b.PreferredWidthFor() - 6;
-            b.Location = new Point(x, 4);
+            b.Location = new Point(x, P(4));
             b.Invalidate();
             x = b.Right + 2;
         }
-        _dockToggle.Location = new Point(_dockHead.Width - _dockToggle.Width - 6, 4);
+        _dockToggle.Location = new Point(_dockHead.Width - _dockToggle.Width - 6, P(4));
         _status.SetBounds(x + 12, 0, Math.Max(0, _dockToggle.Left - x - 24), _dockHead.Height);
     }
 
@@ -269,12 +274,12 @@ internal sealed partial class ExplorerView
     }
 
     /// <summary>Open height: up to 268, but never more than about a third of the view, so the file panes keep their room on a small window.</summary>
-    private int DockHeight() => Math.Clamp(Height * 34 / 100, 150, DockOpenHeight);
+    private int DockHeight() => Math.Clamp(Height * 34 / 100, P(DockLeastHeight), P(DockOpenHeight));
 
     private void SetDockOpen(bool open, PillButton toggle)
     {
         _dockOpen = open;
-        _dock.Height = open ? DockHeight() : DockClosedHeight;
+        _dock.Height = open ? DockHeight() : P(DockClosedHeight);
         toggle.IconGlyph = open ? Glyph.ChevronDown : Glyph.ChevronUp;
         toggle.Text = open ? "Hide the bottom panel" : "Show the bottom panel";
         toggle.Invalidate();

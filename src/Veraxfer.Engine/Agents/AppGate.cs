@@ -44,7 +44,7 @@ public sealed class AppGate
 {
     private const int MostTools = 400;
     /// <summary>How much of a call's arguments the Run bar shows.</summary>
-    public const int MostShown = 400;
+    public const int MostShown = 4000;
     private static readonly HashSet<string> Passes = new(StringComparer.Ordinal)
         { "initialize", "notifications/initialized", "notifications/cancelled", "ping", "tools/list", "tools/call" };
 
@@ -60,6 +60,8 @@ public sealed class AppGate
     public AppGate(string access) => Access = access;
 
     public string Access { get; set; }
+
+    private static bool Twice(JsonObject o) => o.Select(p => p.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count() != o.Count;
 
     /// <summary>A line from the page to the app: whether it passes, is refused, or is held for the person's yes.</summary>
     public GateAnswer ToApp(string line)
@@ -79,6 +81,8 @@ public sealed class AppGate
             args = m["params"] is JsonObject p2 ? p2["arguments"] : null;
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException) { return Refused(null, "not one message"); }
+        /* "name" and "Name" in one message: an app that doesn't look at the case might read the other one. */
+        if (Twice(m) || (m["params"] is JsonObject inner && Twice(inner))) return Refused(id, "a key is there twice");
         if (method == null) return Refused(id, "only requests go to the app");
         if (!Passes.Contains(method)) return Refused(id, $"VeraXfer doesn't pass '{method}' to other apps");
         if (Access == "off") return Refused(id, "that app is turned off");
@@ -93,8 +97,10 @@ public sealed class AppGate
             if (id == null) return Refused(null, "a change must be a request, so its answer can come back");
             if (_held != null) return Refused(id, "another change of this app is waiting for your answer");
             var shown = args?.ToJsonString() ?? "{}";
+            /* Nobody can say yes to what isn't shown. */
+            if (shown.Length > MostShown) return Refused(id, "that change is too long to show for a yes");
             _held = new HeldCall(line, new string(tool.Where(c => !char.IsControl(c)).Take(100).ToArray()),
-                new string(shown.Where(c => !char.IsControl(c)).Take(MostShown).ToArray()) + (shown.Length > MostShown ? "…" : ""));
+                new string(shown.Where(c => !char.IsControl(c)).ToArray()));
             return new GateAnswer(GateVerdict.Ask, Held: _held);
         }
     }

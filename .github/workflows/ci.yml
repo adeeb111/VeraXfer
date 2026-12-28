@@ -103,7 +103,7 @@ jobs:
           grep -Eq "Passed: *[1-9]" ftp-tests.txt || { echo "No FTP test ran"; exit 1; }
 
   security:
-    # Nokia DFSEC gate (as topogram's release.py): SAST runs in every build through the .NET security analyzers
+    # Security gate: SAST runs in every build through the .NET security analyzers
     # (Directory.Build.props, 94 rules as errors) and CodeQL (codeql.yml). This job adds bandit, the secret scan
     # and the tests of the vulnerability-management tool. Dependency scanning: the vulnerabilities job below.
     runs-on: ubuntu-latest
@@ -117,6 +117,8 @@ jobs:
           python-version: '3.12'
       - name: No comment after code (a `//` after code swallows anything appended to the line)
         run: python3 tools/ci_checks.py
+      - name: Browser extension tests
+        run: node --test tests/extension/background.test.mjs
       - name: bandit (Python, medium severity and up)
         run: |
           pip install --quiet --require-hashes -r security/requirements-ci.txt
@@ -177,6 +179,7 @@ jobs:
           try { ./tests/smoke/smoke.ps1 -App "$PWD/out/app/VeraXfer.exe" -Data "$env:RUNNER_TEMP/vxdata" }
           finally { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
 
+      # tools/package.ps1 makes the same package on the owner's PC, signed. A change here belongs there too.
       - name: Package
         shell: pwsh
         run: |
@@ -188,6 +191,7 @@ jobs:
           (Get-Content docs/START-HERE.txt -Raw).Replace("@VERSION@", $version) | Set-Content pkg/VeraXfer/START-HERE.txt
           Copy-Item src/Veraxfer.App/assets/fonts/OFL-Barlow.txt pkg/VeraXfer/
           Copy-Item LICENSE pkg/VeraXfer/LICENSE.txt
+          Copy-Item THIRD-PARTY-NOTICES.txt pkg/VeraXfer/
           dotnet tool install --global CycloneDX --version 6.3.2
           dotnet-CycloneDX src/Veraxfer.App/Veraxfer.App.csproj -o pkg/VeraXfer -fn sbom.json -F Json
           # Every file, the browser extension included, with its path inside the package.
@@ -205,6 +209,9 @@ jobs:
           foreach ($m in "browser-extension/manifest.json", "browser-extension/manifest.firefox.json") {
             $v = (Get-Content $m -Raw | ConvertFrom-Json).version
             if ($v -ne $version) { throw "$m says $v, the release is $version" }
+          }
+          foreach ($f in "LICENSE.txt", "THIRD-PARTY-NOTICES.txt", "LICENSE-AppDoor.txt", "OFL-Barlow.txt", "START-HERE.txt", "appdoor.dll") {
+            if (-not (Test-Path "pkg/VeraXfer/$f")) { throw "The package has no $f" }
           }
           $probe = Join-Path $env:RUNNER_TEMP "sums-probe"
           New-Item -ItemType Directory -Force -Path $probe | Out-Null
@@ -241,6 +248,40 @@ jobs:
           & $iscc "/DAppVersion=$version" "/DSource=$PWD\pkg\VeraXfer" installer\VeraXfer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
           Get-ChildItem out/setup | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
+
+      # What a customer does: install over an older version's files, check every file, uninstall with VeraXfer open, then closed.
+      - name: Install and uninstall the setup
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem out/setup/VeraXfer-Setup-*.exe | Select-Object -First 1).FullName
+          $dir = Join-Path $env:RUNNER_TEMP "vxinstall"
+          $quiet = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          foreach ($old in "vxcli.exe", "VeraXferRemote.exe") { Set-Content (Join-Path $dir $old) "old" }
+          $p = Start-Process $setup -ArgumentList ($quiet + "/DIR=$dir") -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Setup ended with $($p.ExitCode)" }
+          foreach ($old in "vxcli.exe", "VeraXferRemote.exe") { if (Test-Path (Join-Path $dir $old)) { throw "Setup left $old of an older version" } }
+          foreach ($line in Get-Content (Join-Path $dir "SHA256SUMS.txt")) {
+            $hash, $name = $line -split "  ", 2
+            if ((Get-FileHash (Join-Path $dir $name) -Algorithm SHA256).Hash -ne $hash) { throw "$name was not installed as packaged" }
+          }
+          $link = Join-Path ([Environment]::GetFolderPath("Programs")) "VeraXfer.lnk"
+          if (-not (Test-Path $link)) { throw "No Start menu shortcut" }
+          # As Connect browser writes it; the uninstaller takes it away again.
+          New-Item -Path "HKCU:\Software\Classes\veraxfer" -Force | Out-Null
+          $env:VERAXFER_DATA = Join-Path $env:RUNNER_TEMP "installdata"
+          $exe = Join-Path $dir "VeraXfer.exe"
+          $remove = Join-Path $dir "unins000.exe"
+          $app = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 8
+          if ($app.HasExited) { throw "The installed VeraXfer.exe exited at start ($($app.ExitCode))" }
+          Start-Process $remove -ArgumentList $quiet -Wait
+          if (-not (Test-Path $exe) -or -not (Test-Path $link)) { throw "The uninstaller ran while VeraXfer was open" }
+          Stop-Process -Id $app.Id -Force
+          $app.WaitForExit()
+          Start-Process $remove -ArgumentList $quiet -Wait
+          for ($i = 0; $i -lt 60 -and (Test-Path $exe); $i++) { Start-Sleep -Milliseconds 500 }
+          foreach ($left in $exe, (Join-Path $dir "appdoor.dll"), $link, "HKCU:\Software\Classes\veraxfer") { if (Test-Path $left) { throw "Uninstall left $left" } }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -53,8 +53,7 @@ public static class FleetCheck
         string path;
         try { path = PathOn(d, file); }
         catch (ArgumentException ex) { return new(d.Name, file, FleetState.Error, null, ex.Message); }
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(PerDevice);
+        using var limit = HostKeyStore.Limit(PerDevice, ct);
         try
         {
             await using var target = connect(d);
@@ -299,8 +298,7 @@ public static class ConfigBackup
 
     public static async Task<BackupResult> TakeAsync(DestinationProfile d, Func<DestinationProfile, IDeliveryTarget> connect, string command, int keep, CancellationToken ct)
     {
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(Timeout);
+        using var limit = HostKeyStore.Limit(Timeout, ct);
         try
         {
             CheckCommand(command);
