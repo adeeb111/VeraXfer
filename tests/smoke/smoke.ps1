@@ -61,14 +61,16 @@ function Click($name) {
   Start-Sleep -Seconds 2
 }
 
-foreach ($s in 'Explorer', 'Network', 'Servers (destinations)', 'Flows', 'History', 'Certificates', 'Remote', 'Transfers') {
+# Network, Certificates and Remote are pages of Tools, which opens on Network.
+foreach ($s in 'Explorer', 'Servers (destinations)', 'Flows', 'History', 'Tools', 'Open Certificates', 'Open Remote', 'Open Network', 'Transfers') {
   Click $s
   Alive $p
   Shot $s.ToLower()
 }
 
 # Units: every speed switches to megabits and back (the switch is on the Network page).
-Click 'Network'
+Click 'Tools'
+Click 'Open Network'
 Click 'Show speeds in Mbps'
 Alive $p
 Shot "network-mbps"
