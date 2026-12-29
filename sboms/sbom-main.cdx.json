@@ -3357,11 +3357,11 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "d0cb186a9b256de8fb50ba7be05e9829ebc1ecc6"
+          "content": "fc1531c50468737456ba8537f5d0df4d4bf7d4f0"
         },
         {
           "alg": "SHA-256",
-          "content": "a71ff11f8c5bf9836ee6e1de2fc5f129fd5b60232bd7bcb3b36d9cdb2bfd8eca"
+          "content": "0a385c7141e37b4063f258b476ee1fcce288f3abf62c33ca1fc166e143e4876d"
         }
       ],
       "name": "/VeraXfer.dll",
@@ -5927,7 +5927,7 @@
         "value": "main"
       }
     ],
-    "timestamp": "2026-12-29T07:31:48Z",
+    "timestamp": "2026-12-29T20:17:35Z",
     "tools": {
       "components": [
         {
@@ -5949,7 +5949,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:c68a6d91-b0bd-4d19-8c1d-8af5b6c51e91",
+  "serialNumber": "urn:uuid:f9a4dcc6-1a7f-4278-a6c7-6d7c2ce11d18",
   "specVersion": "1.7",
   "version": 1
 }
