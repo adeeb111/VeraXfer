@@ -854,6 +854,7 @@ internal sealed partial class ExplorerView : Panel
             /* The old connection closes once whatever still uses it has finished. */
             if (old != null) _ = DisposeWhenFreeAsync(old);
             target = _manager.TargetFactory(p);
+            target.Browsing = true;
             var caps = await target.PreflightAsync(0, CancellationToken.None);
             if (!_tabs.Contains(tab) || tab.Profile != p)
             {

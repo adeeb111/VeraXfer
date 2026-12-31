@@ -337,6 +337,9 @@ public interface IDeliveryTarget : IAsyncDisposable
     DestinationProfile Profile { get; }
     bool Encrypted { get; }
 
+    /// <summary>Opened only to look around or fetch, so a folder this user can't write in is fine. Sending always checks it.</summary>
+    bool Browsing { get => false; set { } }
+
     /// <summary>Connectivity, authentication, strict host key, permissions, free space and capabilities.</summary>
     Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct);
 

@@ -1124,6 +1124,8 @@ public sealed class JobManager : IDisposable
     {
         if (TargetFactory == null) throw new InvalidOperationException("Delivery support is not loaded.");
         await using var target = TargetFactory(job.RemoteSourceProfile!);
+        /* Only read from: a folder this user can't write in is fine. */
+        target.Browsing = true;
         await target.PreflightAsync(0, ct).ConfigureAwait(false);
         var part = job.LocalPath! + ".part";
         LocalFiles.EnsureNotLink(part, Path.GetDirectoryName(job.LocalPath!));

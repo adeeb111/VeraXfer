@@ -199,6 +199,7 @@ internal static class RemoteEdit
         {
             if (_manager.TargetFactory == null) return false;
             await using var target = _manager.TargetFactory(Server);
+            target.Browsing = true;
             /* This is what opens the connection. */
             await target.PreflightAsync(0, CancellationToken.None);
             var remote = await target.RemoteSha256Async(RemotePath, CancellationToken.None);

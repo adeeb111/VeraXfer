@@ -32,6 +32,8 @@ public sealed class FolderTarget : IDeliveryTarget
 
     private static bool IsLinked(FileSystemInfo i) => i.LinkTarget != null || i.Attributes.HasFlag(FileAttributes.ReparsePoint);
 
+    public bool Browsing { get; set; }
+
     public Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct) => Task.Run(() =>
     {
         var folder = Os(Profile.RemoteFolder);
@@ -42,6 +44,7 @@ public sealed class FolderTarget : IDeliveryTarget
         {
             using (File.Create(probe, 1, FileOptions.DeleteOnClose)) { }
         }
+        catch (UnauthorizedAccessException) when (Browsing) { }
         catch (UnauthorizedAccessException) { throw new UnauthorizedAccessException($"No write permission in {Profile.RemoteFolder}."); }
         long? free = null;
         try { if (!folder.StartsWith(@"\\", StringComparison.Ordinal)) free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(folder))!).AvailableFreeSpace; }
