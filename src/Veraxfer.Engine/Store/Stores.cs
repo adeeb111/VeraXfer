@@ -162,12 +162,27 @@ internal static class JsonFile
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { return null; }
     }
 
+    private static FileStream LockFile(string path)
+    {
+        for (var waited = 0; ; waited++)
+        {
+            try { return new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1); }
+            catch (IOException) when (waited < 100) { Thread.Sleep(100); }
+        }
+    }
+
     /// <summary>
     /// One writer at a time for this file across every VeraXfer process of this user (the window and veraxfer commands),
     /// so a read-change-write by one never drops what the other just wrote.
     /// </summary>
     public static T Exclusive<T>(string path, Func<T> body)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            /* A named mutex there needs a home folder that can be written to, which a service often doesn't have. */
+            using var held = LockFile(path);
+            return body();
+        }
         var id = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant())))[..24];
         using var m = new Mutex(false, @"Local\VeraXfer.store." + id);

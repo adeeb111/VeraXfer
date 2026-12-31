@@ -13,6 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Veraxfer.Tests" />
+    <InternalsVisibleTo Include="veraxfer-pi" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Veraxfer.Engine\Veraxfer.Engine.csproj" />

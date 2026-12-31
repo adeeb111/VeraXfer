@@ -9,7 +9,8 @@ public sealed class RateLimiter
     private readonly object _lock = new();
     private double _bytesPerSecond;
     private double _tokens;
-    private DateTime _last = DateTime.UtcNow;
+    /* Never the time of day: a clock set back an hour would stop a limited transfer for an hour. */
+    private long _last = System.Diagnostics.Stopwatch.GetTimestamp();
 
     private double _userBytesPerSecond;
     private double _ceilingBytesPerSecond;
@@ -55,7 +56,7 @@ public sealed class RateLimiter
         /* A new limit you set starts full: it allows the first second's worth straight away. */
         if (refill) _tokens = _bytesPerSecond;
         else _tokens = Math.Min(_tokens, _bytesPerSecond);
-        _last = DateTime.UtcNow;
+        _last = System.Diagnostics.Stopwatch.GetTimestamp();
     }
 
     /// <summary>Gives back tokens taken for bytes that never arrived (a short read).</summary>
@@ -73,8 +74,8 @@ public sealed class RateLimiter
             lock (_lock)
             {
                 if (_bytesPerSecond <= 0) return;
-                var now = DateTime.UtcNow;
-                _tokens = Math.Min(_bytesPerSecond, _tokens + (now - _last).TotalSeconds * _bytesPerSecond);
+                var now = System.Diagnostics.Stopwatch.GetTimestamp();
+                _tokens = Math.Min(_bytesPerSecond, _tokens + System.Diagnostics.Stopwatch.GetElapsedTime(_last, now).TotalSeconds * _bytesPerSecond);
                 _last = now;
                 /* The bucket holds at most one second of tokens. A piece bigger than that
                    (128 KB under a limit below about 1 Mbps) could never fit, so it may go once

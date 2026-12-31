@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- VeraXfer for the Raspberry Pi: one job, then it ends. No windows, no service. Rules and commands: pi/README.md -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>veraxfer-pi</AssemblyName>
+    <RootNamespace>Veraxfer.Pi</RootNamespace>
+    <!-- Its own version: the Windows app's is in Directory.Build.props. -->
+    <Version>1.0.0</Version>
+    <!-- Words come out the same everywhere, and libicu isn't needed on the Pi. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Little memory rather than the last bit of speed. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
+    <UseSystemResourceKeys>false</UseSystemResourceKeys>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+    <!-- Several times what a job needs. With a roof it tidies up sooner: half the memory with big files, at the same speed. -->
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="167772160" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- A Windows share as a normal user: mounting one would need root. LGPL-3.0-or-later. -->
+    <PackageReference Include="SMBLibrary" Version="1.5.8.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Veraxfer.Engine\Veraxfer.Engine.csproj" />
+    <ProjectReference Include="..\Veraxfer.Delivery\Veraxfer.Delivery.csproj" />
+    <InternalsVisibleTo Include="Veraxfer.Tests" />
+  </ItemGroup>
+</Project>

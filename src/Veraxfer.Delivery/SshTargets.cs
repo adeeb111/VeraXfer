@@ -313,6 +313,8 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
     /// <summary>Shared speed limits (null = unlimited): uploads read the local file through one, downloads write through the other.</summary>
     public RateLimiter? UploadLimiter { get; init; }
     public RateLimiter? DownloadLimiter { get; init; }
+    /// <summary>Hears how far reading a file back is, in bytes. Throwing from it ends the reading.</summary>
+    public Action<long>? ReadBack { get; init; }
     /// <summary>The way to servers behind one of your own PCs.</summary>
     public RemoteGateway? Gateway { get; init; }
     private ProxyRoute? Route() => Profile.ViaPc == null ? null : (Gateway ?? throw new InvalidOperationException($"{Profile.Name} is reached through {Profile.ViaPcName}, which only the VeraXfer window can do.")).RouteFor(Profile);
@@ -384,6 +386,9 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
         }
         catch (SshException ex)
         {
+            /* A full disk makes the empty file, but takes nothing into it. */
+            try { Session.Sftp.DeleteFile(probe); } catch (SshException) { }
+            if (Free() is < 1 << 16) throw new NotEnoughSpaceException($"{Profile.Name} is full.");
             throw new InvalidOperationException($"Could not write a test file in {folder} on {Profile.Name}: {ex.Message}", ex);
         }
         /* The test file is removed; if that fails it is only left behind, never a reason to fail. */
@@ -391,14 +396,7 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
 
         // One fixed command, only if this server allows it; otherwise verification reads the file back.
         _hasSha256sum = Profile.AllowRemoteHashCommand && Session.Run("command -v sha256sum") != null;
-        long? free = null;
-        var df = Session.Run($"df -Pk -- {RemotePath.ShellQuote(folder)}");
-        if (df != null)
-        {
-            var lines = df.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            var cols = lines.Length > 1 ? lines[^1].Split(' ', StringSplitOptions.RemoveEmptyEntries) : Array.Empty<string>();
-            if (cols.Length >= 4 && long.TryParse(cols[3], out var kb)) free = kb * 1024;
-        }
+        var free = Free();
         var method = _hasSha256sum ? RemoteHashMethod.SshExecSha256 : RemoteHashMethod.ReadBackCompare;
         /* Resume: false, nothing resumes an upload. AtomicReplace is what this server offers
            (posix-rename), confirmed on first publish. */
@@ -408,6 +406,30 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
                            ? "" : $" · {info.CurrentServerHmacAlgorithm}");
         return new DestinationCapabilities(Resume: false, method, AtomicReplace: _posixRename, free, Session.Fingerprint, security);
     }, ct);
+
+    /// <summary>Bytes free where the destination folder is; null when the server doesn't say.</summary>
+    private long? Free()
+    {
+        var folder = Profile.RemoteFolder;
+        long? free = null;
+        var df = Session.Run($"df -Pk -- {RemotePath.ShellQuote(folder)}");
+        if (df != null)
+        {
+            var lines = df.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var cols = lines.Length > 1 ? lines[^1].Split(' ', StringSplitOptions.RemoveEmptyEntries) : Array.Empty<string>();
+            if (cols.Length >= 4 && long.TryParse(cols[3], out var kb)) free = kb * 1024;
+        }
+        /* An SFTP-only account has no df; OpenSSH then answers the same question over SFTP. */
+        if (free == null)
+        {
+            try { var fs = Session.Sftp.GetStatus(folder); free = (long)(fs.AvailableBlocks * fs.BlockSize); }
+            catch (Exception ex) when (ex is SshException or NotSupportedException) { }
+        }
+        return free;
+    }
+
+    /// <summary>The same, asked at any time: an SFTP server that is full only says "Failure".</summary>
+    public Task<long?> FreeAsync(CancellationToken ct) => Io(Free, ct);
 
     public Task<bool> ExistsAsync(string remotePath, CancellationToken ct) => Io(() => Session.Sftp.Exists(remotePath), ct);
 
@@ -427,7 +449,7 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
         }
         // Read-back compare: stream the remote file and hash it here.
         using var sha = System.Security.Cryptography.SHA256.Create();
-        using var stream = new HashingStream(sha);
+        using var stream = new HashingStream(sha, ReadBack, ct);
         Session.Sftp.DownloadFile(remotePath, stream);
         sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
         return Convert.ToHexString(sha.Hash!).ToLowerInvariant();
@@ -737,8 +759,17 @@ public sealed class ScpTarget : SftpTarget
 internal sealed class HashingStream : Stream
 {
     private readonly System.Security.Cryptography.HashAlgorithm _hash;
-    public HashingStream(System.Security.Cryptography.HashAlgorithm hash) { _hash = hash; }
-    public override void Write(byte[] buffer, int offset, int count) => _hash.TransformBlock(buffer, offset, count, null, 0);
+    private readonly Action<long>? _read;
+    private readonly CancellationToken _ct;
+    private long _at;
+    public HashingStream(System.Security.Cryptography.HashAlgorithm hash, Action<long>? read = null, CancellationToken ct = default) => (_hash, _read, _ct) = (hash, read, ct);
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        _ct.ThrowIfCancellationRequested();
+        _hash.TransformBlock(buffer, offset, count, null, 0);
+        _read?.Invoke(_at += count);
+    }
+
     public override bool CanRead => false;
     public override bool CanSeek => false;
     public override bool CanWrite => true;

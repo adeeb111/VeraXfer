@@ -34,6 +34,8 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
     public bool Encrypted => true;
     public RateLimiter? UploadLimiter { get; init; }
     public RateLimiter? DownloadLimiter { get; init; }
+    /// <summary>Hears how far reading a file back is, in bytes. Throwing from it ends the reading.</summary>
+    public Action<long>? ReadBack { get; init; }
 
     /// <summary>The region from an AWS endpoint (s3.eu-west-1.amazonaws.com), else us-east-1 (what compatible stores accept).</summary>
     public static string RegionOf(string host)
@@ -318,7 +320,7 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
         }
         using var get = await Send(Request(HttpMethod.Get, b, k), ct).ConfigureAwait(false);
         await using var body = ThrottledStream.Wrap(await get.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), DownloadLimiter, ct);
-        return Hex(await SHA256.HashDataAsync(body, ct).ConfigureAwait(false));
+        return await Capped.Sha256Async(body, ReadBack, ct).ConfigureAwait(false);
     }
 
     public async Task<long?> RemoteSizeAsync(string remotePath, CancellationToken ct)
@@ -337,7 +339,8 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
 
     public async Task UploadAsync(string localPath, string remotePath, IProgress<long>? progress, CancellationToken ct)
     {
-        var size = new FileInfo(localPath).Length;
+        long size;
+        using (var asked = File.OpenHandle(localPath)) size = RandomAccess.GetLength(asked);
         if (size > MaxSingleUpload) throw new InvalidOperationException("Files over 5 GB go up in parts; this one was sent the single-request way by mistake.");
         /* The store recomputes this SHA-256 as the bytes arrive and refuses the upload if it differs. */
         byte[] sha;
@@ -417,9 +420,7 @@ public sealed class S3Target : IDeliveryTarget, IParallelUpload
     /// <summary>One ListObjectsV2 page: files and sub-"folders", and the token for the next page.</summary>
     public static (List<RemoteEntry> Entries, string? Next) ParseListing(string xml, string bucket)
     {
-        var doc = new XmlDocument { XmlResolver = null };
-        using (var reader = XmlReader.Create(new StringReader(xml), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
-            doc.Load(reader);
+        var doc = Capped.Xml(xml);
         string? Text(XmlElement e, string name) => e.ChildNodes.OfType<XmlElement>().FirstOrDefault(c => c.LocalName == name)?.InnerText;
         var entries = new List<RemoteEntry>();
         var root = doc.DocumentElement!;

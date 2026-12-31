@@ -30,6 +30,8 @@ public sealed class WebDavTarget : IDeliveryTarget
     public bool Encrypted => true;
     public RateLimiter? UploadLimiter { get; init; }
     public RateLimiter? DownloadLimiter { get; init; }
+    /// <summary>Hears how far reading a file back is, in bytes. Throwing from it ends the reading.</summary>
+    public Action<long>? ReadBack { get; init; }
 
     private Uri Base => new($"https://{Profile.Host}:{Profile.Port}/");
 
@@ -97,7 +99,24 @@ public sealed class WebDavTarget : IDeliveryTarget
         using (await Send(HttpMethod.Put, UriOf(probe), ct, r => r.Content = new ByteArrayContent("ok"u8.ToArray())).ConfigureAwait(false)) { }
         try { using (await Send(HttpMethod.Delete, UriOf(probe), ct, allow404: true).ConfigureAwait(false)) { } }
         catch (IOException) { }
-        return new DestinationCapabilities(Resume: false, RemoteHashMethod.ReadBackCompare, AtomicReplace: false, null, "", "https (TLS 1.2 or newer, Windows' certificate checks)");
+        return new DestinationCapabilities(Resume: false, RemoteHashMethod.ReadBackCompare, AtomicReplace: false, await FreeAsync(ct).ConfigureAwait(false), "", "https (TLS 1.2 or newer, Windows' certificate checks)");
+    }
+
+    /// <summary>What is left of the quota (RFC 4331); null when the server doesn't say.</summary>
+    private async Task<long?> FreeAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var resp = await Send(new HttpMethod("PROPFIND"), UriOf(Profile.RemoteFolder, folder: true), ct, r =>
+            {
+                r.Headers.TryAddWithoutValidation("Depth", "0");
+                r.Content = new StringContent("""<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:quota-available-bytes/></d:prop></d:propfind>""", Encoding.UTF8, "application/xml");
+            }).ConfigureAwait(false);
+            var doc = Capped.Xml(await Capped.TextAsync(resp.Content, Capped.Small, ct).ConfigureAwait(false));
+            /* Negative numbers are some servers' way to say "no limit" or "not known". */
+            return long.TryParse(doc.GetElementsByTagName("quota-available-bytes", "DAV:").OfType<XmlElement>().FirstOrDefault()?.InnerText, out var n) && n >= 0 ? n : null;
+        }
+        catch (Exception ex) when (ex is IOException or XmlException) { return null; }
     }
 
     public async Task<bool> ExistsAsync(string remotePath, CancellationToken ct)
@@ -111,7 +130,7 @@ public sealed class WebDavTarget : IDeliveryTarget
         using var resp = await Send(HttpMethod.Get, UriOf(remotePath), ct, allow404: true).ConfigureAwait(false);
         if (resp.StatusCode == HttpStatusCode.NotFound) return null;
         await using var body = ThrottledStream.Wrap(await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), DownloadLimiter, ct);
-        return Convert.ToHexString(await SHA256.HashDataAsync(body, ct).ConfigureAwait(false)).ToLowerInvariant();
+        return await Capped.Sha256Async(body, ReadBack, ct).ConfigureAwait(false);
     }
 
     public async Task<long?> RemoteSizeAsync(string remotePath, CancellationToken ct)
@@ -214,7 +233,9 @@ public sealed class WebDavTarget : IDeliveryTarget
 
     public async Task CreateFolderAsync(string remotePath, CancellationToken ct)
     {
-        if (await ExistsAsync(remotePath.TrimEnd('/') + "/", ct).ConfigureAwait(false)) return;
+        /* Asked with PROPFIND: a HEAD is refused for a folder where the web server doesn't show lists (403). */
+        using (var there = await Send(new HttpMethod("PROPFIND"), UriOf(remotePath, folder: true), ct, r => r.Headers.TryAddWithoutValidation("Depth", "0"), allow404: true).ConfigureAwait(false))
+            if (there.StatusCode != HttpStatusCode.NotFound) return;
         using (await Send(new HttpMethod("MKCOL"), UriOf(remotePath, folder: true), ct).ConfigureAwait(false)) { }
     }
 
@@ -235,9 +256,7 @@ public sealed class WebDavTarget : IDeliveryTarget
     public static List<RemoteEntry> ParseListing(string xml, string folderPath)
     {
         if (xml.Length > MaxListingBytes) throw new InvalidDataException("The folder listing is too large.");
-        var doc = new XmlDocument { XmlResolver = null };
-        using (var reader = XmlReader.Create(new StringReader(xml), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
-            doc.Load(reader);
+        var doc = Capped.Xml(xml);
         var self = Uri.UnescapeDataString(folderPath).TrimEnd('/');
         var result = new List<RemoteEntry>();
         foreach (XmlElement response in doc.GetElementsByTagName("response", "DAV:"))

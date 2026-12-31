@@ -1,0 +1,113 @@
+name: pi
+
+# VeraXfer for the Raspberry Pi (src/Veraxfer.Pi): built and tested on real 64-bit ARM Linux, in Debian 13, against real
+# servers. A tag pi-v1.2.3 also publishes it. That release is never "latest": that one stays the Windows app's.
+on:
+  push:
+    branches: ['**', '!security-status']
+    paths: ['src/Veraxfer.Pi/**', 'src/Veraxfer.Delivery/**', 'src/Veraxfer.Engine/**', 'pi/**', '.github/workflows/pi.yml']
+    tags: ['pi-v[0-9]*.[0-9]*.[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pi-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: '10.0.x'
+      - name: The tag and the version are the same
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "$GITHUB_REF_NAME" = "pi-v$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/Veraxfer.Pi/Veraxfer.Pi.csproj)"
+      - name: No comment after code on the same line
+        run: python3 tools/ci_checks.py
+      - name: No known holes in what is inside
+        run: |
+          dotnet restore src/Veraxfer.Pi
+          dotnet list src/Veraxfer.Pi package --vulnerable --include-transitive | tee vulnerable.txt
+          ! grep -q '^ *>' vulnerable.txt
+      - name: Build the folder
+        run: |
+          pi/package.sh linux-arm64 "$PWD/out"
+          ls -l out out/*/
+      # The store's own program, taken out of its image: it has to be in the same network as the tests that cut it.
+      - name: An S3 store for the tests
+        run: |
+          id=$(docker create quay.io/minio/minio:latest)
+          docker cp "$id:/usr/bin/minio" ./minio
+          docker image inspect quay.io/minio/minio:latest --format '{{index .RepoDigests 0}}'
+          ./minio --version
+      # Debian 13 as on the Pi, with nothing of .NET in it. Privileged: it mounts small disks and drops packets, inside the container only.
+      - name: Real servers, cut lines, killed programs, full disks, damaged bytes
+        run: |
+          docker run --rm --privileged -v "$PWD:/w" -w /w -e VX_MINIO=/w/minio debian:trixie sh -euc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -q >/dev/null
+            apt-get install -y -q --no-install-recommends python3 openssh-server openssh-client samba smbclient apache2 apache2-utils openssl ca-certificates iptables procps util-linux awscli >/dev/null 2>&1
+            command -v dotnet && exit 1
+            mkdir /pi; tar -xzf out/veraxfer-pi-*-linux-arm64.tar.gz -C /pi --strip-components=1
+            su nobody -s /bin/sh -c "HOME=/tmp VERAXFER_PI_STATE=/tmp/self unshare -rn /pi/veraxfer-pi selftest" || su nobody -s /bin/sh -c "HOME=/tmp VERAXFER_PI_STATE=/tmp/self /pi/veraxfer-pi selftest"
+            python3 -u pi/test/real.py /pi/veraxfer-pi' | tee real.txt
+          { echo '```'; cat real.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          tail -1 real.txt | grep -q ' 0 failed'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: veraxfer-pi
+          path: |
+            out/*.tar.gz
+            out/*.sha256
+            real.txt
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/pi-v')
+    needs: test
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: veraxfer-pi
+      - name: A draft first
+        run: |
+          (cd out && sha256sum -c ./*.sha256)
+          { cat pi/RELEASE.md; echo; echo "SHA-256: \`$(cut -d' ' -f1 out/*.sha256)\`"; } > notes.md
+          gh release create "$TAG" out/*.tar.gz out/*.sha256 --draft --verify-tag --latest=false --title "VeraXfer for the Pi ${TAG#pi-v}" --notes-file notes.md
+      # A draft is as hidden as a private repository: nobody gets at it without a token that may.
+      - name: It fetches its own release from GitHub, first hidden and then public
+        run: |
+          mkdir p; tar -xzf out/*.tar.gz -C p --strip-components=1
+          umask 077; printf '%s' "$GH_TOKEN" > token; unset GH_TOKEN
+          export VERAXFER_PI_STATE="$PWD/state"
+          file=$(basename out/*.tar.gz)
+          id=$(GH_TOKEN=$(cat token) gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[]|select(.tag_name==\"$TAG\").assets[]|select(.name==\"$file\").id")
+          hidden="{\"github\":{\"repo\":\"$GITHUB_REPOSITORY\",\"asset\":$id},\"path\":\"$PWD/hidden.tar.gz\""
+          code=0; echo "$hidden}" | p/veraxfer-pi fetch | tee a.txt || code=$?; test $code = 32
+          echo "$hidden,\"tokenFile\":\"$PWD/token\"}" | p/veraxfer-pi fetch | tee b.txt
+          grep -q '"expectedFrom":"github"' b.txt
+          ! grep -qF "$(cat token)" a.txt b.txt
+          cmp hidden.tar.gz out/*.tar.gz
+          GH_TOKEN=$(cat token) gh release edit "$TAG" --draft=false --latest=false
+          sleep 10
+          echo "{\"github\":{\"repo\":\"$GITHUB_REPOSITORY\",\"tag\":\"$TAG\",\"file\":\"$file\"},\"path\":\"$PWD/public.tar.gz\"}" | p/veraxfer-pi fetch
+          cmp public.tar.gz out/*.tar.gz
+          rm token
+      - name: The Windows app is still the latest
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          case "$latest" in pi-*) echo "::error::$latest took the place of the Windows app"; exit 1;; esac
