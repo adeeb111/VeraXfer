@@ -491,7 +491,7 @@ def fetch_killed():
 @test
 def fetch_after_a_power_cut():
     # What the card never got reads as zeros: the note says which part is sure, and from another start of the machine only that counts
-    to, j = fetch('f3', limitMbps=300); r = Run('fetch', j); r.sending(0.8, 'fetching'); r.p.kill(); r.end()
+    to, j = fetch('f3', limitMbps=120); r = Run('fetch', j); r.sending(0.75, 'fetching'); r.p.kill(); r.end()
     n = [f for f in os.listdir(f'{HOME}/state/fetches')]; assert len(n) == 1, n; n = f'{HOME}/state/fetches/{n[0]}'
     e = json.load(open(n)); assert e['Safe'] == 64 * MB or e['Safe'] > 60 * MB, e; e['Boot'] = 'another'; json.dump(e, open(n, 'w'))
     with open(to + '.vx-part', 'r+b') as f: f.seek(e['Safe'] + 1000); f.write(bytes(5 * MB))
