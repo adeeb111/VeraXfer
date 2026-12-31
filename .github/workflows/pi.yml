@@ -39,17 +39,18 @@ jobs:
         run: |
           pi/package.sh linux-arm64 "$PWD/out"
           ls -l out out/*/
-      # The store's own program, taken out of its image: it has to be in the same network as the tests that cut it.
+      # MinIO no longer hands out its own images; Chainguard keeps building it. The store's own program is taken out
+      # of its image: it has to be in the same network as the tests that cut it. It never gets to write to what was built.
       - name: An S3 store for the tests
         run: |
-          id=$(docker create quay.io/minio/minio:latest)
+          id=$(docker create cgr.dev/chainguard/minio:latest)
           docker cp "$id:/usr/bin/minio" ./minio
-          docker image inspect quay.io/minio/minio:latest --format '{{index .RepoDigests 0}}'
+          docker image inspect cgr.dev/chainguard/minio:latest --format '{{index .RepoDigests 0}}'
           ./minio --version
       # Debian 13 as on the Pi, with nothing of .NET in it. Privileged: it mounts small disks and drops packets, inside the container only.
       - name: Real servers, cut lines, killed programs, full disks, damaged bytes
         run: |
-          docker run --rm --privileged -v "$PWD:/w" -w /w -e VX_MINIO=/w/minio debian:trixie sh -euc '
+          docker run --rm --privileged -v "$PWD:/w:ro" -w /w -e VX_MINIO=/w/minio debian:trixie sh -euc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -q >/dev/null
             apt-get install -y -q --no-install-recommends python3 openssh-server openssh-client samba smbclient apache2 apache2-utils openssl ca-certificates iptables procps util-linux awscli >/dev/null 2>&1
