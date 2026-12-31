@@ -1,0 +1,8 @@
+# VeraXfer
+
+> Resume downloads on Windows, verify files with SHA-256 and deliver them to SFTP, WebDAV or S3. Choose an installer or portable ZIP.
+
+- [Official website](https://veraxfer.com/)
+- [Release notes and downloads](https://github.com/adeeb111/VeraXfer/releases/tag/v1.0.0)
+- [Privacy](https://veraxfer.com/privacy.html)
+- [Project repository](https://github.com/adeeb111/VeraXfer)
