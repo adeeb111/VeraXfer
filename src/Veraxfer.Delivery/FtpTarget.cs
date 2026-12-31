@@ -105,6 +105,8 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
             : new FluentFTP.Proxy.AsyncProxy.AsyncFtpClientHttp11Proxy(proxy);
     }
 
+    private static FtpCommandException? Answer(FtpException ex) => ex as FtpCommandException ?? ex.InnerException as FtpCommandException;
+
     public bool Browsing { get; set; }
 
     public async Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct)
@@ -199,14 +201,12 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
             if (await Client.UploadBytes(new byte[] { 0x6f, 0x6b }, probe, FtpRemoteExists.Overwrite, false, null, ct).ConfigureAwait(false) == FtpStatus.Failed)
                 throw new UnauthorizedAccessException($"Could not write a test file in {Profile.RemoteFolder} on {Profile.Name}.");
         }
-        catch (FtpCommandException ex) when (Browsing && ex.CompletionCode is ("550" or "553" or "532" or "530")) { }
-        catch (FtpCommandException ex) when (ex.CompletionCode is "550" or "553" or "532" or "530")
+        /* FluentFTP puts the server's answer inside an error of its own. */
+        catch (FtpException ex) when (Answer(ex) is { } said)
         {
-            throw new UnauthorizedAccessException($"No write permission in {Profile.RemoteFolder} on {Profile.Name}.");
-        }
-        catch (FtpCommandException ex)
-        {
-            throw new InvalidOperationException($"Could not write a test file in {Profile.RemoteFolder} on {Profile.Name} (server code {ex.CompletionCode}).", ex);
+            var refused = said.CompletionCode is "550" or "553" or "532" or "530";
+            if (!refused) throw new InvalidOperationException($"Could not write a test file in {Profile.RemoteFolder} on {Profile.Name} (server code {said.CompletionCode}).", ex);
+            if (!Browsing) throw new UnauthorizedAccessException($"No write permission in {Profile.RemoteFolder} on {Profile.Name}.");
         }
         /* The test file is removed; if that fails it is only left behind, never a reason to fail. */
         try { await Client.DeleteFile(probe, ct).ConfigureAwait(false); } catch (FtpCommandException) { }

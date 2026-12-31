@@ -499,6 +499,20 @@ public class RemoteFetchTests : IDisposable
     }
 
     [Fact]
+    public async Task A_file_can_be_fetched_from_a_server_you_cannot_write_on()
+    {
+        var target = new FakeFetchTarget(reportedSize: 1000, sentBytes: 1000) { NoWriting = true };
+        using var manager = new JobManager(new Settings()) { TargetFactory = _ => target };
+        var job = manager.AddRemoteFetch(new DestinationProfile { Name = "fake", Host = "h" }, "file.bin", _out);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (job.State is JobState.Queued or JobState.Running && DateTime.UtcNow < deadline) await Task.Delay(50);
+        Assert.Equal(JobState.Completed, job.State);
+        /* Sending there is still refused before anything is sent. */
+        target.Browsing = false;
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => target.PreflightAsync(0, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task Interrupted_copy_from_a_server_resumes_where_it_stopped()
     {
         var target = new FakeFetchTarget(reportedSize: 1_000_000, sentBytes: 1_000_000, failAfter: 400_000);
@@ -558,7 +572,12 @@ public sealed class FakeFetchTarget(long? reportedSize, long sentBytes, bool giv
     public Task<DateTime?> RemoteModifiedAsync(string remotePath, CancellationToken ct) => Task.FromResult<DateTime?>(new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc));
     public DestinationProfile Profile { get; } = new() { Name = "fake" };
     public bool Encrypted => true;
-    public Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct) => Task.FromResult<DestinationCapabilities>(null!);
+    /// <summary>A server where this user may read but not write.</summary>
+    public bool NoWriting { get; init; }
+    public bool Browsing { get; set; }
+    public Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct) => NoWriting && !Browsing
+        ? Task.FromException<DestinationCapabilities>(new UnauthorizedAccessException("No write permission in /."))
+        : Task.FromResult<DestinationCapabilities>(null!);
     public Task<long?> RemoteSizeAsync(string remotePath, CancellationToken ct) => Task.FromResult(reportedSize);
     public Task<string?> RemoteSha256Async(string remotePath, CancellationToken ct) => Task.FromResult(giveHash ? _hash : null);
 
