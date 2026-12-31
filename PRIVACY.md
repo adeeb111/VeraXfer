@@ -3,7 +3,9 @@
 VeraXfer runs on your PC. It has no accounts, no analytics and no telemetry. It sends nothing about you to its author.
 Some parts, all off until you set them up, send what you give them to a company you chose. They are listed below.
 
-Last updated: 27 December 2026.
+The website veraxfer.com is separate from the app. It counts its visits with Cloudflare Web Analytics, without cookies: which page, from which country, and which site led there.
+
+Last updated: 31 December 2026.
 
 ## What stays on your PC
 
