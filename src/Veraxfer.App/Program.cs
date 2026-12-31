@@ -18,7 +18,7 @@ internal static class Program
     private static extern bool AllowSetForegroundWindow(int processId);
 
     /// <summary>Per Windows session, like the single-instance lock: a link is never handed to your VeraXfer in another session (RDP).</summary>
-    public static readonly string PipeName = "VeraXfer.Handoff.v1." + System.Diagnostics.Process.GetCurrentProcess().SessionId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    public static readonly string PipeName = "VeraXfer.Handoff.v1." + (OperatingSystem.IsWindows() ? System.Diagnostics.Process.GetCurrentProcess().SessionId.ToString(System.Globalization.CultureInfo.InvariantCulture) : Environment.UserName);
 
     [DllImport("kernel32.dll")]
     private static extern uint GetConsoleProcessList([Out] uint[] processes, uint count);
@@ -68,7 +68,7 @@ internal static class Program
                if the link could not be handed over, instead of losing it silently. */
             var message = links ? "links" : url != null ? $"url\n{url}" : "show";
             /* Lets the running window come to the front (Windows only allows that when the starting program agrees). */
-            AllowSetForegroundWindow(-1);
+            if (OperatingSystem.IsWindows()) AllowSetForegroundWindow(-1);
             var sent = false;
             for (var attempt = 0; attempt < 6 && !(sent = TrySend(message, 1500)); attempt++) Thread.Sleep(250);
             if (!sent && url != null)
@@ -96,6 +96,7 @@ internal static class Program
     /// and give the terminal back at once. Given a console of its own (older Windows): let it go, so it closes.</summary>
     private static bool LeaveTheConsole(string[] args)
     {
+        if (!OperatingSystem.IsWindows()) return false;
         var others = new uint[4];
         var count = GetConsoleProcessList(others, (uint)others.Length);
         if (count == 0) return false;
@@ -126,7 +127,7 @@ internal static class Program
         if (Environment.ProcessPath is not { } self) return false;
         try
         {
-            if (Environment.IsPrivilegedProcess)
+            if (OperatingSystem.IsWindows() && Environment.IsPrivilegedProcess)
             {
                 var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
                 var start = new ProcessStartInfo(explorer) { UseShellExecute = false };
@@ -144,7 +145,7 @@ internal static class Program
     {
         try
         {
-            using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
+            using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.Out, OperatingSystem.IsWindows() ? PipeOptions.None : PipeOptions.CurrentUserOnly);
             pipe.Connect(timeoutMs);
             /* The pipe name is fixed, so another program could create it first. Only hand
                the URL (and its cookies) to VeraXfer itself, started from this same file. */

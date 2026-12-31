@@ -88,7 +88,7 @@ internal static class Theme
                     var mem = Marshal.AllocCoTaskMem(data.Length);   /* kept for the process lifetime: GDI+ and GDI read from it */
                     Marshal.Copy(data, 0, mem, data.Length);
                     pfc.AddMemoryFont(mem, data.Length);
-                    AddFontMemResourceEx(mem, (uint)data.Length, IntPtr.Zero, out _);   /* same font for GDI (TextRenderer, labels, text boxes) */
+                    if (OperatingSystem.IsWindows()) AddFontMemResourceEx(mem, (uint)data.Length, IntPtr.Zero, out _);   /* same font for GDI (TextRenderer, labels, text boxes) */
                 }
                 catch { /* GDI+ reports a bad font file as OutOfMemoryException too */ }
             _brand = pfc;
@@ -178,6 +178,7 @@ internal static class Theme
     public static void ApplyChrome(Form form, Color caption)
     {
         form.Icon = AppIcon;
+        if (!OperatingSystem.IsWindows()) return;
         form.HandleCreated += (_, _) =>
         {
             try

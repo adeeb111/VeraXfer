@@ -6,11 +6,13 @@ namespace Veraxfer.Engine.Store;
 /// </summary>
 public static class SingleInstance
 {
-    public const string Name = "Local\\VeraXfer.SingleInstance";
+    /// <summary>One for each Windows session. On Linux a "session" is a terminal, so there it is one for each user.</summary>
+    public static readonly string Name = OperatingSystem.IsWindows() ? "Local\\VeraXfer.SingleInstance" : "Global\\VeraXfer.SingleInstance." + Environment.UserName;
 
     /// <summary>Whether a VeraXfer window runs in this Windows session, also one this program may not talk to.</summary>
-    public static bool IsHeld(string name = Name)
+    public static bool IsHeld(string? name = null)
     {
+        name ??= Name;
         try
         {
             if (!Mutex.TryOpenExisting(name, out var m)) return false;
@@ -21,8 +23,9 @@ public static class SingleInstance
     }
 
     /// <summary>Takes the lock. Null: another VeraXfer has it; <paramref name="outOfReach"/> says that one runs with more rights than this program.</summary>
-    public static Mutex? Take(out bool outOfReach, string name = Name)
+    public static Mutex? Take(out bool outOfReach, string? name = null)
     {
+        name ??= Name;
         outOfReach = false;
         try
         {

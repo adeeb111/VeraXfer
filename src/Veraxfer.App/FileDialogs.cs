@@ -141,6 +141,7 @@ internal sealed class ImportSitesDialog : Form
         try
         {
             var fz = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FileZilla", "sitemanager.xml");
+            if (!OperatingSystem.IsWindows()) fz = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "filezilla", "sitemanager.xml");
             if (File.Exists(fz) && new FileInfo(fz).Length < 20_000_000) Take("FileZilla", SiteImport.FromFileZilla(File.ReadAllText(fz)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException) { problems.Add("FileZilla: " + ex.Message); }
@@ -186,6 +187,20 @@ internal sealed class ImportSitesDialog : Form
     /// <summary>Each subkey is one saved site; only string and number values are read.</summary>
     private static IEnumerable<DestinationProfile> ReadRegistry(string path, Func<string, IReadOnlyDictionary<string, string>, DestinationProfile?> make)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            /* PuTTY for Linux keeps each session in a file of its own, "Name=value" on each line. */
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".putty", "sessions");
+            if (!path.Contains("PuTTY", StringComparison.Ordinal) || !Directory.Exists(folder)) yield break;
+            foreach (var file in new DirectoryInfo(folder).EnumerateFiles().Where(f => f.Length < 1_000_000).Take(SiteImport.MaxSites))
+            {
+                var lines = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var line in File.ReadLines(file.FullName))
+                    if (line.IndexOf('=', StringComparison.Ordinal) is > 0 and var at && !line[..at].Contains("Password", StringComparison.OrdinalIgnoreCase)) lines[line[..at]] = line[(at + 1)..];
+                if (make(file.Name, lines) is { } site) yield return site;
+            }
+            yield break;
+        }
         using var root = Registry.CurrentUser.OpenSubKey(path);
         if (root == null) yield break;
         foreach (var name in root.GetSubKeyNames().Take(SiteImport.MaxSites))

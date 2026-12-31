@@ -13,7 +13,7 @@ public static class AppPaths
             var overrideDir = Environment.GetEnvironmentVariable("VERAXFER_DATA");
             var dir = !string.IsNullOrEmpty(overrideDir)
                 ? overrideDir
-                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VeraXfer");
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), "VeraXfer");
             Directory.CreateDirectory(dir);
             return dir;
         }

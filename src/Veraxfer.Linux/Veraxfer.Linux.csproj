@@ -24,10 +24,11 @@
     <Using Include="System.Threading.Timer" Alias="ThreadingTimer_" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="../Veraxfer.App/**/*.cs" Exclude="../Veraxfer.App/bin/**;../Veraxfer.App/obj/**" LinkBase="App" />
+    <Compile Include="../Veraxfer.App/**/*.cs" Exclude="../Veraxfer.App/PlatformWindows.cs;../Veraxfer.App/NativeHostWindows.cs;../Veraxfer.App/ResourceSampler.cs;../Veraxfer.App/bin/**;../Veraxfer.App/obj/**" LinkBase="App" />
     <EmbeddedResource Include="../Veraxfer.App/assets/fonts/*.ttf" LogicalName="VeraXfer.font.%(Filename)" />
     <EmbeddedResource Include="../Veraxfer.App/assets/veraxfer.ico" LogicalName="VeraXfer.icon" />
     <EmbeddedResource Include="assets/icons.ttf" LogicalName="VeraXfer.icons" />
+    <None Include="../../browser-extension/**" LinkBase="browser-extension" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\Veraxfer.Delivery\Veraxfer.Delivery.csproj" />
     <ProjectReference Include="..\Veraxfer.Cli\Veraxfer.Cli.csproj" />
     <ProjectReference Include="..\Veraxfer.Remote\Veraxfer.Remote.csproj" />
