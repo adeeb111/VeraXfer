@@ -270,6 +270,8 @@ public class Form : ContainerControl
     public IButtonControl AcceptButton { get; set; }
     public IButtonControl CancelButton { get; set; }
     public bool TopLevel { get; set; } = true;
+    /// <summary>Shown without taking the keyboard from the window in use.</summary>
+    protected virtual bool ShowWithoutActivation => false;
     public static Form ActiveForm => Host.Open.FirstOrDefault(f => f.ActiveNow) ?? Host.Open.LastOrDefault();
     public DialogResult DialogResult { get => _result; set { _result = value; if (_modal && value != DialogResult.None) Host.Post(Check); } }
     public FormWindowState WindowState
@@ -296,7 +298,7 @@ public class Form : ContainerControl
         Win = new AWindow
         {
             Title = Text, Content = _surface, ShowInTaskbar = ShowInTaskbar, Topmost = TopMost, Opacity = _opacity,
-            CanResize = FormBorderStyle is FormBorderStyle.Sizable or FormBorderStyle.SizableToolWindow, CanMaximize = MaximizeBox && FormBorderStyle is FormBorderStyle.Sizable, CanMinimize = MinimizeBox,
+            ShowActivated = !ShowWithoutActivation, CanResize = FormBorderStyle is FormBorderStyle.Sizable or FormBorderStyle.SizableToolWindow, CanMaximize = MaximizeBox && FormBorderStyle is FormBorderStyle.Sizable, CanMinimize = MinimizeBox,
             WindowDecorations = FormBorderStyle == FormBorderStyle.None ? WindowDecorations.None : WindowDecorations.Full, WindowStartupLocation = WindowStartupLocation.Manual,
             Template = new Avalonia.Controls.Templates.FuncControlTemplate<AWindow>((w, _) => new Avalonia.Controls.Presenters.ContentPresenter { Name = "PART_ContentPresenter", [!Avalonia.Controls.Presenters.ContentPresenter.ContentProperty] = w[!ContentControl.ContentProperty] }),
         };

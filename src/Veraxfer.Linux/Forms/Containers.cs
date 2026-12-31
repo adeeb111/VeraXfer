@@ -286,13 +286,14 @@ namespace System.Windows.Forms
         public TableLayoutRowStyleCollection RowStyles { get; }
         public int ColumnCount { get => _cols; set { _cols = value; PerformLayout(); } }
         public int RowCount { get => _rows; set { _rows = value; PerformLayout(); } }
+        private (int C, int R) CellOf(Control c) => _cell.TryGetValue(c, out var at) ? at : (-1, -1);
         internal void Set(Control c, int column, int row) => _cell[c] = (column, row);
         public void SetColumnSpan(Control c, int n) { _colSpan[c] = n; PerformLayout(); }
         public void SetRowSpan(Control c, int n) { _rowSpan[c] = n; PerformLayout(); }
         public void SetCellPosition(Control c, int column, int row) { Set(c, column, row); PerformLayout(); }
-        public void SetRow(Control c, int row) => SetCellPosition(c, _cell.GetValueOrDefault(c, (-1, -1)).C, row);
-        public void SetColumn(Control c, int column) => SetCellPosition(c, column, _cell.GetValueOrDefault(c, (-1, -1)).R);
-        public int GetRow(Control c) => _cell.GetValueOrDefault(c, (-1, -1)).R;
+        public void SetRow(Control c, int row) => SetCellPosition(c, CellOf(c).C, row);
+        public void SetColumn(Control c, int column) => SetCellPosition(c, column, CellOf(c).R);
+        public int GetRow(Control c) => CellOf(c).R;
 
         private sealed record Spot(Control C, int Col, int Row, int Cols, int Rows);
         private List<Spot> Spots(out int cols, out int rows)
