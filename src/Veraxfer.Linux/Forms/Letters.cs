@@ -62,6 +62,8 @@ namespace System.Drawing
             if (c < 128 || Join(c) || main.ContainsGlyph(c)) return main; int k = c * 2 + ((st & FontStyle.Bold) != 0 || main.FontWeight >= 600 ? 1 : 0); SKTypeface t;
             if (!other.TryGetValue(k, out t)) other[k] = t = SKFontManager.Default.MatchCharacter(null, (k & 1) == 1 ? SKFontStyle.Bold : SKFontStyle.Normal, null, c) ?? main; return t;
         }
+        /* Barlow joins "--" into one long dash: rights like rw-r--r-- would read wrong. Windows' own drawing doesn't join either. */
+        static readonly Feature[] NoJoin = { new Feature(new Tag('l','i','g','a'), 0), new Feature(new Tag('c','l','i','g'), 0) };
         static Run Shape(List<int> cps, int a, int b, SKTypeface t, bool fake, bool rtl, float size)
         {
             HarfBuzzSharp.Font h; if (!shapers.TryGetValue(t.Handle, out h))
@@ -77,7 +79,7 @@ namespace System.Drawing
             }
             using (var u = new HarfBuzzSharp.Buffer())
             {
-                u.AddCodepoints(cps.GetRange(a, b - a).ToArray()); u.GuessSegmentProperties(); u.Direction = rtl ? Direction.RightToLeft : Direction.LeftToRight; h.Shape(u); var gi = u.GetGlyphInfoSpan(); var gp = u.GetGlyphPositionSpan();
+                u.AddCodepoints(cps.GetRange(a, b - a).ToArray()); u.GuessSegmentProperties(); u.Direction = rtl ? Direction.RightToLeft : Direction.LeftToRight; h.Shape(u, NoJoin); var gi = u.GetGlyphInfoSpan(); var gp = u.GetGlyphPositionSpan();
                 var r = new Run { T = t, Fake = fake, Rtl = rtl, G = new ushort[gi.Length], At = new SKPoint[gi.Length] }; float x = 0, k = size / t.UnitsPerEm;
                 for (int i = 0; i < gi.Length; i++) { r.G[i] = (ushort)gi[i].Codepoint; r.At[i] = new SKPoint(x + gp[i].XOffset * k, -gp[i].YOffset * k); x += gp[i].XAdvance * k; }
                 r.W = x; return r;

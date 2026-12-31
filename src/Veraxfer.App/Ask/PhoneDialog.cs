@@ -35,7 +35,7 @@ internal sealed class PhoneDialog : FormDialog
         _token.AccessibleName = "Telegram bot token";
         _remember = Field("", new CheckBox
         {
-            Text = "Remember on this PC (encrypted for your Windows account)", Checked = wire.Saved, AutoSize = true, BackColor = Theme.Surface,
+            Text = Os.Remember, Checked = wire.Saved, AutoSize = true, BackColor = Theme.Surface,
         });
         var forget = Ui.Button("Turn off and forget the token", width: 260);
         forget.Margin = new Padding(0, 6, 0, 4);

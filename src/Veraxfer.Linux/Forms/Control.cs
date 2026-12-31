@@ -161,10 +161,11 @@ public class Control : Component, IWin32Window, ISynchronizeInvoke
         if (old.Size != now.Size)
         {
             Invalidate();
+            /* What it holds is placed first: who listens for the new size finds everything where it belongs. */
+            PerformLayout(this, "Bounds");
             OnResize(EventArgs.Empty);
             OnSizeChanged(EventArgs.Empty);
             OnClientSizeChanged(EventArgs.Empty);
-            if (IsHandleCreated || true) PerformLayout(this, "Bounds");
         }
         Moved();
     }

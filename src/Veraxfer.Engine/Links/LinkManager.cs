@@ -111,6 +111,8 @@ public sealed class LinkManager
             var metered = kind == LinkKind.Cellular;
             long speed;
             try { speed = nic.Speed; } catch (Exception ex) when (ex is NetworkInformationException or PlatformNotSupportedException) { speed = 0; }
+            /* Linux says 4294967295 Mb/s where it doesn't know (Wi-Fi, virtual cards). */
+            if (speed >= 4_000_000_000_000_000) speed = 0;
             result.Add(new LinkInfo(nic.Id, name, kind, idx4, idx6, v4, v6, metered) { SpeedBps = Math.Max(0, speed) });
         }
         return result;

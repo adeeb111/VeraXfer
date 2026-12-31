@@ -564,10 +564,11 @@ namespace System.Windows.Forms
         protected override void OnPaintBackground(PaintEventArgs e) { if (FlatStyle == FlatStyle.Flat) base.OnPaintBackground(e); else e.Graphics.Clear(Parent?.BackColor ?? BackColor); }
         protected override void OnPaint(PaintEventArgs e)
         {
-            if (FlatStyle != FlatStyle.Flat || true)
-                Look.Box(e.Graphics, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), FlatStyle == FlatStyle.Flat ? 4 : 7, Enabled ? BackColor.A == 255 ? BackColor : Color.White : Color.FromArgb(243, 245, 250), Focused || _open != null ? Look.Accent : _over ? Look.Soft : Look.Line);
-            if (!Edits) TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(4, 0, Width - 26, Height), Enabled ? ForeColor : Look.Soft, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
-            Look.Down(e.Graphics, new Rectangle(Width - 22, 0, 18, Height), Enabled ? Look.Soft : Look.Line);
+            var flat = FlatStyle == FlatStyle.Flat;
+            if (!flat)
+                Look.Box(e.Graphics, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), 7, Enabled ? BackColor.A == 255 ? BackColor : Color.White : Color.FromArgb(243, 245, 250), Focused || _open != null ? Look.Accent : _over ? Look.Soft : Look.Line);
+            if (!Edits) TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(flat ? 0 : 4, 0, Width - (flat ? 16 : 26), Height), Enabled ? ForeColor : Look.Soft, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            Look.Down(e.Graphics, new Rectangle(Width - (flat ? 17 : 22), 0, flat ? 16 : 18, Height), Enabled ? Look.Soft : Look.Line);
             base.OnPaint(e);
         }
         private void Drop()

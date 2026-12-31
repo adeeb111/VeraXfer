@@ -364,6 +364,7 @@ public class Form : ContainerControl
         if (owner != null) Win.Show(owner); else Win.Show();
         if (StartPosition != FormStartPosition.WindowsDefaultLocation) Win.Position = at;
         _placing = false;
+        if (_modal) Win.Activate();
         _surface.Focus();
         if (_focus == null || !_focus.Visible) { if (ActiveKept is { Visible: true, Enabled: true } k) SetFocus(k); else SelectNextControl(null, true, true, true, false); }
         if (!_shownOnce) { _shownOnce = true; Host.Post(() => { if (!IsDisposed && Shown_) OnShown(EventArgs.Empty); }); }

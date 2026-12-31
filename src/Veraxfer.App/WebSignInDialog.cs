@@ -12,7 +12,7 @@ internal sealed class WebSignInDialog : Form
 {
     private readonly TextField _user = new() { Width = 300 };
     private readonly TextField _password = new() { Width = 300, UseSystemPasswordChar = true };
-    private readonly CheckBox _remember = new() { Text = "Remember on this PC (encrypted for your Windows account)", AutoSize = true };
+    private readonly CheckBox _remember = new() { Text = Os.Remember, AutoSize = true };
 
     public bool UseWindows { get; private set; }
     public string User => _user.Text;

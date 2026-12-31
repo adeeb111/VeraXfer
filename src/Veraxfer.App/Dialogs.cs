@@ -157,7 +157,7 @@ internal sealed class DestinationDialog : FormDialog
         });
         _remember = Field("", new CheckBox
         {
-            Text = "Remember on this PC (encrypted for your Windows account)", Checked = p.RememberSecret, AutoSize = true,
+            Text = Os.Remember, Checked = p.RememberSecret, AutoSize = true,
         });
         _auth.SelectedIndexChanged += (_, _) =>
         {
@@ -522,12 +522,12 @@ internal sealed class SettingsDialog : FormDialog
         _units.Items.AddRange(new object[] { "MB/s - megabytes, how file sizes are measured", "Mbps - megabits, how internet plans are sold" });
         _units.SelectedIndex = s.SpeedInBits ? 1 : 0;
         _proxy = Field("Web proxy", new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 });
-        _proxy.Items.AddRange(new object[] { "Windows settings (recommended)", "No proxy", "This proxy:" });
+        _proxy.Items.AddRange(new object[] { Os.Say("Windows settings (recommended)", "This PC's settings (recommended)"), "No proxy", "This proxy:" });
         _proxy.SelectedIndex = (int)s.Proxy;
         _proxyAddress = Field("", new TextField { Text = s.ProxyAddress ?? "", PlaceholderText = "http://proxy.example.com:8080" });
         _proxyAddress.Enabled = s.Proxy == Veraxfer.Engine.Links.ProxyMode.Manual;
         _proxy.SelectedIndexChanged += (_, _) => _proxyAddress.Enabled = _proxy.SelectedIndex == (int)Veraxfer.Engine.Links.ProxyMode.Manual;
-        Ui.Tip(_proxy, "For web downloads. Proxies that ask for a sign-in get your Windows account, like your browser.");
+        Ui.Tip(_proxy, Os.Say("For web downloads. Proxies that ask for a sign-in get your Windows account, like your browser.", "For web downloads."));
         var masterRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Surface, Margin = new Padding(0, 3, 0, 3) };
         var setUp = Ui.Button("Set up", width: 90, icon: Glyph.Lock);
         var turnOff = Ui.Button("Turn off", width: 90);
@@ -540,7 +540,7 @@ internal sealed class SettingsDialog : FormDialog
             setUp.Text = _store.HasMasterPassword ? "Change" : "Set up";
             turnOff.Visible = lockNow.Visible = _store.HasMasterPassword;
             lockNow.Enabled = !_store.IsLocked;
-            _masterState.Text = !_store.HasMasterPassword ? "Off. Saved passwords are protected by your Windows sign-in."
+            _masterState.Text = !_store.HasMasterPassword ? Os.Say("Off. Saved passwords are protected by your Windows sign-in.", "Off. Saved passwords are encrypted; other users can't open them.")
                 : _store.IsLocked ? "On · locked." : "On · unlocked. Locks after 15 min unused or on sleep.";
         }
         setUp.Click += (_, _) => { ChangeMaster(); Refresh(); };
@@ -667,7 +667,7 @@ internal sealed class SettingsDialog : FormDialog
 
     private void TurnOffMaster()
     {
-        var current = Ask("Master password", "Turn off master password", "Saved passwords stay, protected by your Windows sign-in only.", "Turn off");
+        var current = Ask("Master password", "Turn off master password", Os.Say("Saved passwords stay, protected by your Windows sign-in only.", "Saved passwords stay, encrypted for your account only."), "Turn off");
         if (current == null) return;
         if (!_store.RemoveMasterPassword(current)) Warn("That is not the master password.");
     }

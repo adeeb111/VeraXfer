@@ -30,9 +30,25 @@ public static class AppPaths
     public static string DefaultDownloads =>
         KnownDownloads() ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
 
+    /// <summary>Linux desktops keep the folder's place, which can have another name or language, in user-dirs.dirs.</summary>
+    private static string? DesktopDownloads()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        try
+        {
+            var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.DoNotVerify), "user-dirs.dirs");
+            const string key = "XDG_DOWNLOAD_DIR=";
+            if (!File.Exists(file) || File.ReadLines(file).FirstOrDefault(l => l.StartsWith(key, StringComparison.Ordinal)) is not { } line) return null;
+            var path = line[key.Length..].Trim().Trim('"').Replace("$HOME", home, StringComparison.Ordinal);
+            /* The home folder itself means: this desktop has none. */
+            return Path.IsPathRooted(path) && Path.TrimEndingDirectorySeparator(path) != home ? Path.TrimEndingDirectorySeparator(path) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
     private static string? KnownDownloads()
     {
-        if (!OperatingSystem.IsWindows()) return null;
+        if (!OperatingSystem.IsWindows()) return DesktopDownloads();
         var id = new Guid("374DE290-123F-4565-9164-39C4925E467B");
         try
         {

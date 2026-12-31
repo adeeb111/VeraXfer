@@ -97,5 +97,14 @@ namespace System.Security.Cryptography
 namespace Veraxfer.App
 {
     /// <summary>Made by the Windows build by itself (ApplicationConfiguration.Initialize).</summary>
-    internal static class ApplicationConfiguration { public static void Initialize() => System.Windows.Forms.Host.Start(); }
+    internal static class ApplicationConfiguration
+    {
+        public static void Initialize()
+        {
+            System.Windows.Forms.Host.Start();
+            /* A new user here may have no Downloads folder yet; Windows always has one. */
+            try { Directory.CreateDirectory(Veraxfer.Engine.Store.AppPaths.DefaultDownloads); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
 }

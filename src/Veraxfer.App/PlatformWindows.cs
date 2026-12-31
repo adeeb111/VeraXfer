@@ -117,6 +117,40 @@ internal static class Shell
         System.Diagnostics.Process.Start(psi)?.Dispose();
     }
 
+    /// <summary>ssh with these arguments in a terminal window. Returns why not, or null.</summary>
+    public static string? OpenTerminal(string title, IEnumerable<string> args)
+    {
+        /* Windows Terminal when it is installed, else the classic console. One argument per item, no shell. */
+        var wt = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "wt.exe");
+        /* Windows' own ssh by its full path: a bare name would also be looked for in the current folder (often Downloads). */
+        var ssh = Path.Combine(Environment.SystemDirectory, "OpenSSH", "ssh.exe");
+        if (!File.Exists(ssh)) return "Windows' SSH client isn't installed (Settings › Optional features › OpenSSH Client).";
+        var psi = File.Exists(wt) ? new System.Diagnostics.ProcessStartInfo(wt) : new System.Diagnostics.ProcessStartInfo(ssh);
+        psi.UseShellExecute = false;
+        if (File.Exists(wt)) { psi.ArgumentList.Add("--title"); psi.ArgumentList.Add(title); psi.ArgumentList.Add(ssh); }
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        System.Diagnostics.Process.Start(psi)?.Dispose();
+        return null;
+    }
+
+    /// <summary>Opens a text file in Notepad, or in your own editor for a kind of file that has one.</summary>
+    public static void Edit(string file, bool textLike)
+    {
+        if (textLike)
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(file) { Verb = "edit", UseShellExecute = true })?.Dispose();
+                return;
+            }
+            /* No editor registered for it: Notepad below. */
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+        }
+        var psi = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe")) { UseShellExecute = false };
+        psi.ArgumentList.Add(file);
+        System.Diagnostics.Process.Start(psi)?.Dispose();
+    }
+
     /// <summary>Opens an https page (a known-issue report) in the default browser.</summary>
     public static void OpenUrl(Uri url)
     {

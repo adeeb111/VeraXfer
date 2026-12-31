@@ -342,6 +342,8 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
 
     private Task Io(Action work, CancellationToken ct) => Io<bool>(() => { work(); return true; }, ct);
 
+    public bool Browsing { get; set; }
+
     public Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct) => Io(() =>
     {
         try
@@ -380,6 +382,7 @@ public class SftpTarget : IDeliveryTarget, IRemotePermissions, IParallelUpload, 
         {
             using (var ms = new MemoryStream(Encoding.ASCII.GetBytes("ok"))) Session.Sftp.UploadFile(ms, probe);
         }
+        catch (SftpPermissionDeniedException) when (Browsing) { }
         catch (SftpPermissionDeniedException)
         {
             throw new UnauthorizedAccessException($"No write permission in {folder} on {Profile.Name}.");

@@ -65,6 +65,37 @@ internal static class Shell
     /// <summary>Opens an https page in the default browser.</summary>
     public static void OpenUrl(Uri url) { if (url.Scheme == Uri.UriSchemeHttps) Run("xdg-open", url.AbsoluteUri)?.Dispose(); }
 
+    /// <summary>ssh with these arguments in a terminal window. Returns why not, or null.</summary>
+    public static string? OpenTerminal(string title, IEnumerable<string> args)
+    {
+        if (Find("ssh") is not { } ssh) return "ssh isn't installed (package openssh-client).";
+        /* How each takes the program to run: all pass the arguments on one by one, with no shell in between. */
+        foreach (var (name, before) in new (string, string[])[] { ("x-terminal-emulator", ["-e"]), ("ptyxis", ["--"]), ("kgx", ["--"]), ("gnome-terminal", ["--"]), ("konsole", ["-e"]), ("xfce4-terminal", ["-x"]), ("mate-terminal", ["-x"]), ("xterm", ["-e"]) })
+            if (Find(name) is { } t && Run(t, [.. before, ssh, .. args]) is { } p) { p.Dispose(); return null; }
+        return "No terminal program was found on this PC.";
+    }
+
+    /// <summary>
+    /// Opens a text file in the desktop's text editor, whatever its name ends in: the ending comes from the server, and
+    /// "open this" could run some kinds instead of showing them.
+    /// </summary>
+    public static void Edit(string file, bool textLike)
+    {
+        _ = Task.Run(() =>
+        {
+            var editor = "";
+            var ask = new ProcessStartInfo("xdg-mime", ["query", "default", "text/plain"]) { UseShellExecute = false, RedirectStandardOutput = true };
+            try { using var p = Process.Start(ask)!; editor = p.StandardOutput.ReadToEnd().Trim(); } catch (System.ComponentModel.Win32Exception) { }
+            if (editor.EndsWith(".desktop", StringComparison.Ordinal) && Find("gtk-launch") is { } launch && Run(launch, editor[..^8], file) is { } l) using (l) if (l.WaitForExit(4000) && l.ExitCode == 0) return;
+            foreach (var e in new[] { "gnome-text-editor", "gedit", "kate", "kwrite", "xed", "mousepad", "pluma", "featherpad" }) if (Find(e) is { } x && Run(x, file) is { } r) { r.Dispose(); return; }
+            System.Windows.Forms.Host.Post(() => MessageBox.Show("No text editor was found on this PC.", "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Information));
+        });
+    }
+
+    /// <summary>Where a program is, in the folders of PATH. Never the current folder.</summary>
+    internal static string? Find(string program) =>
+        (Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin").Split(':').Where(Path.IsPathRooted).Select(d => Path.Combine(d, program)).FirstOrDefault(File.Exists);
+
     internal static Process? Run(string program, params string[] args)
     {
         var p = new ProcessStartInfo(program) { UseShellExecute = false };

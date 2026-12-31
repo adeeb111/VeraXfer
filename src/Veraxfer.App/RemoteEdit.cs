@@ -151,22 +151,7 @@ internal static class RemoteEdit
         /// Notepad, unless the name says plain text: then the "edit" action of that kind of file (your own editor). The
         /// extension comes from the server, so an unknown kind never reaches Windows' file actions.
         /// </summary>
-        public void LaunchEditor()
-        {
-            if (LocalNames.IsTextLike(_local))
-            {
-                try
-                {
-                    Process.Start(new ProcessStartInfo(_local) { Verb = "edit", UseShellExecute = true })?.Dispose();
-                    return;
-                }
-                /* No editor registered for it: Notepad below. */
-                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
-            }
-            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe")) { UseShellExecute = false };
-            psi.ArgumentList.Add(_local);
-            Process.Start(psi)?.Dispose();
-        }
+        public void LaunchEditor() => Shell.Edit(_local, LocalNames.IsTextLike(_local));
 
         private async Task SaveAsync()
         {

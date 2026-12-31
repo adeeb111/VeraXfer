@@ -7,6 +7,14 @@ using Veraxfer.Engine.Store;
 
 namespace Veraxfer.App;
 
+/// <summary>Words that differ between the Windows app and the Linux one.</summary>
+internal static class Os
+{
+    public static string Say(string windows, string linux) => OperatingSystem.IsWindows() ? windows : linux;
+    /// <summary>What "Remember" does with a password.</summary>
+    public static string Remember => Say("Remember on this PC (encrypted for your Windows account)", "Remember on this PC (encrypted, for your account only)");
+}
+
 /// <summary>
 /// Passwords and key passphrases, encrypted for this Windows user with DPAPI. With the optional
 /// master password they are also sealed with a key only the master password gives (see

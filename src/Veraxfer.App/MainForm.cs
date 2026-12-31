@@ -268,7 +268,11 @@ internal sealed partial class MainForm : Form
         };
         _nav.Controls.Add(settings);
         var ask = new RailItem { Text = "Ask", Glyph = Glyph.Chat, Dock = DockStyle.Bottom, Height = Px(58), AccessibleName = "Ask VeraXfer" };
-        ask.Click += (_, _) => Ask.AskWindow.Open(_manager, this);
+        ask.Click += (_, _) =>
+        {
+            if (OperatingSystem.IsWindows()) Ask.AskWindow.Open(_manager, this);
+            else MessageBox.Show(this, "Ask isn't in the Linux version yet.", "VeraXfer", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        };
         _nav.Controls.Add(ask);
         _nav.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 10, BackColor = Theme.Sidebar });
         /* On a short window or at 150%, the sections share the room above Settings instead of running under it. */
@@ -300,7 +304,8 @@ internal sealed partial class MainForm : Form
         };
         var menu = new ContextMenuStrip();
         menu.Items.Add("Download a link…", null, (_, _) => AddDownload(null));
-        menu.Items.Add("Download from a website…", null, (_, _) => OpenBrowser());
+        /* Both need parts only Windows has (Edge's WebView2, winget). */
+        if (OperatingSystem.IsWindows()) menu.Items.Add("Download from a website…", null, (_, _) => OpenBrowser());
         menu.Items.Add("Upload files…", null, (_, _) =>
         {
             using var dlg = new OpenFileDialog { Multiselect = true, Title = "Choose files to upload" };
@@ -310,7 +315,7 @@ internal sealed partial class MainForm : Form
         menu.Items.Add("Import a list…", null, (_, _) => ImportManifest());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Deployment Studio…", null, (_, _) => OpenDeploymentStudio(null));
-        menu.Items.Add("Microsoft Store or winget…", null, (_, _) => OpenStore());
+        if (OperatingSystem.IsWindows()) menu.Items.Add("Microsoft Store or winget…", null, (_, _) => OpenStore());
         var sums = new ToolStripMenuItem("Checksums");
         sums.DropDownItems.Add("Make a SHA256SUMS list for a folder…", null, async (_, _) => await ChecksumDialog.MakeAsync(this));
         sums.DropDownItems.Add("Check a SHA256SUMS list…", null, async (_, _) => await ChecksumDialog.CheckAsync(this));

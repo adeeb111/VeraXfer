@@ -105,6 +105,8 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
             : new FluentFTP.Proxy.AsyncProxy.AsyncFtpClientHttp11Proxy(proxy);
     }
 
+    public bool Browsing { get; set; }
+
     public async Task<DestinationCapabilities> PreflightAsync(long neededBytes, CancellationToken ct)
     {
         if (_client == null)
@@ -197,6 +199,7 @@ public sealed class FtpTarget : IDeliveryTarget, IRemotePermissions
             if (await Client.UploadBytes(new byte[] { 0x6f, 0x6b }, probe, FtpRemoteExists.Overwrite, false, null, ct).ConfigureAwait(false) == FtpStatus.Failed)
                 throw new UnauthorizedAccessException($"Could not write a test file in {Profile.RemoteFolder} on {Profile.Name}.");
         }
+        catch (FtpCommandException ex) when (Browsing && ex.CompletionCode is ("550" or "553" or "532" or "530")) { }
         catch (FtpCommandException ex) when (ex.CompletionCode is "550" or "553" or "532" or "530")
         {
             throw new UnauthorizedAccessException($"No write permission in {Profile.RemoteFolder} on {Profile.Name}.");

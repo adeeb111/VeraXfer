@@ -483,7 +483,7 @@ internal sealed class DestinationsView : Panel
         _enable = Ui.OnSelection(_list, edit, remove, test, forget);
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
-        top.Controls.Add(Ui.Note("Servers VeraXfer can deliver to and browse. Passwords are asked for when needed and kept only for the session, unless you tick Remember (then encrypted for your Windows account). Host keys are checked strictly: a changed key stops the connection."));
+        top.Controls.Add(Ui.Note("Servers VeraXfer can deliver to and browse. Passwords are asked for when needed and kept only for the session, unless you tick Remember (then encrypted for your " + Os.Say("Windows account", "account") + "). Host keys are checked strictly: a changed key stops the connection."));
         top.Controls.Add(buttons);
         top.Controls.Add(_status);
         Controls.Add(Ui.Card(_list));
@@ -715,7 +715,7 @@ internal sealed partial class ExplorerView : Panel
         compare.Click += async (_, _) => await CompareAsync();
         var sync = IconButton(Glyph.Sync, "Sync: make the server folder match this PC's folder. You see a preview first.");
         sync.Click += (_, _) => OpenSync();
-        var term = IconButton(Glyph.Terminal, "Terminal: SSH to this server (Windows' own ssh)");
+        var term = IconButton(Glyph.Terminal, Os.Say("Terminal: SSH to this server (Windows' own ssh)", "Terminal: SSH to this server (this PC's own ssh)"));
         term.Click += (_, _) => OpenTerminal();
         var more = IconButton(Glyph.More, "More: edit a server file, clean up backups");
         more.Click += (_, _) =>
@@ -854,6 +854,7 @@ internal sealed partial class ExplorerView : Panel
             /* The old connection closes once whatever still uses it has finished. */
             if (old != null) _ = DisposeWhenFreeAsync(old);
             target = _manager.TargetFactory(p);
+            target.Browsing = true;
             var caps = await target.PreflightAsync(0, CancellationToken.None);
             if (!_tabs.Contains(tab) || tab.Profile != p)
             {
@@ -966,16 +967,7 @@ internal sealed partial class ExplorerView : Panel
         try
         {
             var args = TerminalCommand.SshArguments(p);
-            /* Windows Terminal when it is installed, else the classic console. One argument per item, no shell. */
-            var wt = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "wt.exe");
-            /* Windows' own ssh by its full path: a bare name would also be looked for in the current folder (often Downloads). */
-            var ssh = Path.Combine(Environment.SystemDirectory, "OpenSSH", "ssh.exe");
-            if (!File.Exists(ssh)) { _status.Text = "Windows' SSH client isn't installed (Settings › Optional features › OpenSSH Client)."; return; }
-            var psi = File.Exists(wt) ? new System.Diagnostics.ProcessStartInfo(wt) : new System.Diagnostics.ProcessStartInfo(ssh);
-            psi.UseShellExecute = false;
-            if (File.Exists(wt)) { psi.ArgumentList.Add("--title"); psi.ArgumentList.Add(TerminalCommand.Title(p.Name)); psi.ArgumentList.Add(ssh); }
-            foreach (var a in args) psi.ArgumentList.Add(a);
-            System.Diagnostics.Process.Start(psi);
+            if (Shell.OpenTerminal(TerminalCommand.Title(p.Name), args) is { } why) { _status.Text = why; return; }
             var known = _manager.HostKeys.Known(p.KeyHost, p.Port);
             _status.Text = known == null ? "Terminal opened." : $"Terminal opened. If ssh asks about the key, it should be {known}.";
         }

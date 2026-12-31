@@ -51,7 +51,7 @@ internal sealed class AddModelDialog : FormDialog
         _base = Field("Address", new TextField { Width = 400, PlaceholderText = "http://127.0.0.1:11434" });
         _key = Field("Key", new TextField { Width = 400, UseSystemPasswordChar = true, PlaceholderText = "Paste the provider's API key" });
         _key.AccessibleName = "API key";
-        _remember = Field("", new CheckBox { Text = "Remember on this PC (encrypted for your Windows account)", AutoSize = true, BackColor = Theme.Surface });
+        _remember = Field("", new CheckBox { Text = Os.Remember, AutoSize = true, BackColor = Theme.Surface });
         _keyNote = Field("", new Label { AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, BackColor = Theme.Surface });
         _model = Field("Model", new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, Width = 400 });
         var list = Ui.Button("List the models", width: 150);

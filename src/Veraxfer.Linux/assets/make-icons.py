@@ -10,7 +10,7 @@ USED = {0xE701: 'Wifi1', 0xE70D: 'ChevronDown', 0xE70E: 'ChevronUp', 0xE710: 'Ad
         0xE72C: 'ArrowClockwise', 0xE72E: 'LockClosed', 0xE734: 'Star', 0xE73E: 'Checkmark', 0xE74A: 'ArrowUp', 0xE74D: 'Delete', 0xE753: 'Cloud', 0xE756: 'WindowConsole', 0xE768: 'Play', 0xE769: 'Pause', 0xE76B: 'ChevronLeft',
         0xE76C: 'ChevronRight', 0xE774: 'Globe', 0xE7BA: 'Warning', 0xE7C3: 'Document', 0xE7F8: 'Laptop', 0xE81C: 'History', 0xE838: 'FolderOpen', 0xE839: 'PlugConnected', 0xE83D: 'Shield', 0xE890: 'Eye', 0xE895: 'ArrowSync',
         0xE896: 'ArrowDownload', 0xE898: 'ArrowUpload', 0xE8AF: 'Remote', 0xE8B5: 'ArrowImport', 0xE8B7: 'Folder', 0xE8BD: 'Chat', 0xE8C8: 'Copy', 0xE8EC: 'Tag', 0xE8F9: 'BranchCompare', 0xE8FD: 'List', 0xE90F: 'Wrench',
-        0xE915: 'Record', 0xE946: 'Info', 0xE968: 'Server', 0xE977: 'Desktop', 0xE9CE: 'QuestionCircle', 0xE9D5: 'Flow', 0xEB95: 'Certificate', 0xEC4A: 'TopSpeed', 0xEDA2: 'HardDrive', 0xF012: 'FolderZip'}
+        0xE915: 'Record', 0xE946: 'Info', 0xE968: 'Server', 0xE977: 'Desktop', 0xE9CE: 'QuestionCircle', 0xE9D5: 'TaskListLtr', 0xEB95: 'Certificate', 0xEC4A: 'TopSpeed', 0xEDA2: 'HardDrive', 0xF012: 'FolderZip'}
 root, out = sys.argv[1:]
 names = json.load(open(f'{root}/lib/utils/fonts/FluentSystemIcons-Regular.json'))
 font = TTFont(f'{root}/lib/utils/fonts/FluentSystemIcons-Regular.ttf')
