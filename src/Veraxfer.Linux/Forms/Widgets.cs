@@ -564,7 +564,8 @@ namespace System.Windows.Forms
         protected override void OnPaintBackground(PaintEventArgs e) { if (FlatStyle == FlatStyle.Flat) base.OnPaintBackground(e); else e.Graphics.Clear(Parent?.BackColor ?? BackColor); }
         protected override void OnPaint(PaintEventArgs e)
         {
-            var flat = FlatStyle == FlatStyle.Flat;
+            /* The small flat one in Explorer's address bar stands in a frame already. */
+            var flat = FlatStyle == FlatStyle.Flat && Width < 90;
             if (!flat)
                 Look.Box(e.Graphics, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), 7, Enabled ? BackColor.A == 255 ? BackColor : Color.White : Color.FromArgb(243, 245, 250), Focused || _open != null ? Look.Accent : _over ? Look.Soft : Look.Line);
             if (!Edits) TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(flat ? 0 : 4, 0, Width - (flat ? 16 : 26), Height), Enabled ? ForeColor : Look.Soft, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
