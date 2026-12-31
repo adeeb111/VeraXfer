@@ -26,7 +26,7 @@ def sha(p):
 class Run:
     """One job: started, watched, and what it said."""
     def __init__(s, command, job, env=None, arg=None):
-        s.lines, s.t0 = [], time.time()
+        s.lines, s.t0, s.done = [], time.time(), None
         e = {'HOME': HOME, 'PATH': '/usr/bin:/bin', 'VERAXFER_PI_STATE': f'{HOME}/state', 'SSL_CERT_FILE': '/etc/ssl/certs/ca-certificates.crt', **(env or {})}
         u = pwd.getpwnam(USER)
         s.p = subprocess.Popen([PROG, command] + ([arg] if arg else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=e, user=u.pw_uid, group=u.pw_gid, extra_groups=[], cwd=HOME)
@@ -192,7 +192,7 @@ DavLockDB {TOP}/davlock/db
     if os.environ.get('VX_MINIO'):
         os.makedirs(f'{TOP}/s3'); os.makedirs(f'{TOP}/s3certs'); shutil.copy(f'{c}/s.crt', f'{TOP}/s3certs/public.crt'); shutil.copy(f'{c}/s.key', f'{TOP}/s3certs/private.key')
         subprocess.Popen([os.environ['VX_MINIO'], 'server', f'{TOP}/s3', '--address', '127.0.0.1:9000', '--certs-dir', f'{TOP}/s3certs'], env={**os.environ, 'MINIO_ROOT_USER': 'vxstore', 'MINIO_ROOT_PASSWORD': S3PW}, stdout=open(f'{TOP}/minio.log', 'w'), stderr=subprocess.STDOUT)
-        d = S3(9000, dict(type='s3', name='the store', host='localhost', port=9000, bucket='backup', folder='in', user='vxstore', passwordFile=private('s3pw', S3PW)))
+        d = S3(9000, dict(type='s3', name='the store', host='127.0.0.1', port=9000, bucket='backup', folder='in', user='vxstore', passwordFile=private('s3pw', S3PW)))
         for _ in range(30):
             try: d.aws('s3 mb s3://backup'); break
             except RuntimeError as e: last = e; time.sleep(1)
@@ -418,7 +418,7 @@ def share_pauses_for_a_while():
 def stop_is_heard_every_time():
     d = D['sftp-only']; p = big('often.bin', 200); worst = 0
     for i in range(12):
-        r = Run('send', {'path': p, 'to': d.place, 'limitMbps': 150}); r.until(lambda l: l.get('phase') == 'sending'); time.sleep(0.13 * i); r.p.send_signal(signal.SIGTERM); t = time.time(); want(r, 'cancelled'); worst = max(worst, time.time() - t)
+        d.clear(); r = Run('send', {'path': p, 'to': d.place, 'limitMbps': 100}); r.until(lambda l: l.get('phase') == 'sending'); time.sleep(0.13 * i); r.p.send_signal(signal.SIGTERM); t = time.time(); want(r, 'cancelled'); worst = max(worst, time.time() - t)
     assert worst < 8, worst; d.clear(); return f'12 times, the slowest {worst:.1f} s'
 
 @test
@@ -426,6 +426,11 @@ def a_full_disk_and_a_folder():
     d = D['sftp-only']; top = f'{HOME}/many'; os.makedirs(top, exist_ok=True); [open(f'{top}/{i}', 'wb').write(os.urandom(4 * MB)) for i in range(6)]; sh(f'chown -R {USER} {top}'); o = os.stat(d.dir); sh(f'mount -t tmpfs -o size=15m tmpfs {d.dir}')
     try: os.chown(d.dir, o.st_uid, o.st_gid); job('send', {'path': top, 'to': d.place}, 'no-space-there'); sh(f'dd if=/dev/zero of={d.dir}/x bs=4k 2>/dev/null', ok=False); job('send', {'path': big('s.bin', 1), 'to': d.place}, 'no-space-there'); assert not [f for f in d.files() if f.startswith('.vx-')], d.files()
     finally: sh(f'umount -l {d.dir}'); shutil.rmtree(top)
+
+@test
+def the_limit_is_the_speed():
+    d = D['sftp-only']; r = job('send', {'path': big('limit.bin', 100), 'to': d.place, 'limitMbps': 200}, 'ok'); s = [l for l in r.lines if l.get('phase') == 'sending' and l.get('bytesPerSecond')]
+    d.clear(); v = s[-1]['bytesPerSecond'] / 1e6; assert 18 < v < 40, v; return f'{v:.0f} MB/s for a limit of 25 MB/s'
 
 @test
 def two_at_once():

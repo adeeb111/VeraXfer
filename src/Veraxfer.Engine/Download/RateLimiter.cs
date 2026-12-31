@@ -74,15 +74,17 @@ public sealed class RateLimiter
             lock (_lock)
             {
                 if (_bytesPerSecond <= 0) return;
+                /* Worked out without rounding: asked often enough, slices of time too small to count would add up to all of it. */
                 var now = System.Diagnostics.Stopwatch.GetTimestamp();
-                _tokens = Math.Min(_bytesPerSecond, _tokens + System.Diagnostics.Stopwatch.GetElapsedTime(_last, now).TotalSeconds * _bytesPerSecond);
+                _tokens = Math.Min(_bytesPerSecond, _tokens + (now - _last) / (double)System.Diagnostics.Stopwatch.Frequency * _bytesPerSecond);
                 _last = now;
                 /* The bucket holds at most one second of tokens. A piece bigger than that
                    (128 KB under a limit below about 1 Mbps) could never fit, so it may go once
                    the bucket is full, borrowing the rest; the debt is repaid before the next piece. */
                 var need = Math.Min(bytes, _bytesPerSecond);
                 if (_tokens >= need) { _tokens -= bytes; return; }
-                delay = TimeSpan.FromSeconds(Math.Min(0.5, (need - _tokens) / _bytesPerSecond));
+                /* At least a millisecond: less than that is no pause at all, only a processor kept busy. */
+                delay = TimeSpan.FromSeconds(Math.Clamp((need - _tokens) / _bytesPerSecond, 0.001, 0.5));
             }
             await Task.Delay(delay, ct).ConfigureAwait(false);
         }

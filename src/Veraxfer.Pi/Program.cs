@@ -236,13 +236,14 @@ internal static class Jobs
         await using var there = There.At(job.To!, job.LimitMbps, meter, o);
         void Step(string step) => o.Line(new { @event = "step", step, ok = true });
         await there.Line.ReachAsync(ct).ConfigureAwait(false);
-        Step("reach");
+        if (there.Line.Knocks) Step("reach");
         try
         {
             return await there.Line.WatchAsync(async live =>
             {
                 var caps = await there.OpenAsync(0, live).ConfigureAwait(false);
                 if (there.NewKey) o.Line(new { @event = "new-key", key = caps.HostKeyFingerprint, say = $"{there.Who} is new. Its key is remembered from now on." });
+                if (!there.Line.Knocks) Step("reach");
                 Step("sign-in");
                 var here = State.File_("tmp", $"test-{Guid.NewGuid():N}");
                 var at = RemotePath.Combine(there.Profile.RemoteFolder, $".vx-test-{Guid.NewGuid():N}");

@@ -103,18 +103,21 @@ public sealed class WebDavTarget : IDeliveryTarget
     }
 
     /// <summary>What is left of the quota (RFC 4331); null when the server doesn't say.</summary>
-    private async Task<long?> FreeAsync(CancellationToken ct)
+    private Task<long?> FreeAsync(CancellationToken ct) => NumberAsync(Profile.RemoteFolder, "quota-available-bytes", folder: true, ct);
+
+    /// <summary>One number the server keeps about a file or folder; null when it doesn't say.</summary>
+    private async Task<long?> NumberAsync(string remotePath, string property, bool folder, CancellationToken ct)
     {
         try
         {
-            using var resp = await Send(new HttpMethod("PROPFIND"), UriOf(Profile.RemoteFolder, folder: true), ct, r =>
+            using var resp = await Send(new HttpMethod("PROPFIND"), UriOf(remotePath, folder: folder), ct, r =>
             {
                 r.Headers.TryAddWithoutValidation("Depth", "0");
-                r.Content = new StringContent("""<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:quota-available-bytes/></d:prop></d:propfind>""", Encoding.UTF8, "application/xml");
+                r.Content = new StringContent($"""<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:{property}/></d:prop></d:propfind>""", Encoding.UTF8, "application/xml");
             }).ConfigureAwait(false);
             var doc = Capped.Xml(await Capped.TextAsync(resp.Content, Capped.Small, ct).ConfigureAwait(false));
             /* Negative numbers are some servers' way to say "no limit" or "not known". */
-            return long.TryParse(doc.GetElementsByTagName("quota-available-bytes", "DAV:").OfType<XmlElement>().FirstOrDefault()?.InnerText, out var n) && n >= 0 ? n : null;
+            return long.TryParse(doc.GetElementsByTagName(property, "DAV:").OfType<XmlElement>().FirstOrDefault()?.InnerText, out var n) && n >= 0 ? n : null;
         }
         catch (Exception ex) when (ex is IOException or XmlException) { return null; }
     }
@@ -136,7 +139,9 @@ public sealed class WebDavTarget : IDeliveryTarget
     public async Task<long?> RemoteSizeAsync(string remotePath, CancellationToken ct)
     {
         using var resp = await Send(HttpMethod.Head, UriOf(remotePath), ct, allow404: true).ConfigureAwait(false);
-        return resp.StatusCode == HttpStatusCode.NotFound ? null : resp.Content.Headers.ContentLength;
+        if (resp.StatusCode == HttpStatusCode.NotFound) return null;
+        /* Newer Apaches leave the length out of a HEAD for an empty file; the file's own list entry has it. */
+        return resp.Content.Headers.ContentLength ?? await NumberAsync(remotePath, "getcontentlength", folder: false, ct).ConfigureAwait(false);
     }
 
     public async Task<DateTime?> RemoteModifiedAsync(string remotePath, CancellationToken ct)
