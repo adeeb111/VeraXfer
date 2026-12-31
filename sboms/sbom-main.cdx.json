@@ -3357,11 +3357,11 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "c0f0cd8dd7bb384056845ea01bb70c9306ee0642"
+          "content": "681ce7e4b665fef9920f245fe5d2f9fb17b16e89"
         },
         {
           "alg": "SHA-256",
-          "content": "18d30276ac90b66d28ff664bfebd6c88ee47a752d47d85945d1b90938f7167ce"
+          "content": "9a410eec87d32fc15b7204349c6595f4eecaf2642899905dd27fb96e854fdc9e"
         }
       ],
       "name": "/VeraXfer.dll",
@@ -3372,11 +3372,11 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "a71d3397af1c523358ab3a922302c093fa0697cf"
+          "content": "51b1ab87c4c552ce7a3056d807538d900b67763b"
         },
         {
           "alg": "SHA-256",
-          "content": "8e29872f5c243728a87b555ace953e6eac8d2f480b316cb8b43d995b95bb90ff"
+          "content": "183a373a8ec87f5db097283dc934c574f3f00dc2b5dfc053ccb096f434eaa37e"
         }
       ],
       "name": "/VeraXfer.exe",
@@ -4832,7 +4832,7 @@
       "version": "10.0.16"
     },
     {
-      "bom-ref": "pkg:nuget/VeraXfer@1.0.0?package-id=8d311d3b98f21e6c",
+      "bom-ref": "pkg:nuget/VeraXfer@1.0.0?package-id=ae2a19b0c75f7ffa",
       "cpe": "cpe:2.3:a:veraxfer:veraxfer_.net:1.0.0:*:*:*:*:*:*:*",
       "name": "VeraXfer",
       "properties": [
@@ -4870,8 +4870,8 @@
       "version": "1.0.0"
     },
     {
-      "bom-ref": "eefcce1045cd4ac6",
-      "cpe": "cpe:2.3:a:VeraXfer:VeraXfer:1.0.0\\+6277a91edceb5c22a1f86e9878c729730becca14:*:*:*:*:*:*:*",
+      "bom-ref": "db6499ced2275b6d",
+      "cpe": "cpe:2.3:a:VeraXfer:VeraXfer:1.0.0\\+ccf57ba64917f46c246a943085ce711748e71b55:*:*:*:*:*:*:*",
       "name": "VeraXfer",
       "properties": [
         {
@@ -4892,7 +4892,7 @@
         }
       ],
       "type": "application",
-      "version": "1.0.0+6277a91edceb5c22a1f86e9878c729730becca14"
+      "version": "1.0.0+ccf57ba64917f46c246a943085ce711748e71b55"
     },
     {
       "bom-ref": "pkg:npm/%40xterm/addon-fit@0.11.0",
@@ -5927,7 +5927,7 @@
         "value": "main"
       }
     ],
-    "timestamp": "2026-12-31T07:01:06Z",
+    "timestamp": "2026-12-31T20:03:50Z",
     "tools": {
       "components": [
         {
@@ -5949,7 +5949,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:a77b5975-914b-420f-a1d9-f9d071dd0b2a",
+  "serialNumber": "urn:uuid:7d486348-a592-4085-99c4-eeb40426d290",
   "specVersion": "1.7",
   "version": 1
 }
