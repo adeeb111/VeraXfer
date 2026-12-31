@@ -91,23 +91,7 @@ jobs:
           gh release create "$TAG" out/*.tar.gz out/*.sha256 --draft --verify-tag --latest=false --title "VeraXfer for the Pi ${TAG#pi-v}" --notes-file notes.md
       # A draft is as hidden as a private repository: nobody gets at it without a token that may.
       - name: It fetches its own release from GitHub, first hidden and then public
-        run: |
-          mkdir p; tar -xzf out/*.tar.gz -C p --strip-components=1
-          umask 077; printf '%s' "$GH_TOKEN" > token; unset GH_TOKEN
-          export VERAXFER_PI_STATE="$PWD/state"
-          file=$(basename out/*.tar.gz)
-          id=$(GH_TOKEN=$(cat token) gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[]|select(.tag_name==\"$TAG\").assets[]|select(.name==\"$file\").id")
-          hidden="{\"github\":{\"repo\":\"$GITHUB_REPOSITORY\",\"asset\":$id},\"path\":\"$PWD/hidden.tar.gz\""
-          code=0; echo "$hidden}" | p/veraxfer-pi fetch | tee a.txt || code=$?; test $code = 32
-          echo "$hidden,\"tokenFile\":\"$PWD/token\"}" | p/veraxfer-pi fetch | tee b.txt
-          grep -q '"expectedFrom":"github"' b.txt
-          ! grep -qF "$(cat token)" a.txt b.txt
-          cmp hidden.tar.gz out/*.tar.gz
-          GH_TOKEN=$(cat token) gh release edit "$TAG" --draft=false --latest=false
-          sleep 10
-          echo "{\"github\":{\"repo\":\"$GITHUB_REPOSITORY\",\"tag\":\"$TAG\",\"file\":\"$file\"},\"path\":\"$PWD/public.tar.gz\"}" | p/veraxfer-pi fetch
-          cmp public.tar.gz out/*.tar.gz
-          rm token
+        run: pi/test/github.sh "$TAG" out/*.tar.gz publish
       - name: The Windows app is still the latest
         run: |
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)

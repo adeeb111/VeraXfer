@@ -1,0 +1,23 @@
+name: pi-github
+# The program for the Pi against the real GitHub, with a release that is already there. Changes nothing.
+on:
+  push:
+    paths: ['pi/test/github.sh', '.github/workflows/pi-github.yml']
+permissions:
+  contents: read
+jobs:
+  fetch:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      # Only with this may the token see a draft.
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: |
+          tag=pi-v$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/Veraxfer.Pi/Veraxfer.Pi.csproj)
+          gh release download "$tag" -p '*.tar.gz' -p '*.sha256' -D got
+          (cd got && sha256sum -c ./*.sha256)
+          pi/test/github.sh "$tag" got/*.tar.gz
