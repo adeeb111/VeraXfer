@@ -17,8 +17,12 @@ internal sealed class Line(string who, string host, int port, Meter meter)
     /// <summary>The server is working something out by itself, and may be silent for as long as it answers a knock.</summary>
     public Func<bool> Thinking { get; set; } = () => false;
 
+    /// <summary>SFTP is spared this: newer SSH servers count a visitor who leaves without signing in, and soon shut the door. Signing in finds out just as well.</summary>
+    public bool Knocks { get; init; } = true;
+
     public async Task ReachAsync(CancellationToken ct)
     {
+        if (!Knocks) return;
         try { await KnockAsync(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false); }
         catch (Exception ex) when (!ct.IsCancellationRequested) { throw Fail.Offline(who, ex); }
     }

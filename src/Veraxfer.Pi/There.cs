@@ -37,7 +37,7 @@ internal sealed class There : IAsyncDisposable
             "s3" => new S3Target(profile, secrets) { UploadLimiter = up, DownloadLimiter = down, ReadBack = meter.ReadBack },
             _ => new SmbTarget(profile, p.Domain, secret!) { UploadLimiter = up, DownloadLimiter = down, ReadBack = meter.ReadBack },
         };
-        me = new There { Target = t, Profile = profile, Who = p.Who, Line = new Line(p.Who, p.Host, p.PortOrUsual, meter) };
+        me = new There { Target = t, Profile = profile, Who = p.Who, Line = new Line(p.Who, p.Host, p.PortOrUsual, meter) { Knocks = p.Type != "sftp" } };
         /* Only a server that works out the SHA-256 itself, or puts a big file in place, has a reason to be silent for long. */
         me.Line.Thinking = () => meter.AllSent || meter.Phase == "checking" && me.Caps?.HashMethod == RemoteHashMethod.SshExecSha256;
         return me;
